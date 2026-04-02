@@ -1,0 +1,23 @@
+"""
+Hashing Module
+"""
+
+import hashlib
+
+
+def get_md5_hash(file_path: str, block_size=4096) -> str:
+    """
+    Get the MD5 hash of a file that will be used for sending to the VirusTotal service.
+
+    Args:
+        file_path (str): The file path of the file to get its MD5 hash
+        block_size (int, optional): Defines the internal block size of the hash algorithm in bytes. Defaults to 4096.
+
+    Returns:
+        _type_: _description_
+    """
+    md5_hash = hashlib.md5()
+    with open(file_path, "rb") as file_obj:
+        while chunk := file_obj.read(block_size):
+            md5_hash.update(chunk)
+    return md5_hash.hexdigest()

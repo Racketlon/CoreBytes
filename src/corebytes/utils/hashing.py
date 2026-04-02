@@ -14,7 +14,7 @@ def get_md5_hash(file_path: str, block_size=4096) -> str:
         block_size (int, optional): Defines the internal block size of the hash algorithm in bytes. Defaults to 4096.
 
     Returns:
-        _type_: _description_
+        str: The MD5 hash string of a file
     """
     md5_hash = hashlib.md5()
     with open(file_path, "rb") as file_obj:

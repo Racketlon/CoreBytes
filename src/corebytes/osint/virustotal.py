@@ -31,7 +31,7 @@ class VirusTotal:
             filehash (str): The file hash of a file
 
         Returns:
-            _type_: The response from VirusTotal as JSON
+            Any: The response from VirusTotal as JSON
         """
         response = requests.get(f"{self.URL}/{filehash}", headers=self.HEADERS)
         return response.json()

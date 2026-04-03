@@ -2,7 +2,7 @@
 CoreBytes Configs Module
 """
 
-from corebytes.utils.env import Env
+from corebytes.config.env import Env
 
 env = Env()
 

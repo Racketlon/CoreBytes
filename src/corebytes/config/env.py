@@ -14,12 +14,12 @@ class Env:
     This class used for manipulating with the .env file in the root folder
     """
 
-    def __init__(self, base_dir: Path = Path(__file__).resolve().parent.parent) -> None:
+    def __init__(self, base_dir: Path = Path(__file__).resolve().parent) -> None:
         """
         Basic configs for environment keys
         """
         # Define the path to the .env file two folders back from the current script
-        self.env_path = base_dir / "config" / ".env"
+        self.env_path = base_dir / ".env"
 
         # Load the environment variables from the specific file
         load_dotenv(dotenv_path=self.env_path)

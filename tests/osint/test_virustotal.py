@@ -1,5 +1,5 @@
-from src.corebytes.osint.virustotal import VirusTotal
-from src.corebytes.utils.env import Env
+from corebytes.osint.virustotal import VirusTotal
+from corebytes.utils.env import Env
 
 virustotal = VirusTotal(Env().get_env_key("VIRUSTOTAL_API_KEY"))
 

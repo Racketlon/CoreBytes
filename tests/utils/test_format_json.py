@@ -4,7 +4,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from src.corebytes.utils.json_formatter import JSONFormatter
+from corebytes.utils.json_formatter import JSONFormatter
 
 # Initialize constants
 console = Console()

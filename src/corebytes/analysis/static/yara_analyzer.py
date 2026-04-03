@@ -1,3 +1,7 @@
+"""
+YARA Analyzer Module
+"""
+
 from pathlib import Path
 import yara
 

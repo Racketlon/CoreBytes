@@ -5,8 +5,9 @@ description = "Application Sandboxing with AI-driven Malware Detection"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
+    "pefile>=2024.8.26",
     "python-dotenv>=1.2.2",
     "requests>=2.33.1",
 ]
 [tool.pytest.ini_options]
-pythonpath = ["."]
+pythonpath = ["src"]

@@ -1,60 +1,95 @@
 """
 YARA Analyzer Module
+
+Provides universal YARA rule matching that auto-discovers all rules
+in the yara/ directory. Simply drop new .yar files to extend detection.
+
+Usage:
+    analyzer = YaraAnalyzer()
+    result = analyzer.scan("malware.exe")
 """
 
 from pathlib import Path
+from typing import Dict, List
 import yara
 
 
-def get_yara_rules_map() -> dict:
+class YaraAnalyzer:
     """
-    Scans the 'yara' directory and creates a mapping of rule names to file paths.
-    This ensures the project is universal and handles any new rules added to the folder.
+    Universal YARA scanner that auto-discovers rules from the yara/ folder.
 
-    Returns:
-        dict: A dictionary where keys are filenames (without extension) and values are Paths.
+    Each .yar file in the yara/ folder becomes a rule.
+    Drop new .yar files to extend detection without code changes.
     """
-    yara_dir = Path(__file__).resolve().parent / "yara"
-    # Create directory if it doesn't exist to prevent errors
-    if not yara_dir.exists():
-        yara_dir.mkdir(parents=True)
 
-    # Automatically map all .yara or .yar files in the folder
-    return {p.stem: p for p in yara_dir.glob("*.yar*")}
+    def __init__(self):
+        self.rules_dir = Path(__file__).resolve().parent / "yara"
+        self._ensure_rules_dir()
+        self.rules = self._compile_rules()
 
+    def _ensure_rules_dir(self) -> None:
+        """Create yara/ folder if it doesn't exist."""
+        if not self.rules_dir.exists():
+            self.rules_dir.mkdir(parents=True)
 
-def match_rule(rule_name: str, file_path: str) -> list[str] | None:
-    """
-    Matches a specific compiled YARA rule against a target executable
+    def _get_rules_map(self) -> Dict[str, Path]:
+        """Get mapping of rule names to file paths."""
+        return {p.stem: p for p in self.rules_dir.glob("*.yar*")}
 
-    Args:
-        rule_name (str): The name of the rule to use (e.g., 'shikata_ga_nai')
-        file_path (str): The absolute path to the executable file to scan
+    def _compile_rules(self) -> yara.Rules:
+        """Compile all YARA rules from the yara/ folder."""
+        rules_map = self._get_rules_map()
+        if not rules_map:
+            raise ValueError("No YARA rules found in yara/ directory")
+        return yara.compile(
+            filepaths={name: str(path) for name, path in rules_map.items()}
+        )
 
-    Returns:
-        list[str] | None: A list of rule names that matched, or None if no matches
-    """
-    rules_map = get_yara_rules_map()
+    def list_rules(self) -> List[str]:
+        """List all available YARA rules."""
+        return list(self._get_rules_map().keys())
 
-    if rule_name not in rules_map:
-        print(f"[-] Rule '{rule_name}' not found in yara folder.")
-        return None
+    def scan(self, file_path: str) -> Dict[str, List[str]]:
+        """
+        Scan a file against all YARA rules.
 
-    try:
-        rule_path = str(rules_map[rule_name])
-        compiled_rule = yara.compile(filepath=rule_path)
+        Args:
+            file_path: Path to the file to scan
 
-        matches = compiled_rule.match(file_path)
-
+        Returns:
+            Dict mapping rule names to matched string patterns
+        """
+        matches = self.rules.match(file_path)
         if not matches:
-            return None
+            return {}
+        return {match.rule: [str(s) for s in match.strings] for match in matches}
 
-        # Return a list of the names of the rules that triggered
-        return [match.rule for match in matches]
+    def get_matched_rules(self, file_path: str) -> List[str]:
+        """Get names of rules that matched."""
+        return list(self.scan(file_path).keys())
 
-    except yara.SyntaxError as e:
-        print(f"[-] Syntax error in YARA rule '{rule_name}': {e}")
-        return None
-    except Exception as e:
-        print(f"[-] Error during YARA matching: {e}")
-        return None
+    def analyze(self, file_path: str) -> Dict:
+        """
+        Comprehensive detection analysis.
+
+        Returns:
+            Dict with threat_level, matched_rules, total_matches
+        """
+        matches = self.scan(file_path)
+        matched_count = sum(len(strs) for strs in matches.values())
+
+        if len(matches) >= 3:
+            threat_level = "HIGH"
+        elif len(matches) >= 1:
+            threat_level = "SUSPICIOUS"
+        else:
+            threat_level = "CLEAN"
+
+        return {
+            "file": file_path,
+            "threat_level": threat_level,
+            "matched_rules": list(matches.keys()),
+            "matched_patterns": matches,
+            "total_matches": matched_count,
+            "is_malicious": len(matches) > 0,
+        }

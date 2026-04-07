@@ -51,5 +51,5 @@ class Entropy:
         for section in pe_object.sections:
             # Clean null bytes from section name
             name = section.Name.decode(errors="ignore").strip("\x00")
-            results[name] = calculate_shannon_entropy(section.get_data())
+            results[name] = self.calculate_shannon_entropy(section.get_data())
         return results

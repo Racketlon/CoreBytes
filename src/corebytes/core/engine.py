@@ -42,9 +42,17 @@ class Engine:
 
         Returns:
             list: ["Clean", "None"] if it's clean else [suggested_label, top_category]
+            Or ["Unknown", "unseen"] if file not in VirusTotal database
         """
         file_hash = self.hashing.get_md5_hash(file_path)
         response = self.virustotal.get_response(file_hash)
+
+        # Handle case where file is not in VirusTotal database
+        if "error" in response:
+            if response["error"].get("code") == "NotFoundError":
+                return ["Unknown", "unseen"]
+            return ["Error", response["error"].get("message", "unknown")]
+
         _, stats, _, _, _, categories = self.json_formatter.virustotal_format(
             str(response)
         )

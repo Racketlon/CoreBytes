@@ -3,9 +3,10 @@ Hashing Module
 """
 
 import hashlib
+from pathlib import Path
 
 
-def get_md5_hash(file_path: str, block_size=4096) -> str:
+def get_md5_hash(file_path: Path, block_size=4096) -> str:
     """
     Get the MD5 hash of a file that will be used for sending to the VirusTotal service.
 

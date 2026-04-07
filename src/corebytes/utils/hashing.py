@@ -6,19 +6,23 @@ import hashlib
 from pathlib import Path
 
 
-def get_md5_hash(file_path: Path, block_size=4096) -> str:
-    """
-    Get the MD5 hash of a file that will be used for sending to the VirusTotal service.
+class Hashing:
+    def __init__(self) -> None:
+        pass
 
-    Args:
-        file_path (str): The file path of the file to get its MD5 hash
-        block_size (int, optional): Defines the internal block size of the hash algorithm in bytes. Defaults to 4096.
+    def get_md5_hash(self, file_path: Path, block_size=4096) -> str:
+        """
+        Get the MD5 hash of a file that will be used for sending to the VirusTotal service.
 
-    Returns:
-        str: The MD5 hash string of a file
-    """
-    md5_hash = hashlib.md5()
-    with open(file_path, "rb") as file_obj:
-        while chunk := file_obj.read(block_size):
-            md5_hash.update(chunk)
-    return md5_hash.hexdigest()
+        Args:
+            file_path (str): The file path of the file to get its MD5 hash
+            block_size (int, optional): Defines the internal block size of the hash algorithm in bytes. Defaults to 4096.
+
+        Returns:
+            str: The MD5 hash string of a file
+        """
+        md5_hash = hashlib.md5()
+        with open(file_path, "rb") as file_obj:
+            while chunk := file_obj.read(block_size):
+                md5_hash.update(chunk)
+        return md5_hash.hexdigest()

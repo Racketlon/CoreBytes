@@ -1,8 +1,9 @@
 from corebytes.osint.virustotal import VirusTotal
 from corebytes.config.env import Env
-from corebytes.utils.hashing import get_md5_hash
+from corebytes.utils.hashing import Hashing
 
 virustotal = VirusTotal(Env().get_env_key("VIRUSTOTAL_API_KEY"))
+hashing = Hashing()
 
 
 def test_knwon_malware():
@@ -16,7 +17,7 @@ def test_knwon_malware():
 
 
 def test_created_malware():
-    file_hash = get_md5_hash("/tmp/test.exe")
+    file_hash = hashing.get_md5_hash("/tmp/test.exe")
     response = virustotal.get_response(file_hash)
     assert (
         str(response)

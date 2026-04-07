@@ -15,7 +15,7 @@ from corebytes.config.configs import Env
 from corebytes.osint.virustotal import VirusTotal
 
 # Utils
-from corebytes.utils.hashing import get_md5_hash
+from corebytes.utils.hashing import Hashing
 from corebytes.utils.json_formatter import JSONFormatter
 
 
@@ -28,6 +28,7 @@ class Engine:
     def __init__(self) -> None:
         self.decoder_analyzer = DecoderAnalyzer()
         self.env = Env()
+        self.hashing = Hashing()
         self.json_formatter = JSONFormatter()
         self.virustotal = VirusTotal(self.env.get_env_key("VIRUSTOTAL_API_KEY"))
 
@@ -42,7 +43,7 @@ class Engine:
         Returns:
             list: ["Clean", "None"] if it's clean else [suggested_label, top_category]
         """
-        file_hash = get_md5_hash(file_path)
+        file_hash = self.hashing.get_md5_hash(file_path)
         response = self.virustotal.get_response(file_hash)
         _, stats, _, _, _, categories = self.json_formatter.virustotal_format(
             str(response)

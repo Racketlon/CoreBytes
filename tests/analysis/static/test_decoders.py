@@ -5,6 +5,7 @@ Tests the decoder analyzer and individual decoders.
 """
 
 from corebytes.analysis.static.decoder_analyzer import DecoderAnalyzer
+from corebytes.analysis.static.pefile_analyzer import PEFileAnalyzer
 from corebytes.analysis.static.decoders import (
     ShikataGaNaiDecoder,
     XorSimpleDecoder,
@@ -139,7 +140,6 @@ class TestDecoderAnalyzer:
         Note: Full decoding requires advanced emulation that may
         need additional setup depending on the payload complexity.
         """
-        from corebytes.analysis.static.pefile_analyzer import PEFileAnalyzer
 
         analyzer = DecoderAnalyzer()
 

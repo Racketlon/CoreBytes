@@ -11,26 +11,35 @@ class JSONFormatter:
     def __init__(self) -> None:
         pass
 
-    def get_data(self, file: Path):
+    def get_data(self, file: Path | str):
         """
         Get data from JSON files
 
         Args:
-            file (Path): The JSON file to get data from
+            file (Path | str): The JSON file or JSON string to get data from
 
         Returns:
             Any: Loaded data from JSON file
         """
-        with open(file, "r") as f:
-            content = f.read()
+        if isinstance(file, Path):
+            with open(file, "r") as f:
+                content = f.read()
+                try:
+                    data = json.loads(content)["data"]
+                except json.JSONDecodeError:
+                    # parses a string into a Python data structure and then extracts a specific key
+                    data = ast.literal_eval(content)["data"]
+            return data
+        elif isinstance(file, str):
             try:
-                data = json.loads(content)["data"]
+                data = json.loads(file)["data"]
             except json.JSONDecodeError:
                 # parses a string into a Python data structure and then extracts a specific key
-                data = ast.literal_eval(content)["data"]
-        return data
+                data = ast.literal_eval(file)["data"]
+            return data
+        return None
 
-    def virustotal_format(self, file: Path) -> list:
+    def virustotal_format(self, file: Path | str) -> list:
         """
         Get sorted values from VirusTotal JSON output
 

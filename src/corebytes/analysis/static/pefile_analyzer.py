@@ -10,7 +10,7 @@ from typing import Dict, List, Optional
 
 import pefile
 
-from .entropy import calculate_shannon_entropy
+from .entropy import Entropy
 
 
 @dataclass
@@ -62,6 +62,7 @@ class PEFileAnalyzer:
         """
         self.file_path = file_path
         self.pe: Optional[pefile.PE] = None
+        self.entropy = Entropy()
         self.sections: Dict[str, SectionInfo] = {}
 
     def parse(self) -> None:
@@ -77,7 +78,7 @@ class PEFileAnalyzer:
             name = section.Name.decode("utf-8", errors="replace").strip("\x00")
             data = section.get_data()
 
-            entropy = calculate_shannon_entropy(data)
+            entropy = self.entropy.calculate_shannon_entropy(data)
 
             # Check section characteristics from PE header
             # Characteristics is a bitmask where each bit represents a flag.

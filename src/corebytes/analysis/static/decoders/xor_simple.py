@@ -11,7 +11,7 @@ from typing import Optional
 
 from .base_decoder import BaseDecoder
 from .decoder_result import DecoderResult
-from ..entropy import calculate_shannon_entropy
+from ..entropy import Entropy
 
 
 class XorSimpleDecoder(BaseDecoder):
@@ -24,6 +24,7 @@ class XorSimpleDecoder(BaseDecoder):
     def __init__(self):
         self.name = "xor_simple"
         self.description = "Simple XOR encoder with fixed key"
+        self.entropy = Entropy()
         self.ENTROPY_MIN = 4.0
         self.ENTROPY_MAX = 7.0
         self.ASCII_THRESHOLD = 0.7
@@ -46,7 +47,7 @@ class XorSimpleDecoder(BaseDecoder):
         if len(shellcode) < self.MIN_SAMPLE_SIZE:
             return False
 
-        entropy = calculate_shannon_entropy(shellcode)
+        entropy = self.entropy.calculate_shannon_entropy(shellcode)
         return self.ENTROPY_MIN < entropy < self.ENTROPY_MAX
 
     def _find_xor_key(self, data: bytes) -> Optional[bytes]:

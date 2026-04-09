@@ -57,6 +57,7 @@ name = "corebytes"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
+    { name = "file-magic" },
     { name = "pefile" },
     { name = "python-dotenv" },
     { name = "requests" },
@@ -64,9 +65,19 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "file-magic", specifier = ">=0.4.1" },
     { name = "pefile", specifier = ">=2024.8.26" },
     { name = "python-dotenv", specifier = ">=1.2.2" },
     { name = "requests", specifier = ">=2.33.1" },
+]
+
+[[package]]
+name = "file-magic"
+version = "0.4.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/a3/d0/c6de1473a87dc74bbc694490c627d47c57b49d2f62be3c6c2871512d3c07/file-magic-0.4.1.tar.gz", hash = "sha256:a91d1483117f7ed48cd0238ad9be36b04824d57e9c38ea7523113989e81b9c53", size = 5656, upload-time = "2022-09-01T12:13:33.786Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/bd/13/de7c05b7b64f4e41cca7385642884490e2fa704dc1e695d1429119caa9c2/file_magic-0.4.1-py3-none-any.whl", hash = "sha256:cb9496a1656baf75cadd771479f63b53081095e968d0be72b9b7a7ed538e4fb8", size = 6298, upload-time = "2022-09-01T12:13:31.633Z" },
 ]
 
 [[package]]

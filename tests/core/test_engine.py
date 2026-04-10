@@ -13,6 +13,4 @@ def test_osint():
 
 def test_static_malware_analysis():
     result = engine.static_malware_analysis(MALWARE)
-    if isinstance(result, IOCResult):
-        for ioc in result.socket_structures:
-            print(ioc)
+    print(result)

@@ -41,7 +41,7 @@ class Engine:
         self.hashing = Hashing()
         self.json_formatter = JSONFormatter()
 
-    def osint(self, file_path: Path) -> list:
+    def osint(self, file_path: Path, ai: bool = False) -> list:
         """
         Checks a file using VirusTotal whether the file is already known as a
         malicious file or if it's clean
@@ -62,8 +62,8 @@ class Engine:
                 return ["Unknown", "unseen"]
             return ["Error", response["error"].get("message", "unknown")]
 
-        _, stats, _, _, _, categories = self.json_formatter.virustotal_format(
-            str(response)
+        attributes, stats, results, file_type, file_hash, categories = (
+            self.json_formatter.virustotal_format(str(response))
         )
 
         if int(stats["malicious"]) > 0 or int(stats["suspicious"]) > 0:
@@ -105,11 +105,15 @@ class Engine:
             categories = threat_info.get("popular_threat_category", [])
             top_category = categories[0]["value"] if categories else "unknown"
 
-            return [suggested_label, top_category]
+            return (
+                [suggested_label, top_category]
+                if not ai
+                else [attributes, stats, results, file_type, file_hash, categories]
+            )
 
         return ["Clean", "None"]
 
-    def static_malware_analysis(self, file_path: Path):
+    def static_malware_analysis(self, file_path: Path, ai: bool = False):
         """
         Perform static malware analysis on a file.
 
@@ -131,8 +135,10 @@ class Engine:
             DecoderResult: If decoding succeeds, returns the decoded data
             str: Error message if extraction, detection, or decoding fails
         """
-        os = self.detect_os.get_os_by_file(file_path)
-        if os == "Windows":
+        results = []
+        detected = self.detect_os.get_os_by_file(file_path, ai)
+        if detected == "Windows":
+            results.append(detected)
             self.pefile_analyzer.file_path = file_path
             high_entropy_sections = list(
                 self.pefile_analyzer.get_high_entropy_sections(
@@ -154,14 +160,18 @@ class Engine:
                         found_match_list.append(match["name"])
 
                 if found_match_bool:
-                    print(f"Found decoder(s) {found_match_list}")
                     result = self.decoder_analyzer.decode(encoded, found_match_list[0])
                 else:
                     return f"Failed to decode for {high_entropy_section}"
 
                 if isinstance(result.decoded_data, bytes):
                     ioc = self.ioc_extractor.extract(result.decoded_data)
-                    return ioc
+                else:
+                    return f"Failed to get IoC"
+
+                results.append({high_entropy_section: [encoded, found_match_list, ioc]})
 
         else:
             return "Unsupported Windows file"
+
+        return results[1:] if not ai else results

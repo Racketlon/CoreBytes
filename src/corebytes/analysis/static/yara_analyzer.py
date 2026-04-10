@@ -49,7 +49,7 @@ class YaraAnalyzer:
         """List all available YARA rules."""
         return list(self._get_rules_map().keys())
 
-    def scan(self, file_path: str) -> Dict[str, List[str]]:
+    def scan(self, file_path: Path) -> Dict[str, List[str]]:
         """
         Scan a file against all YARA rules.
 
@@ -59,16 +59,16 @@ class YaraAnalyzer:
         Returns:
             Dict mapping rule names to matched string patterns
         """
-        matches = self.rules.match(file_path)
+        matches = self.rules.match(str(file_path))
         if not matches:
             return {}
         return {match.rule: [str(s) for s in match.strings] for match in matches}
 
-    def get_matched_rules(self, file_path: str) -> List[str]:
+    def get_matched_rules(self, file_path: Path) -> List[str]:
         """Get names of rules that matched."""
         return list(self.scan(file_path).keys())
 
-    def analyze(self, file_path: str) -> Dict:
+    def analyze(self, file_path: Path) -> Dict:
         """
         Comprehensive detection analysis.
 

@@ -3,6 +3,7 @@ Entropy Module
 """
 
 import math
+from pathlib import Path
 from typing import Dict
 import pefile
 
@@ -36,12 +37,12 @@ class Entropy:
                 entropy += -p_x * math.log(p_x, 2)
         return entropy
 
-    def get_pe_section_entropy(self, file_path: str) -> Dict[str, float]:
+    def get_pe_section_entropy(self, file_path: Path) -> Dict[str, float]:
         """
         Iterates through all PE sections and calculates entropy for each
 
         Args:
-            file_path (str): File path of file to get PE sections
+            file_path (Path): File path of file to get PE sections
 
         Returns:
             Dict[str, float]: Mapping of section names to their entropy scores

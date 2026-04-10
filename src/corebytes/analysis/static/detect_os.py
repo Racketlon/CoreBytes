@@ -25,10 +25,10 @@ class DetectOS:
             for os_name, keywords in self.os_detect_key.items():
                 # Check if any keyword for this OS exists in the file description
                 if any(key.lower() in file_description.lower() for key in keywords):
-                    return os_name if not ai else detected
+                    return [os_name, None] if not ai else [os_name, detected]
 
-            return "Unknown"
+            return ["Unknown", None]
 
         except Exception as e:
             print(f"Error reading file: {e}")
-            return None
+            return [None, None]

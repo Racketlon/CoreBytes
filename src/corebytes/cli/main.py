@@ -37,7 +37,10 @@ def main():
 
         # Static Malware Analysis
         static_malware_analysis = engine.static_malware_analysis(args.input, ai=True)
-        data.append(f"Static Malware Analysis: {static_malware_analysis}")
+        sections = []
+        for section in static_malware_analysis:
+            sections.append(f"{list(section)[0]}\t{list(section)[1][1:]}")
+        data.append(f"Static Malware Analysis: {sections}")
 
         if static_malware_analysis:
             print("STOPPED AT STATIC MALWARE ANALYSIS")

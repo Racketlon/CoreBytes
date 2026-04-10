@@ -142,7 +142,7 @@ class Engine:
         """
         results = []
         detected = self.detect_os.get_os_by_file(file_path, ai)
-        if detected == "Windows":
+        if detected[0] == "Windows":
             results.append(detected)
             self.pefile_analyzer.file_path = file_path
             high_entropy_sections = list(
@@ -172,11 +172,10 @@ class Engine:
                 if isinstance(result.decoded_data, bytes):
                     ioc = self.ioc_extractor.extract(result.decoded_data)
                 else:
-                    return f"Failed to get IoC"
+                    ioc = "Failed to get IoC"
 
-                results.append({high_entropy_section: [encoded, found_match_list, ioc]})
+                results.append([high_entropy_section, [encoded, found_match_list, ioc]])
+            return results[1:] if not ai else results
 
         else:
             return "Unsupported Windows file"
-
-        return results[1:] if not ai else results

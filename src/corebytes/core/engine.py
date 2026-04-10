@@ -108,7 +108,16 @@ class Engine:
             return (
                 [suggested_label, top_category]
                 if not ai
-                else [attributes, stats, results, file_type, file_hash, categories]
+                else [
+                    attributes,
+                    stats,
+                    results,
+                    file_type,
+                    file_hash,
+                    categories,
+                    suggested_label,
+                    top_category,
+                ]
             )
 
         return ["Clean", "None"]

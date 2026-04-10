@@ -1,5 +1,4 @@
 from corebytes.core.engine import Engine
-from corebytes.analysis.static.ioc_extractor import IOCResult
 
 engine = Engine()
 

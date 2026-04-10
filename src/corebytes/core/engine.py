@@ -7,6 +7,9 @@ import re
 
 # Analysis
 from corebytes.analysis.static.decoder_analyzer import DecoderAnalyzer
+from corebytes.analysis.static.detect_os import DetectOS
+from corebytes.analysis.static.ioc_extractor import IOCExtractor
+from corebytes.analysis.static.pefile_analyzer import PEFileAnalyzer
 
 # Configs
 from corebytes.config.configs import Env
@@ -27,10 +30,16 @@ class Engine:
 
     def __init__(self) -> None:
         self.decoder_analyzer = DecoderAnalyzer()
+        self.detect_os = DetectOS()
+        self.ioc_extractor = IOCExtractor()
+        self.pefile_analyzer = PEFileAnalyzer("None")  # Set the file later in the code
+
         self.env = Env()
+
+        self.virustotal = VirusTotal(self.env.get_env_key("VIRUSTOTAL_API_KEY"))
+
         self.hashing = Hashing()
         self.json_formatter = JSONFormatter()
-        self.virustotal = VirusTotal(self.env.get_env_key("VIRUSTOTAL_API_KEY"))
 
     def osint(self, file_path: Path) -> list:
         """
@@ -99,3 +108,58 @@ class Engine:
             return [suggested_label, top_category]
 
         return ["Clean", "None"]
+
+    def static_malware_analysis(self, file_path: Path):
+        """
+        Perform static malware analysis on a file.
+
+        Analyzes the file to detect encoded shellcode and attempts to decode it
+        using available decoders. Currently supports Windows PE files.
+
+        The analysis process:
+            1. Detect the target OS from file metadata
+            2. Extract sections with high entropy (indicates encoded content)
+            3. For each high-entropy section:
+                a. Try to detect the encoder type
+                b. If encoder detected, attempt to decode
+                c. Return the decoded result
+
+        Args:
+            file_path (Path): Path to the file to analyze
+
+        Returns:
+            DecoderResult: If decoding succeeds, returns the decoded data
+            str: Error message if extraction, detection, or decoding fails
+        """
+        os = self.detect_os.get_os_by_file(file_path)
+        if os == "Windows":
+            self.pefile_analyzer.file_path = file_path
+            high_entropy_sections = list(
+                self.pefile_analyzer.get_high_entropy_sections(threshold=4.0).keys()
+            )
+
+            for high_entropy_section in high_entropy_sections:
+                encoded = self.pefile_analyzer.extract_section(high_entropy_section)
+                if not isinstance(encoded, bytes):
+                    return f"Failed to extract shellcode section {high_entropy_section}"
+
+                matches = self.decoder_analyzer.detect_encoder(encoded)
+                found_match_bool = False
+                found_match_list = []
+                for match in matches:
+                    if match["name"] in self.decoder_analyzer.list_decoders():
+                        found_match_bool = True
+                        found_match_list.append(match["name"])
+
+                if found_match_bool:
+                    print(f"Found decoder(s) {found_match_list}")
+                    result = self.decoder_analyzer.decode(encoded, found_match_list[0])
+                else:
+                    return f"Failed to decode for {high_entropy_section}"
+
+                if isinstance(result.decoded_data, bytes):
+                    ioc = self.ioc_extractor.extract(result.decoded_data)
+                    return ioc
+
+        else:
+            return "Unsupported Windows file"

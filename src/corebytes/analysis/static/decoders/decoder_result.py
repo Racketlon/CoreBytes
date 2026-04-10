@@ -2,7 +2,7 @@
 Decoder Result Dataclass
 
 Holds the result of a decoder operation including success status,
-decoded data, confidence score, and optional metadata.
+decoded data and optional metadata.
 """
 
 from dataclasses import dataclass

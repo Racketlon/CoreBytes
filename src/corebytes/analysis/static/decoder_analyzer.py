@@ -98,7 +98,7 @@ class DecoderAnalyzer:
             shellcode (bytes): The raw shellcode bytes to analyze
 
         Returns:
-            List[Dict[str, Any]]: List of matching encoders with confidence scores
+            List[Dict[str, Any]]: List of matching encoders
         """
         matches = []
         for decoder in self.decoders:
@@ -108,7 +108,6 @@ class DecoderAnalyzer:
                         {
                             "name": decoder.name,
                             "description": decoder.description,
-                            "confidence": 0.8,
                         }
                     )
             except Exception:

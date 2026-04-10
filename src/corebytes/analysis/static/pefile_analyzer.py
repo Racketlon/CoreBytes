@@ -54,7 +54,7 @@ class PEFileAnalyzer:
         shellcode = analyzer.extract_section(".sddm")
     """
 
-    def __init__(self, file_path: Path):
+    def __init__(self, file_path: Path = "None"):
         """
         Initialize the PE file analyzer.
 

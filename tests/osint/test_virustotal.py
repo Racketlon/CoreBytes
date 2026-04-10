@@ -1,8 +1,7 @@
 from corebytes.osint.virustotal import VirusTotal
-from corebytes.config.env import Env
 from corebytes.utils.hashing import Hashing
 
-virustotal = VirusTotal(Env().get_env_key("VIRUSTOTAL_API_KEY"))
+virustotal = VirusTotal()
 hashing = Hashing()
 
 

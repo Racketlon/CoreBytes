@@ -4,6 +4,8 @@ VirusTotal Module
 
 import requests
 
+from corebytes.config.configs import VIRUSTOTAL_API_KEY
+
 
 class VirusTotal:
     """
@@ -12,7 +14,7 @@ class VirusTotal:
     For this we use VirusTotal as our OSINT.
     """
 
-    def __init__(self, api_key: str) -> None:
+    def __init__(self, api_key: str = VIRUSTOTAL_API_KEY) -> None:
         """
         Basic configs to get VirusTotal to work
 

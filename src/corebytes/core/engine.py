@@ -12,7 +12,7 @@ from corebytes.analysis.static.ioc_extractor import IOCExtractor
 from corebytes.analysis.static.pefile_analyzer import PEFileAnalyzer
 
 # Configs
-from corebytes.config.configs import Env
+from corebytes.config.configs import Env, THRESHOLD
 
 # OSINT
 from corebytes.osint.virustotal import VirusTotal
@@ -32,11 +32,11 @@ class Engine:
         self.decoder_analyzer = DecoderAnalyzer()
         self.detect_os = DetectOS()
         self.ioc_extractor = IOCExtractor()
-        self.pefile_analyzer = PEFileAnalyzer("None")  # Set the file later in the code
+        self.pefile_analyzer = PEFileAnalyzer()
 
         self.env = Env()
 
-        self.virustotal = VirusTotal(self.env.get_env_key("VIRUSTOTAL_API_KEY"))
+        self.virustotal = VirusTotal()
 
         self.hashing = Hashing()
         self.json_formatter = JSONFormatter()
@@ -135,7 +135,9 @@ class Engine:
         if os == "Windows":
             self.pefile_analyzer.file_path = file_path
             high_entropy_sections = list(
-                self.pefile_analyzer.get_high_entropy_sections(threshold=4.0).keys()
+                self.pefile_analyzer.get_high_entropy_sections(
+                    threshold=THRESHOLD
+                ).keys()
             )
 
             for high_entropy_section in high_entropy_sections:

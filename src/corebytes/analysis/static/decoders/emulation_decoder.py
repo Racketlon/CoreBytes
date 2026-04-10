@@ -7,6 +7,7 @@ that need to emulate shellcode execution to decode payloads.
 
 from unicorn import (
     UC_ARCH_X86,
+    UC_MODE_32,
     UC_MODE_64,
     UC_MODE_LITTLE_ENDIAN,
     UC_HOOK_MEM_WRITE,
@@ -86,7 +87,7 @@ class EmulationDecoder(BaseDecoder):
         """
         Set up Unicorn emulator for this decoder.
 
-        Creates a fresh Unicorn engine configured for x86 64-bit execution.
+        Creates a fresh Unicorn engine configured for x86 32-bit or 64-bit execution.
         The emulator handles CPU simulation including registers, memory, and
         instruction execution.
 
@@ -96,7 +97,10 @@ class EmulationDecoder(BaseDecoder):
         Returns:
             Uc: Unicorn instance ready for use
         """
-        mode = UC_MODE_64 | UC_MODE_LITTLE_ENDIAN if bits == 64 else 0
+        if bits == 64:
+            mode = UC_MODE_64 | UC_MODE_LITTLE_ENDIAN
+        else:
+            mode = UC_MODE_32 | UC_MODE_LITTLE_ENDIAN
         self.uc = Uc(UC_ARCH_X86, mode)
         return self.uc
 
@@ -107,7 +111,8 @@ class EmulationDecoder(BaseDecoder):
         Emulate shellcode and return result.
 
         Maps shellcode to CODE_BASE memory region and executes it.
-        Tracks memory writes and instruction count during emulation.
+        Uses 32-bit x86 mode by default as most shellcode is 32-bit.
+        Memory comparison is used to detect changes after emulation.
 
         Args:
             shellcode (bytes): The raw shellcode bytes to emulate
@@ -121,7 +126,7 @@ class EmulationDecoder(BaseDecoder):
             max_instructions = self.DEFAULT_MAX_INSTRUCTIONS
 
         try:
-            uc = self.uc if self.uc else self.setup_emulator()
+            uc = self.uc if self.uc else self.setup_emulator(bits=32)
 
             # Map memory regions for code execution
             # Memory must be mapped before it can be written or read
@@ -131,16 +136,8 @@ class EmulationDecoder(BaseDecoder):
 
             self.memory_writes = []
 
-            def hook_mem_write(emu, access, address, size):
-                # Capture memory writes during emulation.
-                # Access type 4 indicates write access (UC_MEM_WRITE).
-                # This helps track where decoded data is written.
-                if access == 4:
-                    try:
-                        data = emu.mem_read(address, size)
-                        self.memory_writes.append(bytes(data))
-                    except Exception:
-                        pass
+            def hook_mem_write(emu, access):
+                pass
 
             def hook_code(emu):
                 # Instruction hook for counting executed instructions.

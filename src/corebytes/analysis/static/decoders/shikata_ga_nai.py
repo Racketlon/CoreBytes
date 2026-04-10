@@ -8,7 +8,7 @@ Detection: FNSTENV instruction (D9 74 24) - GetPC stub
 Decoding: Emulation-based memory comparison
 """
 
-from unicorn import UC_HOOK_MEM_WRITE, x86_const
+from unicorn import x86_const
 
 from .decoder_result import DecoderResult
 from .emulation_decoder import EmulationDecoder
@@ -70,12 +70,12 @@ class ShikataGaNaiDecoder(EmulationDecoder):
             STACK_BASE (0x200000)  ├─────────────────────┤
                                    │ Stack (64KB)        │
                                    │ - Grows downward    │
-                                   │ - RSP points here   │
+                                   │ - ESP points here   │
                                    │ - +0x2000 offset    │
                                    │   reserves space    │
             HEAP_BASE (0x300000)   ├─────────────────────┤
                                    │ Heap (1MB)          │
-                                   │ - RSV/RDI point     │
+                                   │ - ESI/EDI point     │
                                    │   to data buffers   │
                                    └─────────────────────┘
 
@@ -86,52 +86,39 @@ class ShikataGaNaiDecoder(EmulationDecoder):
             DecoderResult: Result with decoded data or error
         """
         try:
-            uc = self.uc if self.uc else self.setup_emulator()
+            uc = self.uc if self.uc else self.setup_emulator(bits=32)
 
+            # Map memory regions for code, stack, and heap.
+            # Memory must be mapped before it can be written or read.
             uc.mem_map(self.CODE_BASE, self.MEMORY_SIZE)
             uc.mem_write(self.CODE_BASE, shellcode)
             uc.mem_map(self.STACK_BASE, self.STACK_SIZE)
             uc.mem_map(self.HEAP_BASE, self.MEMORY_SIZE)
 
-            # RSP and RBP are set to STACK_BASE + 0x2000 (8192 bytes).
+            # ESP and EBP are set to STACK_BASE + 0x2000 (8192 bytes).
             # The +0x2000 offset reserves space for:
             #   - Return addresses pushed by CALL instructions
             #   - Local variables the decoder stub might use
             #   - Alignment padding (stack typically needs 16-byte alignment)
-            # Without this offset, RSP would be at the bottom of the stack
+            # Without this offset, ESP would be at the bottom of the stack
             # region, and any PUSH operations would access unmapped memory.
-            uc.reg_write(x86_const.UC_X86_REG_RSP, self.STACK_BASE + 0x2000)
-            uc.reg_write(x86_const.UC_X86_REG_RBP, self.STACK_BASE + 0x2000)
+            uc.reg_write(x86_const.UC_X86_REG_ESP, self.STACK_BASE + 0x2000)
+            uc.reg_write(x86_const.UC_X86_REG_EBP, self.STACK_BASE + 0x2000)
 
-            # RSI (Source Index) and RDI (Destination Index) point to heap.
+            # ESI (Source Index) and EDI (Destination Index) point to heap.
             # These are used by string/buffer operations (MOVS, STOS, etc.)
             # which copy data from source to destination. The decoder stub
             # may use these to move the decoded payload to a buffer.
-            uc.reg_write(x86_const.UC_X86_REG_RSI, self.HEAP_BASE)
-            uc.reg_write(x86_const.UC_X86_REG_RDI, self.HEAP_BASE)
+            uc.reg_write(x86_const.UC_X86_REG_ESI, self.HEAP_BASE)
+            uc.reg_write(x86_const.UC_X86_REG_EDI, self.HEAP_BASE)
 
-            # RCX (Counter Register) is set to 0x7F (127 decimal).
-            # Shikata Ga Nai decoder loops typically iterate ~127 times,
+            # ECX (Counter Register) is set to 0x100 (256 decimal).
+            # Shikata Ga Nai decoder loops typically iterate ~256 times,
             # decoding one dword (4 bytes) per iteration. This value is
             # a common heuristic - the actual loop count is encoded in the
             # shellcode itself, but starting with a reasonable default
             # allows emulation to proceed far enough to decode the payload.
-            uc.reg_write(x86_const.UC_X86_REG_RCX, 0x7F)
-
-            memory_writes = []
-
-            def hook_mem_write(emu, access, address, size):
-                # Capture memory writes to track the decoded payload.
-                # The decoder writes decoded bytes to memory locations.
-                # We capture these writes to extract the final payload.
-                if access == 4:
-                    try:
-                        data = emu.mem_read(address, size)
-                        memory_writes.append((address, bytes(data)))
-                    except Exception:
-                        pass
-
-            uc.hook_add(UC_HOOK_MEM_WRITE, hook_mem_write)
+            uc.reg_write(x86_const.UC_X86_REG_ECX, 0x100)
 
             # Snapshot memory state BEFORE emulation runs.
             # The decoder will modify this memory as it decodes.
@@ -156,8 +143,6 @@ class ShikataGaNaiDecoder(EmulationDecoder):
             decoded_data = None
             if before_decode != after_decode:
                 decoded_data = bytes(after_decode)
-            elif memory_writes:
-                decoded_data = memory_writes[-1][1]
 
             return DecoderResult(
                 success=decoded_data is not None and decoded_data != shellcode,

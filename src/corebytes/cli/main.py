@@ -39,7 +39,10 @@ def main():
         static_malware_analysis = engine.static_malware_analysis(args.input, ai=True)
         sections = []
         for section in static_malware_analysis:
-            sections.append(f"{list(section)[0]}\t{list(section)[1][1:]}")
+            if len(section) >= 2:
+                sections.append(f"{list(section)[0]}\t{list(section)[1]}")
+            else:
+                sections.append(f"{list(section)[0]}")
         data.append(f"Static Malware Analysis: {sections}")
 
         if static_malware_analysis:

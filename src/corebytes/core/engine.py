@@ -10,6 +10,7 @@ from corebytes.analysis.static.decoder_analyzer import DecoderAnalyzer
 from corebytes.analysis.static.detect_os import DetectOS
 from corebytes.analysis.static.ioc_extractor import IOCExtractor
 from corebytes.analysis.static.pefile_analyzer import PEFileAnalyzer
+from corebytes.analysis.static.yara_analyzer import YaraAnalyzer
 
 # Configs
 from corebytes.config.configs import Env, THRESHOLD
@@ -33,6 +34,7 @@ class Engine:
         self.detect_os = DetectOS()
         self.ioc_extractor = IOCExtractor()
         self.pefile_analyzer = PEFileAnalyzer()
+        self.yara_analyzer = YaraAnalyzer()
 
         self.env = Env()
 
@@ -145,6 +147,7 @@ class Engine:
         if detected[0] == "Windows":
             results.append(detected)
             self.pefile_analyzer.file_path = file_path
+            yara_matches = self.yara_analyzer.analyze(file_path)
             high_entropy_sections = list(
                 self.pefile_analyzer.get_high_entropy_sections(
                     threshold=THRESHOLD
@@ -174,7 +177,11 @@ class Engine:
                 else:
                     ioc = "Failed to get IoC"
 
-                results.append([high_entropy_section, [encoded, found_match_list, ioc]])
+                results.append(
+                    [
+                        f"High entropy section: {high_entropy_section}:\n[YARA (file_path, threat_level, matched_rules, matched_patterns, total_matches, is_malicious): {yara_matches}\nMatch list of decoder for section: {found_match_list}\nIoC: {ioc}]"
+                    ]
+                )
             return results[1:] if not ai else results
 
         else:

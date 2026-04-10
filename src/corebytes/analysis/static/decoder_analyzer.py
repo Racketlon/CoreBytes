@@ -74,10 +74,8 @@ class DecoderAnalyzer:
                         try:
                             decoder_instance = obj()
                             self.decoders.append(decoder_instance)
-                            print(f"[+] Discovered decoder: {decoder_instance.name}")
                         except Exception as e:
-                            print(f"[-] Failed to instantiate {name}: {e}")
-
+                            print(f"Failed to instantiate {name}: {e}")
             except Exception as e:
                 print(f"[-] Failed to load decoders from {file_path.name}: {e}")
 

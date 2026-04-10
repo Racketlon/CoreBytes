@@ -6,6 +6,7 @@ including entropy analysis for identifying encoded payloads.
 """
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Dict, List, Optional
 
 import pefile
@@ -53,7 +54,7 @@ class PEFileAnalyzer:
         shellcode = analyzer.extract_section(".sddm")
     """
 
-    def __init__(self, file_path: str):
+    def __init__(self, file_path: Path):
         """
         Initialize the PE file analyzer.
 

@@ -62,7 +62,7 @@ class Engine:
                 return ["Unknown", "unseen"]
             return ["Error", response["error"].get("message", "unknown")]
 
-        attributes, stats, results, file_type, file_hash, categories = (
+        _, stats, _, file_type, file_hash, categories = (
             self.json_formatter.virustotal_format(str(response))
         )
 
@@ -109,12 +109,8 @@ class Engine:
                 [suggested_label, top_category]
                 if not ai
                 else [
-                    attributes,
                     stats,
-                    results,
                     file_type,
-                    file_hash,
-                    categories,
                     suggested_label,
                     top_category,
                 ]

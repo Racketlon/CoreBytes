@@ -26,10 +26,7 @@ def main():
         data.append(f"File name: {args.input}")
 
         # Osint outputs
-        _, stats, _, file_type, _, _, suggested_label, top_category = engine.osint(
-            args.input, ai=True
-        )
-        osint = [stats, file_type, suggested_label, top_category]
+        osint = engine.osint(args.input, ai=True)
         data.append(f"OSINT (VirusTotal): {osint}")
 
         if osint[0] not in ["Clean", "Unknown"]:

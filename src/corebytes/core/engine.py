@@ -21,7 +21,7 @@ from corebytes.osint.virustotal import VirusTotal
 # Utils
 from corebytes.utils.hashing import Hashing
 from corebytes.utils.json_formatter import JSONFormatter
-
+from corebytes.utils.network import Network
 
 class Engine:
     """
@@ -42,6 +42,7 @@ class Engine:
 
         self.hashing = Hashing()
         self.json_formatter = JSONFormatter()
+        self.network = Network()
 
     def osint(self, file_path: Path, ai: bool = False) -> list:
         """
@@ -55,70 +56,77 @@ class Engine:
             list: ["Clean", "None"] if it's clean else [suggested_label, top_category]
             Or ["Unknown", "unseen"] if file not in VirusTotal database
         """
-        file_hash = self.hashing.get_md5_hash(file_path)
-        response = self.virustotal.get_response(file_hash)
+        has_internet = self.network.check_internet()
+        
+        if has_internet:
+        
+            file_hash = self.hashing.get_md5_hash(file_path)
+            response = self.virustotal.get_response(file_hash)
+            
 
-        # Handle case where file is not in VirusTotal database
-        if "error" in response:
-            if response["error"].get("code") == "NotFoundError":
-                return ["Unknown", "unseen"]
-            return ["Error", response["error"].get("message", "unknown")]
+            # Handle case where file is not in VirusTotal database
+            if "error" in response:
+                if response["error"].get("code") == "NotFoundError":
+                    return ["Unknown or Unseen"]
+                return ["Error", response["error"].get("message", "unknown")]
 
-        _, stats, _, file_type, file_hash, categories = (
-            self.json_formatter.virustotal_format(str(response))
-        )
-
-        if int(stats["malicious"]) > 0 or int(stats["suspicious"]) > 0:
-            detected_names = []
-
-            # Extract the 'result' string from each engine's data
-            # categories['malicious'] is a list of tuples: (EngineName, InfoDict)
-            for _, info in categories["malicious"]:
-                result_string = info.get("result")
-                if result_string:
-                    detected_names.append(result_string)
-
-            # Find the "Family" name (e.g., PromptLock)
-            # This joins all results and finds the most common word that isn't a generic type
-            words = []
-            for name in detected_names:
-                # Split by non-alphanumeric chars and filter out generic terms
-                parts = re.split(r"[^a-zA-Z0-9]", name)
-                generics = {
-                    "Trojan",
-                    "Win64",
-                    "Win32",
-                    "Ransom",
-                    "Filecoder",
-                    "Gen",
-                    "Generic",
-                    "Agent",
-                    "malicious",
-                }
-                words.extend([p for p in parts if p and p not in generics])
-
-            response_dict = response.get("data", {}).get("attributes", {})
-
-            # Access the suggested classification directly
-            threat_info = response_dict.get("popular_threat_classification", {})
-            suggested_label = threat_info.get("suggested_threat_label", "unknown")
-
-            # Top category (e.g., 'trojan')
-            categories = threat_info.get("popular_threat_category", [])
-            top_category = categories[0]["value"] if categories else "unknown"
-
-            return (
-                [suggested_label, top_category]
-                if not ai
-                else [
-                    stats,
-                    file_type,
-                    suggested_label,
-                    top_category,
-                ]
+            _, stats, _, file_type, file_hash, categories = (
+                self.json_formatter.virustotal_format(str(response))
             )
 
-        return ["Clean", "None"]
+            if int(stats["malicious"]) > 0 or int(stats["suspicious"]) > 0:
+                detected_names = []
+
+                # Extract the 'result' string from each engine's data
+                # categories['malicious'] is a list of tuples: (EngineName, InfoDict)
+                for _, info in categories["malicious"]:
+                    result_string = info.get("result")
+                    if result_string:
+                        detected_names.append(result_string)
+
+                # Find the "Family" name (e.g., PromptLock)
+                # This joins all results and finds the most common word that isn't a generic type
+                words = []
+                for name in detected_names:
+                    # Split by non-alphanumeric chars and filter out generic terms
+                    parts = re.split(r"[^a-zA-Z0-9]", name)
+                    generics = {
+                        "Trojan",
+                        "Win64",
+                        "Win32",
+                        "Ransom",
+                        "Filecoder",
+                        "Gen",
+                        "Generic",
+                        "Agent",
+                        "malicious",
+                    }
+                    words.extend([p for p in parts if p and p not in generics])
+
+                response_dict = response.get("data", {}).get("attributes", {})
+
+                # Access the suggested classification directly
+                threat_info = response_dict.get("popular_threat_classification", {})
+                suggested_label = threat_info.get("suggested_threat_label", "unknown")
+
+                # Top category (e.g., 'trojan')
+                categories = threat_info.get("popular_threat_category", [])
+                top_category = categories[0]["value"] if categories else "unknown"
+
+                return (
+                    [suggested_label, top_category]
+                    if not ai
+                    else [
+                        stats,
+                        file_type,
+                        suggested_label,
+                        top_category,
+                    ]
+                )
+
+            return ["Clean"]
+        else:
+            return ["No Internet"]
 
     def static_malware_analysis(self, file_path: Path, ai: bool = False):
         """

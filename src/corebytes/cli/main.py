@@ -29,7 +29,7 @@ def main():
         osint = engine.osint(args.input, ai=True)
         data.append(f"OSINT (VirusTotal): {osint}")
 
-        if osint[0] not in ["Clean", "Unknown"]:
+        if len(osint) > 1:
             print("STOPPED AT OSINT")
             response = ai.chat(data)
             print(response["message"]["content"])

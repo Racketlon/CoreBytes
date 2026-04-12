@@ -28,27 +28,29 @@ def main():
     try:
         # Data section for AI
         # Basic information of the file
-        # data.append(f"File name: {args.input}")
+        data.append(f"File name: {args.input}")
 
-        # # Osint outputs
-        # osint = engine.osint(args.input, ai=True)
-        # data.append(f"OSINT (VirusTotal): {osint}")
+        # Osint outputs
+        osint = engine.osint(args.input, ai=True)
+        data.append(f"OSINT (VirusTotal): {osint}")
 
-        # if len(osint) > 1:
-        #     print("STOPPED AT OSINT")
-        #     response = ai.chat(data)
-        #     print(response["message"]["content"])
-        #     sys.exit()
+        if len(osint) > 1:
+            print("STOPPED AT OSINT")
+            response = ai.chat(data)
+            print(response["message"]["content"])
+            sys.exit()
 
         # Static Malware Analysis
         static_malware_analysis = engine.static_malware_analysis(args.input, ai=True)
-        sections = []
-        for section in static_malware_analysis:
-            if len(section) >= 2:
-                sections.append(f"{list(section)[0]}\t{list(section)[1]}")
-            else:
-                sections.append(f"{list(section)[0]}")
-        data.append(f"Static Malware Analysis: {sections}")
+        if isinstance(static_malware_analysis, list):
+            sections = []
+            for section in static_malware_analysis:
+                if len(section) >= 2:
+                    sections.append(f"{list(section)[0]}\t{list(section)[1]}")
+                else:
+                    sections.append(f"{list(section)[0]}")
+            data.append(f"Static Malware Analysis: {sections}")
+        data.append(f"Static Malware Analysis: {static_malware_analysis}")
 
         # Dynamic Malware Analysis
         dynamic_malware_analysis = engine.dynamic_malware_analysis(args.input, ai=True)

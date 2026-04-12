@@ -43,7 +43,7 @@ class TestHybridAnalysis:
             state = state_result.get("state")
             print(f"Current state: {state}")
 
-            if state in ("completed", "SUCCESS"):
+            if state == "SUCCESS":
                 report_summary = analyzer.report_id_summary(job_id)
                 print(f"Report summary: {report_summary}")
                 assert report_summary is not None

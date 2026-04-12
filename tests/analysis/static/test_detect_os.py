@@ -11,5 +11,5 @@ test_files = [
 
 for file in test_files:
     print(f"TESTING {file}")
-    detect_os.get_os_by_file(file)
-    print()
+    detected = detect_os.get_os_by_file(file, ai=True)
+    print(detected)

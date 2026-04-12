@@ -17,14 +17,12 @@ class DetectOS:
     def get_os_by_file(self, file_path: Path, ai: bool = False):
         try:
             # Detect file type
-            detected = magic.detect_from_filename(file_path)
-            # Use .name for the descriptive string (e.g., "PE32+ executable (console) Intel 80386...")
-            file_description = detected.name
+            detected = magic.from_file(file_path)
 
             # Iterate through the dictionary to find a match
             for os_name, keywords in self.os_detect_key.items():
                 # Check if any keyword for this OS exists in the file description
-                if any(key.lower() in file_description.lower() for key in keywords):
+                if any(key.lower() in detected.lower() for key in keywords):
                     return [os_name, None] if not ai else [os_name, detected]
 
             return ["Unknown", None]

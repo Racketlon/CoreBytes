@@ -7,7 +7,7 @@ from corebytes.config.env import Env
 env = Env()
 
 # AI
-AI_MODEL = "gemma3:1b"
+AI_MODEL = "gemma3:4b"
 
 AI_PROMPT_STATIC = """
 Role: You are an expert in Cybersecurity. You analyse and evaluate retrieved information from files. It can be that my Software stops everytime something was received. It can be that it's false positive. You need to evaluate it correctly. The received information are marked in `DATA:`
@@ -28,7 +28,7 @@ HYBRID_ANALYSIS_ENVIRONMENTS = {
     "Windows 11 64bit": 140,
     "Windows 10 64bit": 160,
     "Android Static Analysis": 200,
-    "Linux (Ubuntu 24.04, 64bit)": 300,
+    "Linux (Ubuntu 24.04, 64bit)": 330,
 }
 HYBRID_ANALYSIS_CHECK_INTERVAL = 5  # seconds
 HYBRID_ANALYSIS_MAX_WAIT_TIME = 180  # 3 minutes

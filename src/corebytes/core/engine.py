@@ -258,7 +258,6 @@ class Engine:
                     file_path=file_path,
                 )
             job_id = submit_result["job_id"]
-            print(f"Submitted job_id: {job_id}")
 
             elapsed_time = 0
 

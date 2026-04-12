@@ -2,7 +2,7 @@
 Engine Module
 """
 
-from datetime import time
+from time import sleep
 from pathlib import Path
 import platform
 import re
@@ -283,7 +283,7 @@ class Engine:
                 if state == "ERROR":
                     return ["Failed"]
 
-                time.sleep(HYBRID_ANALYSIS_CHECK_INTERVAL)
+                sleep(HYBRID_ANALYSIS_CHECK_INTERVAL)
                 elapsed_time += HYBRID_ANALYSIS_CHECK_INTERVAL
         else:
             return ["No Internet"]

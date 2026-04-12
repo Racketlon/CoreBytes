@@ -2,18 +2,30 @@
 Engine Module
 """
 
+from datetime import time
 from pathlib import Path
+import platform
 import re
 
 # Analysis
+# STATIC
 from corebytes.analysis.static.decoder_analyzer import DecoderAnalyzer
 from corebytes.analysis.static.detect_os import DetectOS
 from corebytes.analysis.static.ioc_extractor import IOCExtractor
 from corebytes.analysis.static.pefile_analyzer import PEFileAnalyzer
 from corebytes.analysis.static.yara_analyzer import YaraAnalyzer
 
+# DYNAMIC
+from corebytes.analysis.dynamic.hybrid_analysis import HybridAnalysis
+
 # Configs
-from corebytes.config.configs import Env, THRESHOLD
+from corebytes.config.configs import (
+    Env,
+    HYBRID_ANALYSIS_CHECK_INTERVAL,
+    HYBRID_ANALYSIS_ENVIRONMENTS,
+    HYBRID_ANALYSIS_MAX_WAIT_TIME,
+    THRESHOLD,
+)
 
 # OSINT
 from corebytes.osint.virustotal import VirusTotal
@@ -22,6 +34,7 @@ from corebytes.osint.virustotal import VirusTotal
 from corebytes.utils.hashing import Hashing
 from corebytes.utils.json_formatter import JSONFormatter
 from corebytes.utils.network import Network
+
 
 class Engine:
     """
@@ -36,6 +49,8 @@ class Engine:
         self.pefile_analyzer = PEFileAnalyzer()
         self.yara_analyzer = YaraAnalyzer()
 
+        self.hybrid_analysis = HybridAnalysis()
+
         self.env = Env()
 
         self.virustotal = VirusTotal()
@@ -43,6 +58,19 @@ class Engine:
         self.hashing = Hashing()
         self.json_formatter = JSONFormatter()
         self.network = Network()
+
+    def check_os_file_support(self, file_path: Path) -> list:
+        # Get OS by system
+        os_system = platform.system()
+
+        # Get OS by file
+        os_file = self.detect_os.get_os_by_file(file_path)[0]
+
+        return (
+            [True, None]
+            if os_system == os_file
+            else [False, f"File supports {os_file}, not {os_system}"]
+        )
 
     def osint(self, file_path: Path, ai: bool = False) -> list:
         """
@@ -57,12 +85,10 @@ class Engine:
             Or ["Unknown", "unseen"] if file not in VirusTotal database
         """
         has_internet = self.network.check_internet()
-        
+
         if has_internet:
-        
             file_hash = self.hashing.get_md5_hash(file_path)
             response = self.virustotal.get_response(file_hash)
-            
 
             # Handle case where file is not in VirusTotal database
             if "error" in response:
@@ -194,3 +220,71 @@ class Engine:
 
         else:
             return "Unsupported Windows file"
+
+    def dynamic_malware_analysis(
+        self,
+        file_path: Path,
+        ai: bool = False,
+        testing: bool = False,
+        fixed_id: int = 140,
+    ) -> list:
+        has_internet = self.network.check_internet()
+
+        if has_internet:
+            # Get OS, release and architecture
+            os_system = platform.system()
+            release = platform.release()
+            arch = platform.architecture()[0]
+
+            if os_system == "Windows":
+                environment_id = HYBRID_ANALYSIS_ENVIRONMENTS[
+                    f"{os_system} {release} {arch}"
+                ]
+            elif os_system == "Linux":
+                environment_id = HYBRID_ANALYSIS_ENVIRONMENTS[
+                    "Linux (Ubuntu 24.04, 64bit)"
+                ]
+            else:
+                return [f"Not supported for {os_system} {release} {arch}"]
+
+            if testing:
+                submit_result = self.hybrid_analysis.submit_file(
+                    environment_id=fixed_id,
+                    file_path=file_path,
+                )
+            else:
+                submit_result = self.hybrid_analysis.submit_file(
+                    environment_id=environment_id,
+                    file_path=file_path,
+                )
+            job_id = submit_result["job_id"]
+            print(f"Submitted job_id: {job_id}")
+
+            elapsed_time = 0
+
+            while elapsed_time < HYBRID_ANALYSIS_MAX_WAIT_TIME:
+                state_result = self.hybrid_analysis.report_id_state(job_id)
+                state = state_result.get("state")
+
+                if state == "SUCCESS":
+                    report_summary = self.hybrid_analysis.report_id_summary(job_id)
+                    av_detect, vx_family, threat_score, verdict, signatures = (
+                        self.json_formatter.hybrid_analysis_format(str(report_summary))
+                    )
+                    return (
+                        [
+                            f"Anti-Virus Detect: {av_detect}\nVirus Family: {vx_family}\nThreat Score: {threat_score}\nVerdict: {verdict}"
+                        ]
+                        if not ai
+                        else [
+                            f"Anti-Virus Detect: {av_detect}\nVirus Family: {vx_family}\nThreat Score: {threat_score}\nVerdict: {verdict}\nSignatures: {signatures}"
+                        ]
+                    )
+
+                if state == "ERROR":
+                    return ["Failed"]
+
+                time.sleep(HYBRID_ANALYSIS_CHECK_INTERVAL)
+                elapsed_time += HYBRID_ANALYSIS_CHECK_INTERVAL
+        else:
+            return ["No Internet"]

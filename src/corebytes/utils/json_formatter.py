@@ -11,7 +11,7 @@ class JSONFormatter:
     def __init__(self) -> None:
         pass
 
-    def get_data(self, file: Path | str):
+    def get_data(self, file: Path | str, section: str | None = "data"):
         """
         Get data from JSON files
 
@@ -25,17 +25,33 @@ class JSONFormatter:
             with open(file, "r") as f:
                 content = f.read()
                 try:
-                    data = json.loads(content)["data"]
+                    data = (
+                        json.loads(content)[section]
+                        if section is not None
+                        else json.loads(content)
+                    )
                 except json.JSONDecodeError:
                     # parses a string into a Python data structure and then extracts a specific key
-                    data = ast.literal_eval(content)["data"]
+                    data = (
+                        ast.literal_eval(content)[section]
+                        if section is not None
+                        else ast.literal_eval(content)
+                    )
             return data
         elif isinstance(file, str):
             try:
-                data = json.loads(file)["data"]
+                data = (
+                    json.loads(file)[section]
+                    if section is not None
+                    else json.loads(file)
+                )
             except json.JSONDecodeError:
                 # parses a string into a Python data structure and then extracts a specific key
-                data = ast.literal_eval(file)["data"]
+                data = (
+                    ast.literal_eval(file)[section]
+                    if section is not None
+                    else ast.literal_eval(file)
+                )
             return data
         return None
 
@@ -75,3 +91,18 @@ class JSONFormatter:
                 categories[cat].append((engine, result))
 
         return [attributes, stats, results, file_type, file_hash, categories]
+
+    def hybrid_analysis_format(self, file: Path | str) -> list:
+        data = self.get_data(file, None)
+
+        av_detect = data["av_detect"]
+        vx_family = data["vx_family"]
+        threat_score = data["threat_score"]
+        verdict = data["verdict"]
+        signatures = [
+            signature
+            for signature in data["signatures"]
+            if signature["threat_level"] > 0
+        ]
+
+        return [av_detect, vx_family, threat_score, verdict, signatures]

@@ -26,3 +26,16 @@ class Hashing:
             while chunk := file_obj.read(block_size):
                 md5_hash.update(chunk)
         return md5_hash.hexdigest()
+
+    def get_sha256_sum(self, file_path):
+        """
+        Get the SHA256 hash of a file that will be used for sending to the Hybrid Analysis service.
+
+        Args:
+            file_path (str): The file path of the file to get its SHA256 hash
+
+        Returns:
+            str: The SHA256 hash string of a file
+        """
+        with open(file_path, "rb", buffering=0) as f:
+            return hashlib.file_digest(f, "sha256").hexdigest()

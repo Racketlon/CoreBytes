@@ -15,7 +15,23 @@ Goal: Explain the user why the program got stopped by the CoreBytes Software in 
 """
 
 # ANALYSIS
+# STATIC
 THRESHOLD = 4.0
+
+# DYNAMIC
+HYBRID_ANALYSIS_API_KEY = env.get_env_key("HYBRID_ANALYSIS_API_KEY")
+HYBRID_ANALYSIS_BASE_URL = "https://hybrid-analysis.com/api/v2/"
+HYBRID_ANALYSIS_ENVIRONMENTS = {
+    100: "Windows 7 32 bit",
+    110: "Windows 7 32 bit (HWP Support)",
+    120: "Windows 7 64 bit",
+    140: "Windows 11 64 bit",
+    160: "Windows 10 64 bit",
+    200: "Android Static Analysis",
+    330: "Linux (Ubuntu 24.04, 64 bit)",
+}
+HYBRID_ANALYSIS_CHECK_INTERVAL = 5  # seconds
+HYBRID_ANALYSIS_MAX_WAIT_TIME = 180  # 3 minutes
 
 # OSINT
 VIRUSTOTAL_API_KEY = env.get_env_key("VIRUSTOTAL_API_KEY")

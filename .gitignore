@@ -12,3 +12,10 @@ wheels/
 
 # Private files
 .env
+
+# Building .exe
+*.spec
+dist/
+
+# Building .msi
+.wix/

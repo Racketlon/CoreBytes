@@ -1,0 +1,44 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" 
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <?define AppVersion = "0.1.0" ?>
+  <?define ProjectRoot = "FOLDER" ?>
+  
+  <Package Name="CoreBytes" 
+           Manufacturer="Slanp" 
+           Version="$(var.AppVersion)" 
+           UpgradeCode="4e56789a-1234-5678-90ab-cdef12345678">
+    
+    <MajorUpgrade DowngradeErrorMessage="A newer version of CoreBytes is already installed." />
+
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="CoreBytes" />
+    </StandardDirectory>
+
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.ProjectRoot)\WiX\Packages\License.rtf" />
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    
+    <ComponentGroup Id="MainComponents" Directory="INSTALLFOLDER">
+      <Component Guid="12345678-1234-1234-1234-1234567890ab">
+        <File Source="$(var.ProjectRoot)\Wix\Packages\main.exe" 
+              KeyPath="yes" />
+        
+        <Shortcut Name="CoreBytes" 
+                  Directory="DesktopFolder" 
+                  WorkingDirectory="INSTALLFOLDER" 
+                  Icon="AppIcon.ico"
+                  Advertise="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Icon Id="AppIcon.ico" SourceFile="$(var.ProjectRoot)\Logo\Logo.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
+
+    <Feature Id="Main">
+      <ComponentGroupRef Id="MainComponents" />
+    </Feature>
+
+  </Package>
+</Wix>

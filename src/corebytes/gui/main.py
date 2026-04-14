@@ -2,8 +2,6 @@
 CoreBytes GUI Main
 """
 
-from pathlib import Path
-
 from PySide6.QtWidgets import (
     QLabel,
     QApplication,
@@ -17,6 +15,18 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QIcon
 import sys
+import os
+
+
+def resource_path(relative_path):
+    """Get absolute path to resource, works for dev and for PyInstaller"""
+    try:
+        # PyInstaller creates a temp folder and stores path in _MEIPASS
+        base_path = sys._MEIPASS
+    except Exception:
+        base_path = os.path.abspath(".")
+
+    return os.path.join(base_path, relative_path)
 
 
 class Tabs(QWidget):
@@ -63,14 +73,13 @@ class Window(QMainWindow):
         self.setCentralWidget(self.tabs)
 
         # Set window icon
-        path = (
-            Path(__file__).resolve().parent.parent.parent.parent / "Logo" / "Logo.png"
-        )
-        self.setWindowIcon(QIcon(str(path)))
+        logo_path = resource_path(os.path.join("Logo", "Logo.png"))
+        icon = QIcon(logo_path)
+        self.setWindowIcon(icon)
 
         # Create system tray icon with menu
         # https://doc.qt.io/qtforpython/PySide6/QtWidgets/QSystemTrayIcon.html
-        self.tray_icon = QSystemTrayIcon(QIcon(str(path)), self)
+        self.tray_icon = QSystemTrayIcon(icon, self)
         self.tray_icon.activated.connect(self.on_tray_icon_activated)
 
         # Create menu

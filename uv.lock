@@ -82,10 +82,8 @@ dependencies = [
     { name = "ollama" },
     { name = "pefile" },
     { name = "python-dotenv" },
-    { name = "python-yara" },
     { name = "requests" },
     { name = "unicorn" },
-    { name = "yara" },
     { name = "yara-python" },
 ]
 
@@ -95,10 +93,8 @@ requires-dist = [
     { name = "ollama", specifier = ">=0.6.1" },
     { name = "pefile", specifier = ">=2024.8.26" },
     { name = "python-dotenv", specifier = ">=1.2.2" },
-    { name = "python-yara", specifier = ">=1.0.2" },
     { name = "requests", specifier = ">=2.33.1" },
     { name = "unicorn", specifier = ">=2.1.4" },
-    { name = "yara", specifier = ">=1.7.7" },
     { name = "yara-python", specifier = ">=4.5.4" },
 ]
 
@@ -245,15 +241,6 @@ wheels = [
 ]
 
 [[package]]
-name = "python-yara"
-version = "1.0.2"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/a0/ae/66da45e72eac468a6904a8ed32e119f73393e0658fcc330844539d22402e/python-yara-1.0.2.tar.gz", hash = "sha256:7912f5bce985981c28d4ddc1a1ba1752d892594d14b126126b8feb14180806d2", size = 1645, upload-time = "2024-01-18T16:56:53.828Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/27/c5/53b1dfa45df8154cbb3633075eab61dee8d99f6d93a48c52613ca438f1a1/python_yara-1.0.2-py3-none-any.whl", hash = "sha256:3ec63f98f30ab1a02944ee05c345dd2a674aeddb0ce0ab5fbd288e81216a4d69", size = 2034, upload-time = "2024-01-18T16:56:51.664Z" },
-]
-
-[[package]]
 name = "requests"
 version = "2.33.1"
 source = { registry = "https://pypi.org/simple" }
@@ -315,12 +302,6 @@ sdist = { url = "https://files.pythonhosted.org/packages/c7/24/5f1b3bdffd70275f6
 wheels = [
     { url = "https://files.pythonhosted.org/packages/39/08/aaaad47bc4e9dc8c725e68f9d04865dbcb2052843ff09c97b08904852d84/urllib3-2.6.3-py3-none-any.whl", hash = "sha256:bf272323e553dfb2e87d9bfd225ca7b0f467b919d7bbd355436d3fd37cb0acd4", size = 131584, upload-time = "2026-01-07T16:24:42.685Z" },
 ]
-
-[[package]]
-name = "yara"
-version = "1.7.7"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/3c/43/900e38a17c5035273a88652e1234a384fcf4bc0b557f762944a36144bb2f/yara-1.7.7.tar.gz", hash = "sha256:3ee9cf577d3360c785973fcf62f762df21e1dcf05fa497740bc16ae23c1ea2e9", size = 387250, upload-time = "2014-05-26T22:48:50.286Z" }
 
 [[package]]
 name = "yara-python"

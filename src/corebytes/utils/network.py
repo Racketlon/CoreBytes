@@ -1,9 +1,10 @@
 import socket
 
+
 class Network:
     def __init__(self):
         pass
-    
+
     def check_internet(self):
         try:
             socket.setdefaulttimeout(2)

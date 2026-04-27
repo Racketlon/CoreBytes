@@ -5,6 +5,7 @@ description = "Application Sandboxing with AI-driven Malware Detection"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
+  "black>=26.3.1",
   "ollama>=0.6.1",
   "pefile>=2024.8.26",
   "python-dotenv>=1.2.2",
@@ -28,3 +29,21 @@ where = ["src"]
 
 [project.scripts]
 corebytes = "corebytes.cli.main:main"
+
+[tool.black]
+line-length = 88
+target-version = ['py314']
+include = '\.pyi?$'
+exclude = '''
+/(
+    \.git
+  | \.hg
+  | \.mypy_cache
+  | \.tox
+  | \.venv
+  | _build
+  | buck-out
+  | build
+  | dist
+)/
+'''

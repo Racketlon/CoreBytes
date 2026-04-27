@@ -3,7 +3,7 @@ name = "corebytes"
 version = "0.1.0"
 description = "Application Sandboxing with AI-driven Malware Detection"
 readme = "README.md"
-requires-python = ">=3.14"
+requires-python = ">=3.11"
 dependencies = [
   "black>=26.3.1",
   "ollama>=0.6.1",

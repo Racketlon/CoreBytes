@@ -13,10 +13,12 @@ from .decoder_result import DecoderResult
 from .base_decoder import BaseDecoder
 from .math_decoder import MathDecoder
 from .format_decoder import FormatDecoder
+from .unicorn_decoder import UnicornDecoder
 
 __all__ = [
     "DecoderResult",
     "BaseDecoder",
     "MathDecoder",
     "FormatDecoder",
+    "UnicornDecoder",
 ]

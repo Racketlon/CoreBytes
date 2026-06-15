@@ -1,0 +1,195 @@
+"""
+ELF File Analyzer Module
+
+Parses ELF (Executable and Linkable Format) files and extracts
+section information, imports, and entropy for identifying
+encoded payloads and suspicious API calls.
+
+Uses LIEF for all ELF parsing — supports 32/64-bit,
+little/big-endian, and all standard ELF structures.
+"""
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Dict, List, Optional
+
+import lief
+
+from .entropy import Entropy
+
+
+@dataclass
+class SectionInfo:
+    """
+    Information about an ELF section.
+
+    Attributes:
+        name: Section name (e.g., '.text', '.data', '.rodata')
+        data: Raw bytes of the section
+        size: Size of the section data in bytes
+        entropy: Shannon entropy of the section data (0-8)
+        virtual_address: Virtual address where section is loaded
+        raw_offset: File offset where section data begins
+        is_executable: Whether section has execute permission
+        is_encoded: Whether section appears to be encoded (entropy > 5.0)
+    """
+
+    name: str
+    data: bytes
+    size: int
+    entropy: float
+    virtual_address: int
+    raw_offset: int
+    is_executable: bool
+    is_encoded: bool = False
+
+
+class ELFAnalyzer:
+    """
+    Analyzes ELF executable files using LIEF.
+
+    Extracts section information with entropy analysis, imported
+    API calls, and linked libraries for shellcode detection.
+    """
+
+    def __init__(self, file_path: Path = "None"):
+        self.file_path = file_path
+        self.entropy = Entropy()
+        self.sections: Dict[str, SectionInfo] = {}
+        self.imports: List[str] = []
+        self.libraries: List[str] = []
+
+    def parse(self) -> None:
+        """
+        Parse the ELF file and extract section information.
+
+        Reads the ELF file via LIEF and extracts:
+        - Sections with permissions, addresses, and entropy
+        - Dynamic symbols (imported API calls)
+        - Linked libraries (NEEDED entries)
+
+        Why sections and not program headers? Sections map 1:1 to
+        PE sections, which the decoder pipeline already handles.
+        Program headers are available via LIEF if needed later.
+        """
+        raw = self.file_path.read_bytes()
+
+        if len(raw) < 4 or raw[:4] != b"\x7fELF":
+            raise ValueError("Not a valid ELF file")
+
+        elf = lief.ELF.parse(list(raw))
+        if elf is None:
+            raise ValueError("Not a valid ELF file")
+
+        # Check the ELF data encoding byte (EI_DATA) at position 5 of the
+        # ELF header. Little-endian stores the least significant byte first
+        # (x86, most ARM). Big-endian stores the most significant byte first
+        # (some ARM, Motorola, network byte order). LIEF handles both, but
+        # we only support little-endian because all decoders assume it.
+        if elf.header.identity_data == type(elf.header.identity_data).MSB:
+            raise ValueError("Big-endian ELF not supported")
+
+        # Extract imported function names from dynamic symbols.
+        # sym.name can be str or bytes — decode bytes safely to
+        # avoid crashes when LIEF returns undecoded symbol names.
+        for sym in elf.dynamic_symbols:
+            if not sym.name:
+                continue
+            if isinstance(sym.name, str):
+                self.imports.append(sym.name)
+            else:
+                self.imports.append(sym.name.decode("utf-8", errors="replace"))
+
+        # Linked shared libraries from DT_NEEDED entries.
+        # Library names can be str or bytes — decode safely.
+        self.libraries = [
+            lib if isinstance(lib, str) else lib.decode("utf-8", errors="replace")
+            for lib in elf.libraries
+        ]
+
+        # Parse every section: data, entropy, permissions.
+        # We use sections (not segments) because they map 1:1 to
+        # PE sections, keeping the decoder pipeline uniform.
+        exec_flag = lief.ELF.Section.FLAGS.EXECINSTR.value
+        for section in elf.sections:
+            # Section content comes as memoryview; convert to bytes for entropy
+            data = bytes(section.content)
+            entropy = self.entropy.calculate_shannon_entropy(data)
+
+            # section.name can also be bytes — decode safely for dict key
+            name = (
+                section.name
+                if isinstance(section.name, str)
+                else section.name.decode("utf-8", errors="replace")
+            )
+
+            sec = SectionInfo(
+                name=name,
+                data=data,
+                size=len(data),
+                entropy=entropy,
+                virtual_address=section.virtual_address,
+                raw_offset=section.offset,
+                # Bitwise check: is the EXECINSTR flag set?
+                is_executable=bool(section.flags & exec_flag),
+                # Flag sections with entropy > 5.0 as potentially encoded
+                is_encoded=entropy > 5.0,
+            )
+            self.sections[name] = sec
+
+    def get_executable_sections(self) -> Dict[str, SectionInfo]:
+        """
+        Get only the sections with execute permission (e.g., .text).
+
+        Shellcode must be executable at runtime, so candidates are
+        likely in executable sections.
+
+        Returns:
+            Dict[str, SectionInfo]: Mapping of names to executable sections
+        """
+        return {name: sec for name, sec in self.sections.items() if sec.is_executable}
+
+    def get_high_entropy_sections(
+        self, threshold: float = 4.0
+    ) -> Dict[str, SectionInfo]:
+        """
+        Get sections with entropy above threshold.
+
+        High entropy sections (>4.0) often indicate encoded/encrypted content.
+        Packed shellcode typically has entropy > 6.0. A threshold of 4.0 catches
+        lightly-encoded payloads while excluding plain text and clean code.
+
+        Args:
+            threshold: Minimum entropy value (default 4.0)
+
+        Returns:
+            Mapping of section names to SectionInfo objects
+        """
+        return {
+            name: sec for name, sec in self.sections.items() if sec.entropy >= threshold
+        }
+
+    def get_all_sections(self) -> Dict[str, SectionInfo]:
+        """
+        Get every section parsed from the ELF file.
+
+        Returns:
+            Dict[str, SectionInfo]: Full mapping of section names to info
+        """
+        return dict(self.sections)
+
+    def extract_section(self, name: str) -> Optional[bytes]:
+        """
+        Get the raw data of a specific section by name.
+
+        Useful for pulling shellcode candidates from known sections
+        like '.text' without iterating the full dictionary.
+
+        Args:
+            name: Section name (e.g., '.text', '.data')
+
+        Returns:
+            Optional[bytes]: Section data, or None if the section wasn't found
+        """
+        sec = self.sections.get(name)
+        return sec.data if sec else None

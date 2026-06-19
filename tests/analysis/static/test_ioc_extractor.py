@@ -1,3 +1,11 @@
+"""
+Tests for IoC Extractor
+
+Verifies that IOCExtractor extracts socket structures (IP/port),
+DLLs, API names, file paths, and commands from decoded shellcode
+bytes. Empty data returns empty lists.
+"""
+
 from corebytes.analysis.static.ioc_extractor import IOCExtractor
 
 

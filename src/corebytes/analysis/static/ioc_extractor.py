@@ -1,66 +1,171 @@
+"""
+IoC Extractor Module
+
+Extracts Indicators of Compromise (IOCs) from decoded shellcode bytes.
+
+IOCs are artifacts observed in decoded payload data that reveal the
+malware's capabilities and targets. We extract two categories:
+  - Structural: socket structures (sockaddr_in) found by scanning for
+    AF_INET markers (0x0200) in raw bytes. This reveals C2 server
+    IP/port pairs.
+  - Heuristic: Printable ASCII strings extracted via the "strings"
+    algorithm, then filtered against regex patterns for URLs, domains,
+    DLLs, API/syscall names (Windows + Linux), file paths (Windows +
+    Linux), and command invocations.
+
+The Engine receives an IOCResult and passes it to the AI
+module for threat assessment reporting.
+"""
+
 import re
-import struct
 import socket
+import struct
 from dataclasses import dataclass
-from typing import List
+from typing import Dict, List, Optional
+
+from corebytes.config.configs import (
+    IOC_API_PREFIX_PATTERN_WINDOWS,
+    IOC_API_PREFIX_PATTERN_LINUX,
+    IOC_CMD_PATTERNS_LINUX,
+    IOC_CMD_PATTERNS_WINDOWS,
+    IOC_DLL_PATTERN,
+    IOC_DOMAIN_PATTERN,
+    IOC_EXCLUDED_DOMAINS,
+    IOC_FILE_PATH_PATTERN_WINDOWS,
+    IOC_FILE_PATH_PATTERN_LINUX,
+    IOC_MIN_STRING_LENGTH,
+    IOC_URL_PATTERN,
+)
 
 
 @dataclass
 class IOCResult:
+    """
+    Container for all extracted Indicators of Compromise.
+
+    Attributes:
+        ips: List of IPv4 addresses (C2 servers) found in socket structures
+        urls: List of HTTP/HTTPS URLs from printable strings
+        domains: List of domain names from printable strings
+        ports: List of TCP/UDP ports from socket structures
+        socket_structures: Raw sockaddr_in entries with offset and hex dump
+        dlls: DLL filenames referenced by shellcode (e.g., "kernel32.dll")
+        apis: API or syscall function names from both platforms
+              (e.g., "VirtualProtect", "execve", "geteuid")
+        file_paths: File paths from both platforms
+                    (e.g., "C:\\Windows\\...", "/bin/sh")
+        commands: Command-line invocations (e.g., "cmd /c calc.exe", "/bin/sh -c ...")
+    """
+
     ips: List[str]
     urls: List[str]
     domains: List[str]
     ports: List[int]
-    socket_structures: List[dict]  # New: Found structural connections
+    socket_structures: List[dict]
+    dlls: List[str]
+    apis: List[str]
+    file_paths: List[str]
+    commands: List[str]
 
 
 class IOCExtractor:
     """
-    Extracts IOCs by analyzing binary structures rather than hardcoded lists.
+    Extracts IOCs by analyzing binary structures and printable strings.
+
+    The extraction pipeline:
+      1. Scan raw bytes for sockaddr_in structures (AF_INET = 0x0200)
+         to find C2 IP/port pairs embedded in the payload.
+      2. Extract all printable ASCII sequences (the "strings" algorithm).
+      3. Filter strings against regex patterns for each IOC type.
+
+    Patterns are loaded from configs.py so tuning detection thresholds
+    does not require modifying extraction logic.
     """
 
     def __init__(self) -> None:
-        pass
+        """
+        Initialize the IOC extractor with precompiled regex patterns.
+        """
+        self._api_pattern_windows = re.compile(IOC_API_PREFIX_PATTERN_WINDOWS)
+        self._api_pattern_linux = re.compile(IOC_API_PREFIX_PATTERN_LINUX)
+        self._url_pattern = re.compile(IOC_URL_PATTERN)
+        self._domain_pattern = re.compile(IOC_DOMAIN_PATTERN, re.I)
+        self._dll_pattern = re.compile(IOC_DLL_PATTERN, re.I)
+        self._file_path_pattern_windows = IOC_FILE_PATH_PATTERN_WINDOWS
+        self._file_path_pattern_linux = IOC_FILE_PATH_PATTERN_LINUX
+        self._cmd_patterns = [
+            re.compile(p, re.I)
+            for p in IOC_CMD_PATTERNS_WINDOWS + IOC_CMD_PATTERNS_LINUX
+        ]
 
-    def extract(self, data: bytes) -> IOCResult:
-        if not data:
-            return IOCResult([], [], [], [], [])
+    def _is_valid_ip(self, ip_bytes: bytes) -> bool:
+        """
+        Filter out invalid/uninteresting IP addresses.
 
-        # Structural Analysis (Finding the sockaddr_in structure)
-        socket_info = self._find_socket_structures(data)
+        We exclude:
+          - 0.0.0.0 (uninitialised)
+          - 127.x.x.x (loopback)
+          - 255.x.x.x (broadcast)
+          - 224.x.x.x+ (multicast)
 
-        # Heuristic String Extraction
-        all_strings = self._extract_printable_strings(data)
+        These addresses are never used as C2 servers in practice.
+        """
+        if len(ip_bytes) != 4:
+            return False
+        if ip_bytes[0] in [0, 127, 255] or ip_bytes[0] >= 224:
+            return False
+        return True
 
-        # Pattern Matching on extracted strings
-        urls = self._filter_urls(all_strings)
-        domains = self._filter_domains(all_strings)
+    def _extract_printable_strings(
+        self, data: bytes, min_len: int = IOC_MIN_STRING_LENGTH
+    ) -> List[str]:
+        """
+        Extract sequences of printable ASCII characters from raw bytes.
 
-        # Organize results
-        ips = list(set([s["ip"] for s in socket_info]))
-        ports = list(set([s["port"] for s in socket_info]))
+        Uses the same algorithm as the Unix 'strings' command: sequences
+        of bytes in the printable range (0x20-0x7E) of minimum length.
+        Null-terminated strings in shellcode appear as separate entries.
 
-        return IOCResult(
-            ips=sorted(ips),
-            urls=sorted(urls),
-            domains=sorted(domains),
-            ports=sorted(ports),
-            socket_structures=socket_info,
-        )
+        Args:
+            data: Raw bytes to scan
+            min_len: Minimum string length (default: IOC_MIN_STRING_LENGTH)
+
+        Returns:
+            List of extracted printable strings
+        """
+        # Regex finds consecutive printable byte sequences (like `strings`
+        # command).  A manual loop over ord() would need state tracking to
+        # group contiguous printable runs, the regex engine handles that
+        # natively via the repeated character class {min_len,}.
+        # 0x20 (' ') to 0x7E ('~') is the printable ASCII range.
+        pattern = f"[\\x20-\\x7E]{{{min_len},}}"
+        strings = re.findall(pattern.encode(), data)
+        return [s.decode("ascii", errors="ignore") for s in strings]
 
     def _find_socket_structures(self, data: bytes) -> List[dict]:
         """
-        Dynamically scans for the AF_INET structure (0x0200).
-        This is how Windows shellcode stores IP/Port pairs.
+        Scan for AF_INET (0x0200) sockaddr_in structures in raw bytes.
+
+        Windows shellcode uses sockaddr_in to store IP/port pairs for
+        connect/recv/send calls. The structure is:
+          - 2 bytes: AF_INET (0x0200 in little-endian)
+          - 2 bytes: Port (big-endian, network byte order)
+          - 4 bytes: IPv4 address
+
+        We scan sequentially because the structure may appear at any
+        offset within the payload body.
+
+        Returns:
+            List of dicts with ip, port, offset, and raw hex dump
         """
         found = []
-        # \x02\x00 is the Little-Endian representation of AF_INET (2)
+        # \x02\x00 is AF_INET (2) in little-endian — marks a sockaddr_in.
         for i in range(len(data) - 8):
             if data[i : i + 2] == b"\x02\x00":
                 try:
-                    # Port is the next 2 bytes (Big Endian in network structs)
+                    # >H = big-endian unsigned short (network byte order).
                     port = struct.unpack(">H", data[i + 2 : i + 4])[0]
-                    # IP is the next 4 bytes
+                    # Next 4 bytes = IPv4 address in network byte order.
                     ip_bytes = data[i + 4 : i + 8]
                     ip = socket.inet_ntoa(ip_bytes)
 
@@ -74,41 +179,166 @@ class IOCExtractor:
                             }
                         )
                 except Exception:
+                    # unpack or inet_ntoa raised on non-struct data at
+                    # a false-positive AF_INET marker is harmless, skip.
                     continue
         return found
 
-    def _is_valid_ip(self, ip_bytes: bytes) -> bool:
-        """Filters out 'garbage' IPs like 0.0.0.0 or 255.255.255.255."""
-        if len(ip_bytes) != 4:
-            return False
-        if ip_bytes[0] in [0, 127, 255] or ip_bytes[0] >= 224:
-            return False
-        return True
-
-    def _extract_printable_strings(self, data: bytes, min_len=4) -> List[str]:
-        """The 'Strings' algorithm: extracts any sequence of printable ASCII."""
-        pattern = f"[\\x20-\\x7E]{{{min_len},}}"
-        strings = re.findall(pattern.encode(), data)
-        return [s.decode("ascii", errors="ignore") for s in strings]
-
     def _filter_urls(self, string_list: List[str]) -> List[str]:
-        url_pattern = re.compile(r'https?://[^\s<>"]+|www\.[^\s<>"]+')
-        urls = []
+        """Filter URLs (https?:// and www.) from printable strings."""
+        urls = set()
         for s in string_list:
-            found = url_pattern.findall(s)
-            urls.extend(found)
-        return list(set(urls))
+            for match in self._url_pattern.finditer(s):
+                urls.add(match.group())
+        return sorted(urls)
 
     def _filter_domains(self, string_list: List[str]) -> List[str]:
-        # Generic domain regex (looking for x.y patterns)
-        domain_pattern = re.compile(
-            r"\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}\b", re.I
-        )
-        domains = []
+        """
+        Filter domain names from printable strings.
+
+        Excludes .dll/.exe/.sys suffixes so "kernel32.dll" is not
+        flagged as a domain.
+        """
+        domains = set()
         for s in string_list:
-            # Filter out common library names that look like domains
-            if s.lower().endswith((".dll", ".exe", ".sys")):
+            if s.lower().endswith(IOC_EXCLUDED_DOMAINS):
                 continue
-            found = domain_pattern.findall(s)
-            domains.extend(found)
-        return list(set(domains))
+            for match in self._domain_pattern.finditer(s):
+                domains.add(match.group())
+        return sorted(domains)
+
+    def _filter_dlls(self, string_list: List[str]) -> List[str]:
+        """
+        Filter DLL filenames from printable strings.
+
+        Uses re.finditer within each string to extract DLL names even
+        when concatenated with other text.
+        """
+        dlls = set()
+        for s in string_list:
+            for match in self._dll_pattern.finditer(s):
+                dlls.add(match.group())
+        return sorted(dlls)
+
+    def _filter_apis(self, string_list: List[str]) -> List[str]:
+        """
+        Filter API / syscall function names from printable strings.
+
+        Matches both Windows (PascalCase) and Linux (lowercase) patterns.
+        """
+        apis = set()
+        for s in string_list:
+            for match in self._api_pattern_windows.finditer(s):
+                apis.add(match.group())
+            for match in self._api_pattern_linux.finditer(s):
+                apis.add(match.group())
+        return sorted(apis)
+
+    def _filter_file_paths(self, data: bytes) -> List[str]:
+        """
+        Filter file paths from raw bytes.
+
+        Matches both Windows (drive-letter absolute) and Linux (/) path patterns.
+        Scans raw bytes (not extracted strings) because path separators
+        may appear differently in the printable string output.
+        """
+        paths = set()
+        for match in re.finditer(self._file_path_pattern_windows, data):
+            paths.add(match.group().decode("ascii", errors="ignore"))
+        for match in re.finditer(self._file_path_pattern_linux, data):
+            paths.add(match.group().decode("ascii", errors="ignore"))
+        return sorted(paths)
+
+    def _filter_commands(self, string_list: List[str]) -> List[str]:
+        """
+        Filter command-line invocations from printable strings.
+
+        Matches both Windows (cmd, powershell, regsvr32, etc.) and Linux
+        (/bin/sh, python, wget, curl, etc.) patterns.
+        Strips trailing dots from null-terminated shellcode strings.
+        """
+        commands = set()
+        for s in string_list:
+            for pattern in self._cmd_patterns:
+                if pattern.search(s):
+                    s_clean = s.rstrip(".")
+                    commands.add(s_clean)
+                    break
+        return sorted(commands)
+
+    def extract(self, data: bytes) -> IOCResult:
+        """
+        Run all IOC extraction methods on decoded shellcode data.
+
+        Args:
+            data: Decoded shellcode bytes (output of a decoder)
+
+        Returns:
+            IOCResult with all found indicators, empty lists for none
+        """
+        if not data:
+            return IOCResult([], [], [], [], [], [], [], [], [])
+
+        socket_info = self._find_socket_structures(data)
+        all_strings = self._extract_printable_strings(data)
+
+        urls = self._filter_urls(all_strings)
+        domains = self._filter_domains(all_strings)
+        dlls = self._filter_dlls(all_strings)
+        apis = self._filter_apis(all_strings)
+        file_paths = self._filter_file_paths(data)
+        commands = self._filter_commands(all_strings)
+
+        ips = sorted(set(s["ip"] for s in socket_info))
+        ports = sorted(set(s["port"] for s in socket_info))
+
+        return IOCResult(
+            ips=sorted(ips),
+            urls=sorted(urls),
+            domains=sorted(domains),
+            ports=sorted(ports),
+            socket_structures=socket_info,
+            dlls=sorted(dlls),
+            apis=sorted(apis),
+            file_paths=sorted(file_paths),
+            commands=sorted(commands),
+        )
+
+    def extract_best(self, versions: Dict[str, Optional[bytes]]) -> IOCResult:
+        """
+        Try all decoded versions and return the one with the most IOCs.
+
+        Each decoder may produce different output (math strips XOR,
+        format decodes Base64, unicorn emulates the stub). We extract
+        IOCs from every version and return the richest result.
+
+        Args:
+            versions: Dict mapping decoder name -> decoded bytes or None
+
+        Returns:
+            IOCResult with the most indicators found
+        """
+        best: Optional[IOCResult] = None
+        best_count = -1
+
+        for data in versions.values():
+            if data is None:
+                continue
+            result = self.extract(data)
+            count = (
+                len(result.ips)
+                + len(result.urls)
+                + len(result.domains)
+                + len(result.ports)
+                + len(result.dlls)
+                + len(result.apis)
+                + len(result.file_paths)
+                + len(result.commands)
+            )
+            if count > best_count:
+                best = result
+                best_count = count
+
+        return (
+            best if best is not None else IOCResult([], [], [], [], [], [], [], [], [])
+        )

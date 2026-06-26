@@ -24,15 +24,15 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional
 
 from corebytes.config.configs import (
-    IOC_API_PREFIX_PATTERN_WINDOWS,
     IOC_API_PREFIX_PATTERN_LINUX,
+    IOC_API_PREFIX_PATTERN_WINDOWS,
     IOC_CMD_PATTERNS_LINUX,
     IOC_CMD_PATTERNS_WINDOWS,
     IOC_DLL_PATTERN,
     IOC_DOMAIN_PATTERN,
     IOC_EXCLUDED_DOMAINS,
-    IOC_FILE_PATH_PATTERN_WINDOWS,
     IOC_FILE_PATH_PATTERN_LINUX,
+    IOC_FILE_PATH_PATTERN_WINDOWS,
     IOC_MIN_STRING_LENGTH,
     IOC_URL_PATTERN,
 )
@@ -152,36 +152,61 @@ class IOCExtractor:
           - 2 bytes: Port (big-endian, network byte order)
           - 4 bytes: IPv4 address
 
-        We scan sequentially because the structure may appear at any
-        offset within the payload body.
+        Shellcode often builds the structure with two consecutive push
+        imm32 instructions — IP first, then AF_INET+port. The fields
+        are contiguous on the stack but not in the opcode bytes, so we
+        check both directions: IP after AF_INET (forward) and IP before
+        AF_INET (backward, for the two-push pattern).
 
         Returns:
             List of dicts with ip, port, offset, and raw hex dump
         """
         found = []
-        # \x02\x00 is AF_INET (2) in little-endian — marks a sockaddr_in.
+        # \x02\x00 is AF_INET (2) in little-endian marks a sockaddr_in.
         for i in range(len(data) - 8):
-            if data[i : i + 2] == b"\x02\x00":
-                try:
-                    # >H = big-endian unsigned short (network byte order).
-                    port = struct.unpack(">H", data[i + 2 : i + 4])[0]
-                    # Next 4 bytes = IPv4 address in network byte order.
-                    ip_bytes = data[i + 4 : i + 8]
-                    ip = socket.inet_ntoa(ip_bytes)
+            if data[i : i + 2] != b"\x02\x00":
+                continue
 
-                    if self._is_valid_ip(ip_bytes) and 0 < port < 65535:
-                        found.append(
-                            {
-                                "ip": ip,
-                                "port": port,
-                                "offset": hex(i),
-                                "raw": data[i : i + 8].hex(),
-                            }
-                        )
-                except Exception:
-                    # unpack or inet_ntoa raised on non-struct data at
-                    # a false-positive AF_INET marker is harmless, skip.
-                    continue
+            # Forward: port+IP immediately after AF_INET
+            try:
+                port = struct.unpack(">H", data[i + 2 : i + 4])[0]
+                ip_bytes = data[i + 4 : i + 8]
+                ip = socket.inet_ntoa(ip_bytes)
+                if self._is_valid_ip(ip_bytes) and 0 < port < 65535:
+                    found.append(
+                        {
+                            "ip": ip,
+                            "port": port,
+                            "offset": hex(i),
+                            "raw": data[i : i + 8].hex(),
+                        }
+                    )
+            except Exception:
+                pass
+
+            # Backward: IP before AF_INET (two-push pattern)
+            # Shellcode often uses back-to-back push imm32 instructions:
+            #   68 II II II II   push <IP little-endian>   (5 bytes)
+            #   68 02 00 PP PP   push <AF_INET+port>       (5 bytes)
+            # AF_INET (\x02\x00) is at byte 1-2 of the second push.
+            # The IP starts 5 bytes before AF_INET (skipping the push opcode).
+            if i < 5:
+                continue
+            try:
+                port = struct.unpack(">H", data[i + 2 : i + 4])[0]
+                ip_bytes = data[i - 5 : i - 1]
+                ip = socket.inet_ntoa(ip_bytes)
+                if self._is_valid_ip(ip_bytes) and 0 < port < 65535:
+                    found.append(
+                        {
+                            "ip": ip,
+                            "port": port,
+                            "offset": hex(i - 5),
+                            "raw": data[i - 5 : i + 3].hex(),
+                        }
+                    )
+            except Exception:
+                continue
         return found
 
     def _filter_urls(self, string_list: List[str]) -> List[str]:

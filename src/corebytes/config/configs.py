@@ -211,4 +211,24 @@ HYBRID_ANALYSIS_CHECK_INTERVAL = 5  # seconds
 HYBRID_ANALYSIS_MAX_WAIT_TIME = 180  # 3 minutes
 
 # OSINT
+# Generic classification terms to filter out of VirusTotal detection
+# results when extracting malware family names.
+# These labels (e.g., "generic", "trojan", "heuristic") describe the
+# category of threat but not the specific family, so they are stripped
+# to avoid polluting the family-name pool.
+VT_GENERIC_TERMS = [
+    "generic",
+    "trojan",
+    "virus",
+    "worm",
+    "malware",
+    "riskware",
+    "pua",
+    "adware",
+    "agent",
+    "heuristic",
+    "suspicious",
+    "detected",
+    "malicious",
+]
 VIRUSTOTAL_API_KEY = env.get_env_key("VIRUSTOTAL_API_KEY")

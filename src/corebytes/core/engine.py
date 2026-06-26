@@ -1,30 +1,55 @@
 """
 Engine Module
+
+Central orchestrator that coordinates all analysis stages into a single
+pipeline. Each stage feeds into the next:
+
+  File Input
+    |
+    +--> OS Compatibility Check (host OS vs file target OS)
+    |
+    +--> OSINT (VirusTotal hash lookup)
+    |      If malicious found -> AI assessment -> Report
+    |
+    +--> Static Malware Analysis
+    |      +--> PE/ELF parsing
+    |      +--> Entropy analysis (threshold from config)
+    |      +--> YARA rule matching
+    |      +--> Decoder detection + invocation
+    |      +--> IoC extraction from decoded data
+    |
+    +--> Dynamic Malware Analysis (Hybrid Analysis sandbox)
+    |      Submit file -> poll for completion -> verdict
+    |
+    +--> AI Assessment (Ollama)
+           Final report (2-3 sentences)
 """
 
-from time import sleep
-from pathlib import Path
 import platform
 import re
+from pathlib import Path
+from time import sleep
+
+# DYNAMIC
+from corebytes.analysis.dynamic.hybrid_analysis import HybridAnalysis
 
 # Analysis
 # STATIC
 from corebytes.analysis.static.decoder_analyzer import DecoderAnalyzer
 from corebytes.analysis.static.detect_os import DetectOS
+from corebytes.analysis.static.elf_analyzer import ELFAnalyzer
 from corebytes.analysis.static.ioc_extractor import IOCExtractor
 from corebytes.analysis.static.pefile_analyzer import PEFileAnalyzer
 from corebytes.analysis.static.yara_analyzer import YaraAnalyzer
 
-# DYNAMIC
-from corebytes.analysis.dynamic.hybrid_analysis import HybridAnalysis
-
 # Configs
 from corebytes.config.configs import (
-    Env,
     HYBRID_ANALYSIS_CHECK_INTERVAL,
     HYBRID_ANALYSIS_ENVIRONMENTS,
     HYBRID_ANALYSIS_MAX_WAIT_TIME,
     THRESHOLD,
+    VT_GENERIC_TERMS,
+    Env,
 )
 
 # OSINT
@@ -39,12 +64,18 @@ from corebytes.utils.network import Network
 class Engine:
     """
     An engine to put all functions together into one working
-    machine for malwares
+    machine for malwares.
+
+    Coordinates OS detection, VirusTotal lookups, YARA scanning,
+    entropy analysis, decoder pipeline, IoC extraction and
+    Hybrid Analysis sandboxing into a single analysis workflow.
     """
 
     def __init__(self) -> None:
+        """Initialize all analysis components."""
         self.decoder_analyzer = DecoderAnalyzer()
         self.detect_os = DetectOS()
+        self.elf_analyzer = ELFAnalyzer()
         self.ioc_extractor = IOCExtractor()
         self.pefile_analyzer = PEFileAnalyzer()
         self.yara_analyzer = YaraAnalyzer()
@@ -60,10 +91,16 @@ class Engine:
         self.network = Network()
 
     def check_os_file_support(self, file_path: Path) -> list:
-        # Get OS by system
-        os_system = platform.system()
+        """
+        Verify the host OS matches the file's target OS.
 
-        # Get OS by file
+        Args:
+            file_path: Path to the file to check
+
+        Returns:
+            [True, None] if compatible, [False, error_message] if not
+        """
+        os_system = platform.system()
         os_file = self.detect_os.get_os_by_file(file_path)[0]
 
         return (
@@ -74,15 +111,20 @@ class Engine:
 
     def osint(self, file_path: Path, ai: bool = False) -> list:
         """
-        Checks a file using VirusTotal whether the file is already known as a
-        malicious file or if it's clean
+        Check a file against VirusTotal's database.
+
+        If the file has been seen before and classified as malicious,
+        extracts the suggested threat label and top category.
 
         Args:
-            file_path (Path): Path to file
+            file_path: Path to the file to check
+            ai: If True, returns additional stats for AI assessment
 
         Returns:
-            list: ["Clean", "None"] if it's clean else [suggested_label, top_category]
-            Or ["Unknown", "unseen"] if file not in VirusTotal database
+            list: [suggested_label, top_category] if malicious,
+                  ["Clean"] if clean,
+                  ["Unknown or Unseen"] if not in database,
+                  ["No Internet"] if no connectivity
         """
         has_internet = self.network.check_internet()
 
@@ -103,39 +145,29 @@ class Engine:
             if int(stats["malicious"]) > 0 or int(stats["suspicious"]) > 0:
                 detected_names = []
 
-                # Extract the 'result' string from each engine's data
-                # categories['malicious'] is a list of tuples: (EngineName, InfoDict)
+                # Extract the 'result' string from each engine's detection data.
+                # categories['malicious'] is a list of (EngineName, InfoDict) tuples.
                 for _, info in categories["malicious"]:
                     result_string = info.get("result")
                     if result_string:
                         detected_names.append(result_string)
 
-                # Find the "Family" name (e.g., PromptLock)
-                # This joins all results and finds the most common word that isn't a generic type
+                # Extract family name by splitting each detection result
+                # and filtering out generic classification terms.
                 words = []
                 for name in detected_names:
-                    # Split by non-alphanumeric chars and filter out generic terms
                     parts = re.split(r"[^a-zA-Z0-9]", name)
-                    generics = {
-                        "Trojan",
-                        "Win64",
-                        "Win32",
-                        "Ransom",
-                        "Filecoder",
-                        "Gen",
-                        "Generic",
-                        "Agent",
-                        "malicious",
-                    }
-                    words.extend([p for p in parts if p and p not in generics])
+                    words.extend([p for p in parts if p and p not in VT_GENERIC_TERMS])
 
                 response_dict = response.get("data", {}).get("attributes", {})
 
-                # Access the suggested classification directly
+                # Access the suggested classification directly from VT's
+                # popular_threat_classification field, which aggregates
+                # all engine detections into a human-readable label.
                 threat_info = response_dict.get("popular_threat_classification", {})
                 suggested_label = threat_info.get("suggested_threat_label", "unknown")
 
-                # Top category (e.g., 'trojan')
+                # Top category (e.g., 'trojan', 'ransomware')
                 categories = threat_info.get("popular_threat_category", [])
                 top_category = categories[0]["value"] if categories else "unknown"
 
@@ -154,72 +186,156 @@ class Engine:
         else:
             return ["No Internet"]
 
-    def static_malware_analysis(self, file_path: Path, ai: bool = False):
+    def _analyze_sections(
+        self,
+        file_path: Path,
+        analyzer,
+        yara_malicious: bool,
+        ai: bool = False,
+    ) -> list:
+        """
+        Analyze PE/ELF sections for encoded content and extract IOCs.
+
+        Processes both high-entropy sections (most likely encoded) and
+        executable sections (may contain low-entropy encoded variants).
+
+        For each section:
+          1. Run all decoders (returns dict of decoder_name -> decoded bytes)
+          2. IoC extractor tries every decoded version and returns the best
+          3. Collect decoder names and IOC results
+
+        Args:
+            file_path: Path to the file being analyzed
+            analyzer: PEFileAnalyzer or ELFAnalyzer instance
+            yara_malicious: Whether YARA rules matched
+            ai: If True, includes raw data for AI assessment
+
+        Returns:
+            List of analysis result strings per section
+        """
+        results = []
+        yara_matches_analyzed = self.yara_analyzer.analyze(file_path)
+
+        # Phase 1: Process high-entropy sections.
+        # These are the most likely to contain encoded shellcode.
+        high_entropy_sections = list(
+            analyzer.get_high_entropy_sections(threshold=THRESHOLD).keys()
+        )
+
+        # Iterate through each high-entropy section and attempt decoding.
+        for section_name in high_entropy_sections:
+            encoded = analyzer.extract_section(section_name)
+            if not isinstance(encoded, bytes):
+                continue
+
+            versions = self.decoder_analyzer.decode(
+                encoded,
+                high_entropy=True,
+                yara_matched=yara_malicious,
+            )
+            ioc = self.ioc_extractor.extract_best(versions)
+
+            decoder_names = [k for k, v in versions.items() if v is not None]
+
+            results.append(
+                [
+                    f"High entropy section: {section_name}:\n"
+                    f"[YARA: {yara_matches_analyzed}\n"
+                    f"Decoders succeeded: {decoder_names}\n"
+                    f"IoC: {ioc}]"
+                ]
+            )
+
+        # Phase 2: Process executable sections not already analyzed.
+        # These may contain low-entropy encoded variants that entropy
+        # threshold missed but YARA or chance might catch.
+        exe_sections = analyzer.get_executable_sections()
+
+        # Iterate through executable sections, skipping those already
+        # handled as high-entropy.
+        for section_name in exe_sections:
+            if section_name in high_entropy_sections:
+                continue
+            encoded = analyzer.extract_section(section_name)
+            if not isinstance(encoded, bytes) or len(encoded) < 16:
+                continue
+
+            versions = self.decoder_analyzer.decode(
+                encoded,
+                high_entropy=False,
+                yara_matched=yara_malicious,
+            )
+            decoder_names = [k for k, v in versions.items() if v is not None]
+
+            if decoder_names or yara_malicious:
+                ioc = self.ioc_extractor.extract_best(versions)
+                section_entropy = analyzer.sections[section_name].entropy
+                results.append(
+                    [
+                        f"Executable section: {section_name} (entropy={section_entropy:.2f}):\n"
+                        f"[YARA: {yara_matches_analyzed}\n"
+                        f"Decoders succeeded: {decoder_names}\n"
+                        f"IoC: {ioc}]"
+                    ]
+                )
+
+        return results
+
+    def static_malware_analysis(self, file_path: Path, ai: bool = False) -> list:
         """
         Perform static malware analysis on a file.
 
-        Analyzes the file to detect encoded shellcode and attempts to decode it
-        using available decoders. Currently supports Windows PE files.
+        Analyzes the file to detect encoded shellcode and attempts to
+        decode it using available decoders. Supports Windows PE and
+        Linux ELF files.
 
         The analysis process:
-            1. Detect the target OS from file metadata
-            2. Extract sections with high entropy (indicates encoded content)
-            3. For each high-entropy section:
-                a. Try to detect the encoder type
-                b. If encoder detected, attempt to decode
-                c. Return the decoded result
+          1. Detect the target OS from file metadata
+          2. Run YARA rules on the file
+          3. For each high-entropy and executable section:
+             a. Try to detect and decode the encoder
+             b. Extract IOCs from the decoded data
 
         Args:
-            file_path (Path): Path to the file to analyze
+            file_path: Path to the file to analyze
+            ai: If True, includes raw data for AI assessment
 
         Returns:
-            DecoderResult: If decoding succeeds, returns the decoded data
-            str: Error message if extraction, detection, or decoding fails
+            list: Analysis results with section details, decoder info,
+                  and IOCs. Empty if file is not a supported format.
         """
         results = []
         detected = self.detect_os.get_os_by_file(file_path, ai)
+        results.append(detected)
+
+        yara_matches = self.yara_analyzer.analyze(file_path)
+        yara_malicious = yara_matches.get("is_malicious", False)
+
         if detected[0] == "Windows":
-            results.append(detected)
             self.pefile_analyzer.file_path = file_path
-            yara_matches = self.yara_analyzer.analyze(file_path)
-            high_entropy_sections = list(
-                self.pefile_analyzer.get_high_entropy_sections(
-                    threshold=THRESHOLD
-                ).keys()
+            self.pefile_analyzer.parse()
+            section_results = self._analyze_sections(
+                file_path,
+                self.pefile_analyzer,
+                yara_malicious,
+                ai=ai,
             )
-
-            for high_entropy_section in high_entropy_sections:
-                encoded = self.pefile_analyzer.extract_section(high_entropy_section)
-                if not isinstance(encoded, bytes):
-                    return f"Failed to extract shellcode section {high_entropy_section}"
-
-                matches = self.decoder_analyzer.detect_encoder(encoded)
-                found_match_bool = False
-                found_match_list = []
-                for match in matches:
-                    if match["name"] in self.decoder_analyzer.list_decoders():
-                        found_match_bool = True
-                        found_match_list.append(match["name"])
-
-                if found_match_bool:
-                    result = self.decoder_analyzer.decode(encoded, found_match_list[0])
-                else:
-                    return f"Failed to decode for {high_entropy_section}"
-
-                if isinstance(result.decoded_data, bytes):
-                    ioc = self.ioc_extractor.extract(result.decoded_data)
-                else:
-                    ioc = "Failed to get IoC"
-
-                results.append(
-                    [
-                        f"High entropy section: {high_entropy_section}:\n[YARA (file_path, threat_level, matched_rules, matched_patterns, total_matches, is_malicious): {yara_matches}\nMatch list of decoder for section: {found_match_list}\nIoC: {ioc}]"
-                    ]
-                )
+            results.extend(section_results)
             return results[1:] if not ai else results
 
-        else:
-            return "Unsupported Windows file"
+        if detected[0] == "Linux":
+            self.elf_analyzer.file_path = Path(file_path)
+            self.elf_analyzer.parse()
+            section_results = self._analyze_sections(
+                file_path,
+                self.elf_analyzer,
+                yara_malicious,
+                ai=ai,
+            )
+            results.extend(section_results)
+            return results[1:] if not ai else results
+
+        return ["Unsupported file format"]
 
     def dynamic_malware_analysis(
         self,
@@ -227,11 +343,27 @@ class Engine:
         ai: bool = False,
         testing: bool = False,
         fixed_id: int = 140,
-    ) -> list:
+    ) -> list | None:
+        """
+        Submit a file to Hybrid Analysis sandbox for dynamic analysis.
+
+        Polls for completion and returns the verdict along with
+        AV detection results, threat score, and malware family.
+
+        Args:
+            file_path: Path to the file to submit
+            ai: If True, includes signatures for AI assessment
+            testing: If True, uses fixed environment ID
+            fixed_id: Environment ID override for testing
+
+        Returns:
+            list: Analysis results or error message
+        """
         has_internet = self.network.check_internet()
 
         if has_internet:
-            # Get OS, release and architecture
+            # Determine the appropriate sandbox environment based on
+            # the host system's OS, release, and architecture.
             os_system = platform.system()
             release = platform.release()
             arch = platform.architecture()[0]
@@ -257,16 +389,27 @@ class Engine:
                     environment_id=environment_id,
                     file_path=file_path,
                 )
-            job_id = submit_result["job_id"]
+            if not isinstance(submit_result, dict):
+                return ["Failed"]
+            job_id = submit_result.get("job_id")
+            if not job_id:
+                return ["Failed"]
 
+            # Poll for report completion with timeout.
             elapsed_time = 0
 
             while elapsed_time < HYBRID_ANALYSIS_MAX_WAIT_TIME:
                 state_result = self.hybrid_analysis.report_id_state(job_id)
-                state = state_result.get("state")
+                state = (
+                    state_result.get("state")
+                    if isinstance(state_result, dict)
+                    else None
+                )
 
                 if state == "SUCCESS":
                     report_summary = self.hybrid_analysis.report_id_summary(job_id)
+                    if not isinstance(report_summary, dict):
+                        return ["Failed"]
                     av_detect, vx_family, threat_score, verdict, signatures = (
                         self.json_formatter.hybrid_analysis_format(str(report_summary))
                     )

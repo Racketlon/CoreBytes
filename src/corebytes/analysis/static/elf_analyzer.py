@@ -53,6 +53,12 @@ class ELFAnalyzer:
     """
 
     def __init__(self, file_path: Path = "None"):
+        """
+        Initialise the ELF analyzer.
+
+        Args:
+            file_path: Path to the ELF binary to analyze.
+        """
         self.file_path = file_path
         self.entropy = Entropy()
         self.sections: Dict[str, SectionInfo] = {}
@@ -136,6 +142,26 @@ class ELFAnalyzer:
                 is_encoded=entropy > 5.0,
             )
             self.sections[name] = sec
+
+        # Stripped ELF binaries (e.g. msfvenom payloads) often have zero
+        # sections — the code/data lives in program header segments only.
+        # Fall back to LOAD segments when no sections exist.
+        if not self.sections:
+            for idx, seg in enumerate(elf.segments):
+                if seg.type != lief.ELF.Segment.TYPE.LOAD:
+                    continue
+                data = bytes(seg.content)
+                entropy = self.entropy.calculate_shannon_entropy(data)
+                self.sections[f"[segment {idx}]"] = SectionInfo(
+                    name=f"[segment {idx}]",
+                    data=data,
+                    size=len(data),
+                    entropy=entropy,
+                    virtual_address=seg.virtual_address,
+                    raw_offset=seg.file_offset,
+                    is_executable=bool(seg.flags & lief.ELF.Segment.FLAGS.X),
+                    is_encoded=entropy > 5.0,
+                )
 
     def get_executable_sections(self) -> Dict[str, SectionInfo]:
         """

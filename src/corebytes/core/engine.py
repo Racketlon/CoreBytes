@@ -191,7 +191,6 @@ class Engine:
         file_path: Path,
         analyzer,
         yara_malicious: bool,
-        ai: bool = False,
     ) -> list:
         """
         Analyze PE/ELF sections for encoded content and extract IOCs.
@@ -216,6 +215,10 @@ class Engine:
         results = []
         yara_matches_analyzed = self.yara_analyzer.analyze(file_path)
 
+        # Cache executable section names for fast lookup later.
+        exe_sections = analyzer.get_executable_sections()
+        is_exe = exe_sections.__contains__
+
         # Phase 1: Process high-entropy sections.
         # These are the most likely to contain encoded shellcode.
         high_entropy_sections = list(
@@ -233,9 +236,36 @@ class Engine:
                 high_entropy=True,
                 yara_matched=yara_malicious,
             )
-            ioc = self.ioc_extractor.extract_best(versions)
 
-            decoder_names = [k for k, v in versions.items() if v is not None]
+            decoder_success = any(version is not None for version in versions.values())
+
+            if decoder_success:
+                # Count AF_INET (0x0200) markers in the raw section bytes.
+                # Named executable sections (e.g. ".text", ".nltx") contain
+                # compiled code where \x02\x00 can appear as x86 instruction
+                # bytes (ADD AL,[RAX]) — hundreds of times in large binaries.
+                # Non-executable sections or sections with very few matches
+                # are likely real C2 data, not code artifacts.
+                af_inet_count = encoded.count(b"\x02\x00")
+                is_code_artifact = (
+                    is_exe(section_name)
+                    and section_name.startswith(".")
+                    and af_inet_count > 10
+                )
+                if not is_code_artifact:
+                    versions["raw"] = encoded
+                ioc = self.ioc_extractor.extract_best(versions)
+            else:
+                # No decoder succeeded — raw bytes are just normal compiled
+                # code, not encoded shellcode.  Scanning for socket structures
+                # in raw code yields massive false positives (x86 instruction
+                # bytes happen to match AF_INET patterns).  Extract heuristic
+                # IOCs only (strings, APIs, file paths, commands).
+                ioc = self.ioc_extractor.extract(encoded, structural=False)
+
+            decoder_names = [
+                k for k, v in versions.items() if v is not None and k != "raw"
+            ]
 
             results.append(
                 [
@@ -249,8 +279,6 @@ class Engine:
         # Phase 2: Process executable sections not already analyzed.
         # These may contain low-entropy encoded variants that entropy
         # threshold missed but YARA or chance might catch.
-        exe_sections = analyzer.get_executable_sections()
-
         # Iterate through executable sections, skipping those already
         # handled as high-entropy.
         for section_name in exe_sections:
@@ -266,9 +294,13 @@ class Engine:
                 yara_matched=yara_malicious,
             )
             decoder_names = [k for k, v in versions.items() if v is not None]
+            decoder_success = any(v is not None for v in versions.values())
 
             if decoder_names or yara_malicious:
-                ioc = self.ioc_extractor.extract_best(versions)
+                if decoder_success:
+                    ioc = self.ioc_extractor.extract_best(versions)
+                else:
+                    ioc = self.ioc_extractor.extract(encoded, structural=False)
                 section_entropy = analyzer.sections[section_name].entropy
                 results.append(
                     [
@@ -318,7 +350,6 @@ class Engine:
                 file_path,
                 self.pefile_analyzer,
                 yara_malicious,
-                ai=ai,
             )
             results.extend(section_results)
             return results[1:] if not ai else results
@@ -330,7 +361,6 @@ class Engine:
                 file_path,
                 self.elf_analyzer,
                 yara_malicious,
-                ai=ai,
             )
             results.extend(section_results)
             return results[1:] if not ai else results
@@ -428,5 +458,7 @@ class Engine:
 
                 sleep(HYBRID_ANALYSIS_CHECK_INTERVAL)
                 elapsed_time += HYBRID_ANALYSIS_CHECK_INTERVAL
+
+            return ["Timeout"]
         else:
             return ["No Internet"]

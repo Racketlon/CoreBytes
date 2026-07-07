@@ -107,12 +107,21 @@ class IOCExtractor:
           - 127.x.x.x (loopback)
           - 255.x.x.x (broadcast)
           - 224.x.x.x+ (multicast)
+          - 0x40-0x4f (x86-64 REX prefixes) — these appear constantly in
+            x86-64 machine code as instruction prefixes, not real IPs.
+          - 0x0f (x86 two-byte opcode prefix) — extremely common in code.
 
         These addresses are never used as C2 servers in practice.
         """
         if len(ip_bytes) != 4:
             return False
         if ip_bytes[0] in [0, 127, 255] or ip_bytes[0] >= 224:
+            return False
+        # Filter out IPs that look like x86-64 REX prefixes or common
+        # opcode prefixes — these are machine-code artifacts, not IPs.
+        if 0x40 <= ip_bytes[0] <= 0x4f:
+            return False
+        if ip_bytes[0] == 0x0f:
             return False
         return True
 
@@ -163,7 +172,12 @@ class IOCExtractor:
         """
         found = []
         # \x02\x00 is AF_INET (2) in little-endian marks a sockaddr_in.
-        for i in range(len(data) - 8):
+        # Forward scan reads up to i+8 (IP bytes); backward reads up to
+        # i+3 (raw field: data[i-6:i+3]).  The backward pattern needs
+        # i to reach the AF_INET deep inside a push instruction, which
+        # can be at i = len-4.  Use len-3 so i maxes at len-4; the
+        # forward branch catches OOB reads via its try/except.
+        for i in range(max(0, len(data) - 3)):
             if data[i : i + 2] != b"\x02\x00":
                 continue
 
@@ -188,9 +202,13 @@ class IOCExtractor:
             # Shellcode often uses back-to-back push imm32 instructions:
             #   68 II II II II   push <IP little-endian>   (5 bytes)
             #   68 02 00 PP PP   push <AF_INET+port>       (5 bytes)
-            # AF_INET (\x02\x00) is at byte 1-2 of the second push.
-            # The IP starts 5 bytes before AF_INET (skipping the push opcode).
-            if i < 5:
+            # AF_INET (\x02\x00) starts at the second byte of the second
+            # push's immediate (the opcode is at i-1).  The IP is the
+            # 4-byte immediate of the first push (opcode at i-6), stored
+            # at i-5 through i-2.
+            if i < 6:
+                continue
+            if data[i - 1] != 0x68:
                 continue
             try:
                 port = struct.unpack(">H", data[i + 2 : i + 4])[0]
@@ -201,8 +219,8 @@ class IOCExtractor:
                         {
                             "ip": ip,
                             "port": port,
-                            "offset": hex(i - 5),
-                            "raw": data[i - 5 : i + 3].hex(),
+                            "offset": hex(i - 6),
+                            "raw": data[i - 6 : i + 3].hex(),
                         }
                     )
             except Exception:
@@ -291,12 +309,15 @@ class IOCExtractor:
                     break
         return sorted(commands)
 
-    def extract(self, data: bytes) -> IOCResult:
+    def extract(self, data: bytes, structural: bool = True) -> IOCResult:
         """
         Run all IOC extraction methods on decoded shellcode data.
 
         Args:
             data: Decoded shellcode bytes (output of a decoder)
+            structural: If True, scan for socket structures (IP/port pairs).
+                        Set to False for raw section bytes to avoid false
+                        positives from x86 machine code matching AF_INET.
 
         Returns:
             IOCResult with all found indicators, empty lists for none
@@ -304,7 +325,7 @@ class IOCExtractor:
         if not data:
             return IOCResult([], [], [], [], [], [], [], [], [])
 
-        socket_info = self._find_socket_structures(data)
+        socket_info = self._find_socket_structures(data) if structural else []
         all_strings = self._extract_printable_strings(data)
 
         urls = self._filter_urls(all_strings)

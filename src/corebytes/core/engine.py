@@ -29,6 +29,7 @@ import platform
 import re
 from pathlib import Path
 from time import sleep
+from typing import Any
 
 # DYNAMIC
 from corebytes.analysis.dynamic.hybrid_analysis import HybridAnalysis
@@ -95,7 +96,7 @@ class Engine:
         Verify the host OS matches the file's target OS.
 
         Args:
-            file_path: Path to the file to check
+            file_path (Path): Path to the file to check
 
         Returns:
             [True, None] if compatible, [False, error_message] if not
@@ -117,8 +118,8 @@ class Engine:
         extracts the suggested threat label and top category.
 
         Args:
-            file_path: Path to the file to check
-            ai: If True, returns additional stats for AI assessment
+            file_path (Path): Path to the file to check
+            ai (bool): If True, returns additional stats for AI assessment
 
         Returns:
             list: [suggested_label, top_category] if malicious,
@@ -189,7 +190,7 @@ class Engine:
     def _analyze_sections(
         self,
         file_path: Path,
-        analyzer,
+        analyzer: Any,
         yara_malicious: bool,
     ) -> list:
         """
@@ -204,10 +205,9 @@ class Engine:
           3. Collect decoder names and IOC results
 
         Args:
-            file_path: Path to the file being analyzed
-            analyzer: PEFileAnalyzer or ELFAnalyzer instance
-            yara_malicious: Whether YARA rules matched
-            ai: If True, includes raw data for AI assessment
+            file_path (Path): Path to the file being analyzed
+            analyzer (Any): PEFileAnalyzer or ELFAnalyzer instance
+            yara_malicious (bool): Whether YARA rules matched
 
         Returns:
             List of analysis result strings per section
@@ -329,8 +329,8 @@ class Engine:
              b. Extract IOCs from the decoded data
 
         Args:
-            file_path: Path to the file to analyze
-            ai: If True, includes raw data for AI assessment
+            file_path (Path): Path to the file to analyze
+            ai (bool): If True, includes raw data for AI assessment
 
         Returns:
             list: Analysis results with section details, decoder info,
@@ -381,10 +381,10 @@ class Engine:
         AV detection results, threat score, and malware family.
 
         Args:
-            file_path: Path to the file to submit
-            ai: If True, includes signatures for AI assessment
-            testing: If True, uses fixed environment ID
-            fixed_id: Environment ID override for testing
+            file_path (Path): Path to the file to submit
+            ai (bool): If True, includes signatures for AI assessment
+            testing (bool): If True, uses fixed environment ID
+            fixed_id (int): Environment ID override for testing
 
         Returns:
             list: Analysis results or error message

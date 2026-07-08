@@ -45,9 +45,9 @@ class DecoderAnalyzer:
         high_entropy, yara_matched, or len >= 64 (it is expensive).
 
         Args:
-            shellcode:    Raw bytes to decode
-            high_entropy: Caller detected high entropy in the section
-            yara_matched: Caller detected a YARA rule match
+            shellcode (bytes): Raw bytes to decode
+            high_entropy (bool): Caller detected high entropy in the section
+            yara_matched (bool): Caller detected a YARA rule match
 
         Returns:
             Dict mapping decoder name -> decoded bytes or None

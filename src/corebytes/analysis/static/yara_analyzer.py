@@ -22,7 +22,13 @@ class YaraAnalyzer:
     Drop new .yar files to extend detection without code changes.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
+        """
+        Initialise the YARA scanner.
+
+        Discovers all .yar files in the yara/ folder next to this
+        module and compiles them into a single rule set.
+        """
         self.rules_dir = Path(__file__).resolve().parent / "yara"
         self._ensure_rules_dir()
         self.rules = self._compile_rules()
@@ -54,7 +60,7 @@ class YaraAnalyzer:
         Scan a file against all YARA rules.
 
         Args:
-            file_path: Path to the file to scan
+            file_path (Path): Path to the file to scan
 
         Returns:
             Dict mapping rule names to matched string patterns

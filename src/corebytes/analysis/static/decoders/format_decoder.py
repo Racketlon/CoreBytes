@@ -28,7 +28,7 @@ class FormatDecoder(BaseDecoder):
     type before attempting to decode.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.name = "format_decoder"
 
     def _is_base64(self, data: bytes) -> bool:
@@ -95,7 +95,9 @@ class FormatDecoder(BaseDecoder):
         if len(data) < 4 or len(data) % 2 != 0:
             return False
         nulls = sum(1 for i in range(1, len(data), 2) if data[i] == 0)
-        printables = sum(1 for i in range(0, len(data), 2) if ord(" ") <= data[i] <= ord("~"))
+        printables = sum(
+            1 for i in range(0, len(data), 2) if ord(" ") <= data[i] <= ord("~")
+        )
         return nulls >= len(data) // 4 and printables >= len(data) // 8
 
     def decode(self, shellcode: bytes) -> DecoderResult:

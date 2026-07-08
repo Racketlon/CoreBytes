@@ -52,12 +52,12 @@ class ELFAnalyzer:
     API calls, and linked libraries for shellcode detection.
     """
 
-    def __init__(self, file_path: Path = "None"):
+    def __init__(self, file_path: Path = "None") -> None:
         """
         Initialise the ELF analyzer.
 
         Args:
-            file_path: Path to the ELF binary to analyze.
+            file_path (Path): Path to the ELF binary to analyze.
         """
         self.file_path = file_path
         self.entropy = Entropy()
@@ -186,7 +186,7 @@ class ELFAnalyzer:
         lightly-encoded payloads while excluding plain text and clean code.
 
         Args:
-            threshold: Minimum entropy value (default 4.0)
+            threshold (float): Minimum entropy value (default 4.0)
 
         Returns:
             Mapping of section names to SectionInfo objects
@@ -212,7 +212,7 @@ class ELFAnalyzer:
         like '.text' without iterating the full dictionary.
 
         Args:
-            name: Section name (e.g., '.text', '.data')
+            name (str): Section name (e.g., '.text', '.data')
 
         Returns:
             Optional[bytes]: Section data, or None if the section wasn't found

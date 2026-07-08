@@ -6,7 +6,7 @@ decoded data and optional metadata.
 """
 
 from dataclasses import dataclass
-from typing import Optional, Dict, Any
+from typing import Any, Dict, Optional
 
 
 @dataclass
@@ -15,11 +15,12 @@ class DecoderResult:
     Result of a decoder operation.
 
     Attributes:
-        success: Whether decoding succeeded
-        decoded_data: The decoded shellcode bytes, or None if failed
-        decoder_name: Name of the decoder that processed the shellcode
+        success: Whether decoding succeeded.
+        decoded_data: The decoded shellcode bytes, or None if failed.
+        decoder_name: Name of the decoder that processed the shellcode.
         metadata: Additional information about the decoding process
-        error_message: Error description if decoding failed
+            (e.g. method name and key for MathDecoder).
+        error_message: Error description if decoding failed.
     """
 
     success: bool

@@ -1,25 +1,43 @@
 """
 JSON Formatter Module
+
+Parses and transforms JSON responses from VirusTotal and Hybrid
+Analysis APIs into the structured format that the Engine consumes.
 """
 
-import json
 import ast
+import json
 from pathlib import Path
+from typing import Any
 
 
 class JSONFormatter:
+    """
+    API response formatter.
+
+    Handles the quirks of both VirusTotal and Hybrid Analysis JSON
+    outputs, extracting the fields needed by the Engine's analysis
+    pipeline.
+    """
+
     def __init__(self) -> None:
         pass
 
-    def get_data(self, file: Path | str, section: str | None = "data"):
+    def get_data(self, file: Path | str, section: str | None = "data") -> Any | None:
         """
-        Get data from JSON files
+        Load JSON from a file path or inline string and extract an optional key.
+
+        Falls back to ast.literal_eval when the content is a Python
+        literal rather than strict JSON (e.g. when the response was
+        captured as a repr-printed dict during testing).
 
         Args:
-            file (Path | str): The JSON file or JSON string to get data from
+            file (Path | str): Path to a JSON file or a JSON string literal.
+            section (str | None): Key to extract from the parsed object, or None
+                to return the whole object.
 
         Returns:
-            Any: Loaded data from JSON file
+            Parsed data (dict, list, etc.) or None if input is invalid.
         """
         if isinstance(file, Path):
             with open(file, "r") as f:
@@ -31,7 +49,8 @@ class JSONFormatter:
                         else json.loads(content)
                     )
                 except json.JSONDecodeError:
-                    # parses a string into a Python data structure and then extracts a specific key
+                    # Fallback: content may be a Python literal (dict repr)
+                    # from test fixtures rather than strict JSON.
                     data = (
                         ast.literal_eval(content)[section]
                         if section is not None
@@ -46,7 +65,6 @@ class JSONFormatter:
                     else json.loads(file)
                 )
             except json.JSONDecodeError:
-                # parses a string into a Python data structure and then extracts a specific key
                 data = (
                     ast.literal_eval(file)[section]
                     if section is not None
@@ -57,17 +75,17 @@ class JSONFormatter:
 
     def virustotal_format(self, file: Path | str) -> list:
         """
-        Get sorted values from VirusTotal JSON output
+        Parse and sort a VirusTotal JSON response.
 
         Args:
-            file (Path): The file to format from VirusTotal JSON output
+            file (Path | str): Path to a VirusTotal JSON file or the JSON string.
 
         Returns:
-            list: Received and sorted data from VirusTotal JSON output
+            [attributes, stats, results, file_type, file_hash, categories]
+            where categories is a dict grouping engines by verdict.
         """
         data = self.get_data(file)
 
-        # Dict values are based on the VirusTotal JSON output
         attributes = data["attributes"]
         stats = attributes.get("last_analysis_stats", {})
         results = attributes.get("last_analysis_results", {})
@@ -75,16 +93,15 @@ class JSONFormatter:
         file_type = attributes.get("type_extension", "unknown")
         file_hash = data["id"]
 
-        # Categories for the file
-        categories = {
+        # Sort engine results into buckets by their verdict category
+        # so downstream code can check e.g. "malicious" count.
+        categories: dict[str, list] = {
             "malicious": [],
             "suspicious": [],
             "undetected": [],
             "harmless": [],
         }
 
-        # Sort the file to the corresponding category based on
-        # VirusTotal enginges and results
         for engine, result in results.items():
             cat = result.get("category", "undetected")
             if cat in categories:
@@ -93,6 +110,16 @@ class JSONFormatter:
         return [attributes, stats, results, file_type, file_hash, categories]
 
     def hybrid_analysis_format(self, file: Path | str) -> list:
+        """
+        Parse a Hybrid Analysis report summary JSON.
+
+        Args:
+            file (Path | str): Path to a Hybrid Analysis JSON file or the JSON string.
+
+        Returns:
+            [av_detect, vx_family, threat_score, verdict, signatures]
+            where signatures is filtered to only entries with threat_level > 0.
+        """
         data = self.get_data(file, None)
 
         av_detect = data["av_detect"]

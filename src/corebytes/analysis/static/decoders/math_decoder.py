@@ -24,7 +24,7 @@ class MathDecoder(BaseDecoder):
     Try all single-byte math transformations to decode shellcode.
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.name = "math_decoder"
 
     def _printable_ratio(self, data: bytes) -> float:
@@ -53,7 +53,7 @@ class MathDecoder(BaseDecoder):
         for b in data:
             if b == 0:
                 nulls += 1
-            elif ord(' ') <= b <= ord('~') or b in (ord('\t'), ord('\n'), ord('\r')):
+            elif ord(" ") <= b <= ord("~") or b in (ord("\t"), ord("\n"), ord("\r")):
                 printable += 1
 
         total = len(data) - nulls
@@ -81,7 +81,7 @@ class MathDecoder(BaseDecoder):
         """
         count = 0
         for b in data:
-            if ord('A') <= b <= ord('Z') or ord('a') <= b <= ord('z'):
+            if ord("A") <= b <= ord("Z") or ord("a") <= b <= ord("z"):
                 count += 1
                 if count >= 4:
                     return True
@@ -236,7 +236,11 @@ class MathDecoder(BaseDecoder):
 
                 # Filer: 40% printable ratio AND 4+ consecutive ASCII letters.
                 # A wrong key produces random bytes that rarely satisfy both.
-                if ratio >= 0.4 and self._has_letter_run(decoded) and ratio >= method_ratio:
+                if (
+                    ratio >= 0.4
+                    and self._has_letter_run(decoded)
+                    and ratio >= method_ratio
+                ):
                     method_ratio = ratio
                     method_key = key
                     method_decoded = decoded

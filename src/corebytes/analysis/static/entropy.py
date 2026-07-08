@@ -1,5 +1,12 @@
 """
 Entropy Module
+
+Calculates Shannon entropy for binary data, used to detect encoded
+or encrypted content in PE/ELF sections.  High entropy (>6.0) often
+indicates packed shellcode or encrypted payloads.
+
+The THRESHOLD in configs.py sets the cut-off that the Engine uses
+to classify sections as "high entropy".
 """
 
 import math
@@ -9,6 +16,13 @@ import pefile
 
 
 class Entropy:
+    """
+    Shannon entropy calculator for binary data.
+
+    Scores range from 0.0 (all bytes identical, e.g. NOP slides) to
+    8.0 (uniform byte distribution, typical of encrypted content).
+    """
+
     def __init__(self) -> None:
         pass
 
@@ -39,7 +53,7 @@ class Entropy:
 
     def get_pe_section_entropy(self, file_path: Path) -> Dict[str, float]:
         """
-        Iterates through all PE sections and calculates entropy for each
+        Iterates through all PE sections and calculates entropy for each.
 
         Args:
             file_path (Path): File path of file to get PE sections
@@ -50,7 +64,6 @@ class Entropy:
         results = {}
         pe_object = pefile.PE(file_path)
         for section in pe_object.sections:
-            # Clean null bytes from section name
             name = section.Name.decode(errors="ignore").strip("\x00")
             results[name] = self.calculate_shannon_entropy(section.get_data())
         return results

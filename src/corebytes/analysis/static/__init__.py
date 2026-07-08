@@ -1,5 +1,14 @@
 """
-Static Module
+Static Analysis Module
+
+Exports the main static analysis components used by the Engine:
+
+  - DecoderAnalyzer  — runs all decoders (math, format, unicorn)
+  - ELFAnalyzer      — Linux ELF file parsing and entropy
+  - Entropy          — Shannon entropy calculator
+  - IOCExtractor     — Indicator of Compromise extraction
+  - PEFileAnalyzer   — Windows PE file parsing and entropy
+  - YaraAnalyzer     — YARA rule matching
 """
 
 from .decoder_analyzer import DecoderAnalyzer

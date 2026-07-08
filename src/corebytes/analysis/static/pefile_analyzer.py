@@ -54,12 +54,12 @@ class PEFileAnalyzer:
         shellcode = analyzer.extract_section(".sddm")
     """
 
-    def __init__(self, file_path: Path = "None"):
+    def __init__(self, file_path: Path = "None") -> None:
         """
         Initialize the PE file analyzer.
 
         Args:
-            file_path: Path to the PE file
+            file_path (Path): Path to the PE file
         """
         self.file_path = file_path
         self.pe: Optional[pefile.PE] = None
@@ -110,7 +110,7 @@ class PEFileAnalyzer:
         High entropy sections (>5.0) often indicate encoded/encrypted content.
 
         Args:
-            threshold: Minimum entropy value (default 5.0)
+            threshold (float): Minimum entropy value (default 5.0)
 
         Returns:
             Dictionary mapping section names to SectionInfo objects
@@ -145,7 +145,7 @@ class PEFileAnalyzer:
         Extract raw bytes from a specific section.
 
         Args:
-            section_name: Name of the section (e.g., '.text', '.sddm')
+            section_name (str): Name of the section (e.g., '.text', '.sddm')
 
         Returns:
             Raw bytes of the section, or None if not found
@@ -175,7 +175,7 @@ class PEFileAnalyzer:
         Get information about a specific section.
 
         Args:
-            section_name: Name of the section
+            section_name (str): Name of the section
 
         Returns:
             SectionInfo object, or None if not found

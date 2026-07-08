@@ -70,7 +70,7 @@ def check_os(path: Path) -> bool:
     Check host OS compatibility with the target file.
 
     Args:
-        path: Path to the file.
+        path (Path): Path to the file.
 
     Returns:
         True if compatible, False otherwise.
@@ -101,7 +101,7 @@ def run_osint(path: Path) -> list:
     Run VirusTotal OSINT lookup and display results.
 
     Args:
-        path: Path to the file.
+        path (Path): Path to the file.
 
     Returns:
         Raw OSINT result list.
@@ -123,7 +123,7 @@ def run_static_analysis(path: Path) -> list:
     Run static malware analysis and display section results.
 
     Args:
-        path: Path to the file.
+        path (Path): Path to the file.
 
     Returns:
         Raw static analysis result.
@@ -176,7 +176,7 @@ def run_dynamic_analysis(path: Path) -> list | None:
     Run dynamic analysis via Hybrid Analysis sandbox.
 
     Args:
-        path: Path to the file.
+        path (Path): Path to the file.
 
     Returns:
         Raw dynamic analysis result.

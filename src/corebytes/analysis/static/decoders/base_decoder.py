@@ -33,10 +33,10 @@ class BaseDecoder(ABC):
         math decoding.
 
         Args:
-            shellcode (bytes): The raw shellcode bytes to analyze
+            shellcode (bytes): The raw shellcode bytes to analyze.
 
         Returns:
-            bool: True if this decoder matches the shellcode format
+            True if this decoder matches the shellcode format.
         """
         return len(shellcode) >= 16
 
@@ -46,10 +46,10 @@ class BaseDecoder(ABC):
         Decode the shellcode using this decoder's method.
 
         Args:
-            shellcode (bytes): The encoded shellcode bytes
+            shellcode (bytes): The encoded shellcode bytes.
 
         Returns:
-            DecoderResult: Result with decoded_data on success, or
-                error_message describing what went wrong
+            DecoderResult with decoded_data on success, or
+            error_message describing what went wrong.
         """
         pass

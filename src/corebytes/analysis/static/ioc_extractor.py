@@ -119,9 +119,9 @@ class IOCExtractor:
             return False
         # Filter out IPs that look like x86-64 REX prefixes or common
         # opcode prefixes — these are machine-code artifacts, not IPs.
-        if 0x40 <= ip_bytes[0] <= 0x4f:
+        if 0x40 <= ip_bytes[0] <= 0x4F:
             return False
-        if ip_bytes[0] == 0x0f:
+        if ip_bytes[0] == 0x0F:
             return False
         return True
 
@@ -136,8 +136,8 @@ class IOCExtractor:
         Null-terminated strings in shellcode appear as separate entries.
 
         Args:
-            data: Raw bytes to scan
-            min_len: Minimum string length (default: IOC_MIN_STRING_LENGTH)
+            data (bytes): Raw bytes to scan
+            min_len (int): Minimum string length (default: IOC_MIN_STRING_LENGTH)
 
         Returns:
             List of extracted printable strings
@@ -314,8 +314,8 @@ class IOCExtractor:
         Run all IOC extraction methods on decoded shellcode data.
 
         Args:
-            data: Decoded shellcode bytes (output of a decoder)
-            structural: If True, scan for socket structures (IP/port pairs).
+            data (bytes): Decoded shellcode bytes (output of a decoder)
+            structural (bool): If True, scan for socket structures (IP/port pairs).
                         Set to False for raw section bytes to avoid false
                         positives from x86 machine code matching AF_INET.
 
@@ -359,7 +359,7 @@ class IOCExtractor:
         IOCs from every version and return the richest result.
 
         Args:
-            versions: Dict mapping decoder name -> decoded bytes or None
+            versions (Dict[str, Optional[bytes]]): Dict mapping decoder name -> decoded bytes or None
 
         Returns:
             IOCResult with the most indicators found

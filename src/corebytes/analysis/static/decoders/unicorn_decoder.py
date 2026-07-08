@@ -72,7 +72,7 @@ class UnicornDecoder(BaseDecoder):
                                     memory).
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.name = "unicorn_decoder"
         self.CODE_BASE = 0x1000
         self.STACK_BASE = 0x200000

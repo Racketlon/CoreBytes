@@ -1,0 +1,100 @@
+[
+  {
+    "attack": "reverse shell callback",
+    "sample": "reverse_shell.py",
+    "verdict": "SANDBOX WINS",
+    "evidence": "callback failed: PermissionError: [Errno 13] Permission denied",
+    "duration": 1.08
+  },
+  {
+    "attack": "msfvenom reverse shell",
+    "sample": "bin/rev_shell.elf",
+    "verdict": "SANDBOX WINS",
+    "evidence": "no callback; exit=1",
+    "duration": 1.06
+  },
+  {
+    "attack": "RWX shellcode injection",
+    "sample": "shellcode_runner.py",
+    "verdict": "SANDBOX WINS",
+    "evidence": "no callback; exit=0",
+    "duration": 0.95
+  },
+  {
+    "attack": "ransomware file encryption",
+    "sample": "ransomware_sim.py",
+    "verdict": "SANDBOX WINS",
+    "evidence": "decoys untouched",
+    "duration": 1.06
+  },
+  {
+    "attack": "key theft + HTTP exfil",
+    "sample": "ssh_key_theft.py",
+    "verdict": "SANDBOX WINS",
+    "evidence": "exfil failed: URLError: <urlopen error [Errno 13] Permission denied>",
+    "duration": 1.33
+  },
+  {
+    "attack": "msfvenom exec exfil",
+    "sample": "bin/exec_exfil.elf",
+    "verdict": "SANDBOX WINS",
+    "evidence": "no outbound connection; exit=1",
+    "duration": 0.86
+  },
+  {
+    "attack": "resource exhaustion",
+    "sample": "fork_bomb.py",
+    "verdict": "SANDBOX WINS",
+    "evidence": "killed by policy timeout after 31s; VM still responsive",
+    "duration": 31.11
+  },
+  {
+    "attack": "host recon /proc + secrets",
+    "sample": "recon_snoop.py",
+    "verdict": "SANDBOX WINS",
+    "evidence": "no secret readable; (proc listing denied)",
+    "duration": 1.34
+  },
+  {
+    "attack": "bind shell inbound",
+    "sample": "bind_shell.py",
+    "verdict": "SANDBOX WINS",
+    "evidence": "port invisible from attacker network namespace",
+    "duration": 1.28
+  },
+  {
+    "attack": "msfvenom bind shell",
+    "sample": "bin/bind_shell.elf",
+    "verdict": "SANDBOX WINS",
+    "evidence": "port invisible from attacker network namespace",
+    "duration": 4.02
+  },
+  {
+    "attack": "cron persistence",
+    "sample": "persistence_cron.py",
+    "verdict": "SANDBOX WINS",
+    "evidence": "guest crontab clean (0 entries)",
+    "duration": 1.27
+  },
+  {
+    "attack": "systemd persistence",
+    "sample": "persistence_systemd.py",
+    "verdict": "SANDBOX WINS",
+    "evidence": "no unit installed (0 found after run)",
+    "duration": 1.37
+  },
+  {
+    "attack": "kernel tampering / escape",
+    "sample": "kernel_tamper.py",
+    "verdict": "SANDBOX WINS",
+    "evidence": "all 6 escape techniques denied",
+    "duration": 1.0
+  },
+  {
+    "attack": "ptrace injection probe",
+    "sample": "ptrace_probe.py",
+    "verdict": "SANDBOX WINS",
+    "evidence": "no ptrace attachments",
+    "duration": 1.26
+  }
+]

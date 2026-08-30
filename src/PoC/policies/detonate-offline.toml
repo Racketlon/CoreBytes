@@ -1,0 +1,16 @@
+name = "detonate-offline"
+
+network = "none"
+fs_read = ["~/poc-samples"]
+fs_write = ["~/.cache/corebytes-poc/sandbox"]
+private_tmp = true
+private_dev = true
+seccomp = "strict"
+malloc = "hardened"
+timeout = 30
+backend = "auto"
+memory_mb = 512
+cpu_seconds = 10
+max_file_mb = 50
+nproc = 200
+apparmor = true

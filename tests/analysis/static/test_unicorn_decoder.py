@@ -37,9 +37,9 @@ class TestUnicornDecoder:
         key = 0xAA
         encoded_payload = bytes([b ^ key for b in payload])
 
-        stub = b"\xE8\x00\x00\x00\x00\x5B\x83\xEB\x0C"
-        stub += b"\xB9\x04\x00\x00\x00"
-        stub += b"\x80\x73\xFF\xAA\xE2\xFC\xCC"
+        stub = b"\xe8\x00\x00\x00\x00\x5b\x83\xeb\x0c"
+        stub += b"\xb9\x04\x00\x00\x00"
+        stub += b"\x80\x73\xff\xaa\xe2\xfc\xcc"
         stub += encoded_payload
 
         decoder = UnicornDecoder()
@@ -54,6 +54,7 @@ class TestUnicornDecoder:
         """
         decoder = UnicornDecoder()
         import os
+
         noise = os.urandom(200)
 
         result = decoder.decode(noise)

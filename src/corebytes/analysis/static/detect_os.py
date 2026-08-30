@@ -10,6 +10,7 @@ vs ELFAnalyzer) for static analysis.
 """
 
 from pathlib import Path
+
 import magic
 
 

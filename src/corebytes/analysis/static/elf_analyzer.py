@@ -11,7 +11,6 @@ little/big-endian, and all standard ELF structures.
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional
 
 import lief
 
@@ -61,9 +60,9 @@ class ELFAnalyzer:
         """
         self.file_path = file_path
         self.entropy = Entropy()
-        self.sections: Dict[str, SectionInfo] = {}
-        self.imports: List[str] = []
-        self.libraries: List[str] = []
+        self.sections: dict[str, SectionInfo] = {}
+        self.imports: list[str] = []
+        self.libraries: list[str] = []
 
     def parse(self) -> None:
         """
@@ -163,7 +162,7 @@ class ELFAnalyzer:
                     is_encoded=entropy > 5.0,
                 )
 
-    def get_executable_sections(self) -> Dict[str, SectionInfo]:
+    def get_executable_sections(self) -> dict[str, SectionInfo]:
         """
         Get only the sections with execute permission (e.g., .text).
 
@@ -177,7 +176,7 @@ class ELFAnalyzer:
 
     def get_high_entropy_sections(
         self, threshold: float = 4.0
-    ) -> Dict[str, SectionInfo]:
+    ) -> dict[str, SectionInfo]:
         """
         Get sections with entropy above threshold.
 
@@ -195,7 +194,7 @@ class ELFAnalyzer:
             name: sec for name, sec in self.sections.items() if sec.entropy >= threshold
         }
 
-    def get_all_sections(self) -> Dict[str, SectionInfo]:
+    def get_all_sections(self) -> dict[str, SectionInfo]:
         """
         Get every section parsed from the ELF file.
 
@@ -204,7 +203,7 @@ class ELFAnalyzer:
         """
         return dict(self.sections)
 
-    def extract_section(self, name: str) -> Optional[bytes]:
+    def extract_section(self, name: str) -> bytes | None:
         """
         Get the raw data of a specific section by name.
 

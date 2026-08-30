@@ -11,7 +11,6 @@ Sequence:
   3. UnicornDecoder:  CPU emulation (only when triggered)
 """
 
-from typing import Dict, Optional
 
 from corebytes.analysis.static.decoders.format_decoder import FormatDecoder
 from corebytes.analysis.static.decoders.math_decoder import MathDecoder
@@ -37,7 +36,7 @@ class DecoderAnalyzer:
         shellcode: bytes,
         high_entropy: bool = False,
         yara_matched: bool = False,
-    ) -> Dict[str, Optional[bytes]]:
+    ) -> dict[str, bytes | None]:
         """
         Run all decoders and return every decoded version.
 
@@ -52,7 +51,7 @@ class DecoderAnalyzer:
         Returns:
             Dict mapping decoder name -> decoded bytes or None
         """
-        versions: Dict[str, Optional[bytes]] = {
+        versions: dict[str, bytes | None] = {
             "math_decoder": None,
             "format_decoder": None,
             "unicorn_decoder": None,

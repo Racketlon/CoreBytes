@@ -11,7 +11,7 @@ to classify sections as "high entropy".
 
 import math
 from pathlib import Path
-from typing import Dict
+
 import pefile
 
 
@@ -51,7 +51,7 @@ class Entropy:
                 entropy += -p_x * math.log(p_x, 2)
         return entropy
 
-    def get_pe_section_entropy(self, file_path: Path) -> Dict[str, float]:
+    def get_pe_section_entropy(self, file_path: Path) -> dict[str, float]:
         """
         Iterates through all PE sections and calculates entropy for each.
 

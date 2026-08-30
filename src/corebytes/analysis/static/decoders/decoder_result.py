@@ -6,7 +6,7 @@ decoded data and optional metadata.
 """
 
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any
 
 
 @dataclass
@@ -24,7 +24,7 @@ class DecoderResult:
     """
 
     success: bool
-    decoded_data: Optional[bytes]
+    decoded_data: bytes | None
     decoder_name: str
-    metadata: Dict[str, Any]
-    error_message: Optional[str] = None
+    metadata: dict[str, Any]
+    error_message: str | None = None

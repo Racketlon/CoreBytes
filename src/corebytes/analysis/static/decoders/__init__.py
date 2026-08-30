@@ -10,16 +10,16 @@ Available Decoders:
     - UnicornDecoder: CPU emulation-based decoder
 """
 
-from .decoder_result import DecoderResult
 from .base_decoder import BaseDecoder
-from .math_decoder import MathDecoder
+from .decoder_result import DecoderResult
 from .format_decoder import FormatDecoder
+from .math_decoder import MathDecoder
 from .unicorn_decoder import UnicornDecoder
 
 __all__ = [
-    "DecoderResult",
     "BaseDecoder",
-    "MathDecoder",
+    "DecoderResult",
     "FormatDecoder",
+    "MathDecoder",
     "UnicornDecoder",
 ]

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 import argparse
 import io
-from capstone import Cs, CS_ARCH_X86, CS_MODE_64, CS_MODE_32
+
 import pefile
+from capstone import CS_ARCH_X86, CS_MODE_32, CS_MODE_64, Cs
 from elftools.elf.elffile import ELFFile
 from macholib.MachO import MachO
 

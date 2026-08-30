@@ -52,4 +52,3 @@ class BaseDecoder(ABC):
             DecoderResult with decoded_data on success, or
             error_message describing what went wrong.
         """
-        pass

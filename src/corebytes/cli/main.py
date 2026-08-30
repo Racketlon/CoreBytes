@@ -204,6 +204,24 @@ def run_dynamic_analysis(path: Path) -> list | None:
     return result
 
 
+def run_sandbox(file_name: Path) -> int:
+    """
+    Run a sandboxed analysis of the given file.
+
+    Args:
+        file_name: Path to the file to analyze.
+
+    Returns:
+        Sandbox result code:
+            0: Indicates successful completion of the subprocess.
+            Positive Integer (N): Indicates the subprocess exited with status code N
+            (e.g., 1 for general error, 127 for "command not found" in shell contexts).
+            Negative Integer (-N): Indicates the process was terminated by signal N
+            (e.g., -9 for SIGKILL, -15 for SIGTERM); this is POSIX-specific.
+    """
+    return engine.sandbox(file_name)
+
+
 def run_ai_assessment() -> None:
     """Send collected data to Ollama and display the assessment."""
     with Status("[bold blue]Consulting AI...", spinner="dots"):
@@ -228,7 +246,8 @@ def main() -> None:
     4. OSINT lookup
     5. Static analysis (PE/ELF → decoders → IoCs)
     6. Dynamic analysis (sandbox)
-    7. AI assessment report
+    7. AI assessment report (intercept)
+    8. Sandbox program
     """
     welcome()
     path = get_file_path()
@@ -269,6 +288,15 @@ def main() -> None:
         run_ai_assessment()
     else:
         console.print("[green]No threats detected.[/]")
+
+    # Stage 5: Sandbox program
+    if str(
+        Prompt.ask("[bold yellow]Do you want to run the sandbox (y/n)?[/]")
+    ).lower() in ["yes", "y"]:
+        sandbox_result = run_sandbox(path)
+        console.print(f"Sandbox result: {sandbox_result}")
+    else:
+        console.print("[yellow]Skipping sandbox.[/]")
 
 
 if __name__ == "__main__":

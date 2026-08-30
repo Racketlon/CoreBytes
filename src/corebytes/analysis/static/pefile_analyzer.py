@@ -7,7 +7,6 @@ including entropy analysis for identifying encoded payloads.
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional
 
 import pefile
 
@@ -62,9 +61,9 @@ class PEFileAnalyzer:
             file_path (Path): Path to the PE file
         """
         self.file_path = file_path
-        self.pe: Optional[pefile.PE] = None
+        self.pe: pefile.PE | None = None
         self.entropy = Entropy()
-        self.sections: Dict[str, SectionInfo] = {}
+        self.sections: dict[str, SectionInfo] = {}
 
     def parse(self) -> None:
         """
@@ -103,7 +102,7 @@ class PEFileAnalyzer:
 
     def get_high_entropy_sections(
         self, threshold: float = 5.0
-    ) -> Dict[str, SectionInfo]:
+    ) -> dict[str, SectionInfo]:
         """
         Get sections with entropy above threshold.
 
@@ -124,7 +123,7 @@ class PEFileAnalyzer:
             if section.entropy > threshold
         }
 
-    def get_executable_sections(self) -> Dict[str, SectionInfo]:
+    def get_executable_sections(self) -> dict[str, SectionInfo]:
         """
         Get sections with executable permissions.
 
@@ -140,7 +139,7 @@ class PEFileAnalyzer:
             if section.is_executable
         }
 
-    def extract_section(self, section_name: str) -> Optional[bytes]:
+    def extract_section(self, section_name: str) -> bytes | None:
         """
         Extract raw bytes from a specific section.
 
@@ -158,7 +157,7 @@ class PEFileAnalyzer:
             return section.data
         return None
 
-    def get_all_sections(self) -> List[str]:
+    def get_all_sections(self) -> list[str]:
         """
         Get names of all sections.
 
@@ -170,7 +169,7 @@ class PEFileAnalyzer:
 
         return list(self.sections.keys())
 
-    def get_section_info(self, section_name: str) -> Optional[SectionInfo]:
+    def get_section_info(self, section_name: str) -> SectionInfo | None:
         """
         Get information about a specific section.
 

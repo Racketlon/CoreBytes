@@ -1,8 +1,9 @@
 import time
+
 from corebytes.analysis.dynamic.hybrid_analysis import HybridAnalysis
 from corebytes.config.configs import (
-    HYBRID_ANALYSIS_MAX_WAIT_TIME,
     HYBRID_ANALYSIS_CHECK_INTERVAL,
+    HYBRID_ANALYSIS_MAX_WAIT_TIME,
 )
 
 SHA256SUM = "d7508c8e945ca7bd6f98a82c401479c666de9fcf9376ff18b1954a32e307777e"
@@ -57,6 +58,6 @@ class TestHybridAnalysis:
             time.sleep(HYBRID_ANALYSIS_CHECK_INTERVAL)
             elapsed_time += HYBRID_ANALYSIS_CHECK_INTERVAL
 
-        assert (
-            False
-        ), f"Timeout waiting for report after {HYBRID_ANALYSIS_MAX_WAIT_TIME} seconds"
+        assert False, (
+            f"Timeout waiting for report after {HYBRID_ANALYSIS_MAX_WAIT_TIME} seconds"
+        )

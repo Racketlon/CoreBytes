@@ -21,7 +21,6 @@ import re
 import socket
 import struct
 from dataclasses import dataclass
-from typing import Dict, List, Optional
 
 from corebytes.config.configs import (
     IOC_API_PREFIX_PATTERN_LINUX,
@@ -57,15 +56,15 @@ class IOCResult:
         commands: Command-line invocations (e.g., "cmd /c calc.exe", "/bin/sh -c ...")
     """
 
-    ips: List[str]
-    urls: List[str]
-    domains: List[str]
-    ports: List[int]
-    socket_structures: List[dict]
-    dlls: List[str]
-    apis: List[str]
-    file_paths: List[str]
-    commands: List[str]
+    ips: list[str]
+    urls: list[str]
+    domains: list[str]
+    ports: list[int]
+    socket_structures: list[dict]
+    dlls: list[str]
+    apis: list[str]
+    file_paths: list[str]
+    commands: list[str]
 
 
 class IOCExtractor:
@@ -89,12 +88,12 @@ class IOCExtractor:
         self._api_pattern_windows = re.compile(IOC_API_PREFIX_PATTERN_WINDOWS)
         self._api_pattern_linux = re.compile(IOC_API_PREFIX_PATTERN_LINUX)
         self._url_pattern = re.compile(IOC_URL_PATTERN)
-        self._domain_pattern = re.compile(IOC_DOMAIN_PATTERN, re.I)
-        self._dll_pattern = re.compile(IOC_DLL_PATTERN, re.I)
+        self._domain_pattern = re.compile(IOC_DOMAIN_PATTERN, re.IGNORECASE)
+        self._dll_pattern = re.compile(IOC_DLL_PATTERN, re.IGNORECASE)
         self._file_path_pattern_windows = IOC_FILE_PATH_PATTERN_WINDOWS
         self._file_path_pattern_linux = IOC_FILE_PATH_PATTERN_LINUX
         self._cmd_patterns = [
-            re.compile(p, re.I)
+            re.compile(p, re.IGNORECASE)
             for p in IOC_CMD_PATTERNS_WINDOWS + IOC_CMD_PATTERNS_LINUX
         ]
 
@@ -127,7 +126,7 @@ class IOCExtractor:
 
     def _extract_printable_strings(
         self, data: bytes, min_len: int = IOC_MIN_STRING_LENGTH
-    ) -> List[str]:
+    ) -> list[str]:
         """
         Extract sequences of printable ASCII characters from raw bytes.
 
@@ -151,7 +150,7 @@ class IOCExtractor:
         strings = re.findall(pattern.encode(), data)
         return [s.decode("ascii", errors="ignore") for s in strings]
 
-    def _find_socket_structures(self, data: bytes) -> List[dict]:
+    def _find_socket_structures(self, data: bytes) -> list[dict]:
         """
         Scan for AF_INET (0x0200) sockaddr_in structures in raw bytes.
 
@@ -227,7 +226,7 @@ class IOCExtractor:
                 continue
         return found
 
-    def _filter_urls(self, string_list: List[str]) -> List[str]:
+    def _filter_urls(self, string_list: list[str]) -> list[str]:
         """Filter URLs (https?:// and www.) from printable strings."""
         urls = set()
         for s in string_list:
@@ -235,7 +234,7 @@ class IOCExtractor:
                 urls.add(match.group())
         return sorted(urls)
 
-    def _filter_domains(self, string_list: List[str]) -> List[str]:
+    def _filter_domains(self, string_list: list[str]) -> list[str]:
         """
         Filter domain names from printable strings.
 
@@ -250,7 +249,7 @@ class IOCExtractor:
                 domains.add(match.group())
         return sorted(domains)
 
-    def _filter_dlls(self, string_list: List[str]) -> List[str]:
+    def _filter_dlls(self, string_list: list[str]) -> list[str]:
         """
         Filter DLL filenames from printable strings.
 
@@ -263,7 +262,7 @@ class IOCExtractor:
                 dlls.add(match.group())
         return sorted(dlls)
 
-    def _filter_apis(self, string_list: List[str]) -> List[str]:
+    def _filter_apis(self, string_list: list[str]) -> list[str]:
         """
         Filter API / syscall function names from printable strings.
 
@@ -277,7 +276,7 @@ class IOCExtractor:
                 apis.add(match.group())
         return sorted(apis)
 
-    def _filter_file_paths(self, data: bytes) -> List[str]:
+    def _filter_file_paths(self, data: bytes) -> list[str]:
         """
         Filter file paths from raw bytes.
 
@@ -292,7 +291,7 @@ class IOCExtractor:
             paths.add(match.group().decode("ascii", errors="ignore"))
         return sorted(paths)
 
-    def _filter_commands(self, string_list: List[str]) -> List[str]:
+    def _filter_commands(self, string_list: list[str]) -> list[str]:
         """
         Filter command-line invocations from printable strings.
 
@@ -350,7 +349,7 @@ class IOCExtractor:
             commands=sorted(commands),
         )
 
-    def extract_best(self, versions: Dict[str, Optional[bytes]]) -> IOCResult:
+    def extract_best(self, versions: dict[str, bytes | None]) -> IOCResult:
         """
         Try all decoded versions and return the one with the most IOCs.
 
@@ -364,7 +363,7 @@ class IOCExtractor:
         Returns:
             IOCResult with the most indicators found
         """
-        best: Optional[IOCResult] = None
+        best: IOCResult | None = None
         best_count = -1
 
         for data in versions.values():

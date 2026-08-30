@@ -47,5 +47,3 @@ class TestFormatDecoder:
         assert result.success is True
         assert result.metadata.get("encoder_type") == "unicode"
         assert result.decoded_data == b"kernel32"
-
-

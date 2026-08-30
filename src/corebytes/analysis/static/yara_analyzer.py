@@ -10,7 +10,7 @@ Usage:
 """
 
 from pathlib import Path
-from typing import Dict, List
+
 import yara
 
 
@@ -38,7 +38,7 @@ class YaraAnalyzer:
         if not self.rules_dir.exists():
             self.rules_dir.mkdir(parents=True)
 
-    def _get_rules_map(self) -> Dict[str, Path]:
+    def _get_rules_map(self) -> dict[str, Path]:
         """Get mapping of rule names to file paths."""
         return {p.stem: p for p in self.rules_dir.glob("*.yar*")}
 
@@ -51,11 +51,11 @@ class YaraAnalyzer:
             filepaths={name: str(path) for name, path in rules_map.items()}
         )
 
-    def list_rules(self) -> List[str]:
+    def list_rules(self) -> list[str]:
         """List all available YARA rules."""
         return list(self._get_rules_map().keys())
 
-    def scan(self, file_path: Path) -> Dict[str, List[str]]:
+    def scan(self, file_path: Path) -> dict[str, list[str]]:
         """
         Scan a file against all YARA rules.
 
@@ -70,11 +70,11 @@ class YaraAnalyzer:
             return {}
         return {match.rule: [str(s) for s in match.strings] for match in matches}
 
-    def get_matched_rules(self, file_path: Path) -> List[str]:
+    def get_matched_rules(self, file_path: Path) -> list[str]:
         """Get names of rules that matched."""
         return list(self.scan(file_path).keys())
 
-    def analyze(self, file_path: Path) -> Dict:
+    def analyze(self, file_path: Path) -> dict:
         """
         Comprehensive detection analysis.
 

@@ -56,6 +56,10 @@ from corebytes.config.configs import (
 # OSINT
 from corebytes.osint.virustotal import VirusTotal
 
+# Sandbox
+from corebytes.sandbox.handler import SandboxHandler
+from corebytes.sandbox.linux.sandbox import LINUX_SANDBOX_CONFIG_FOLDER
+
 # Utils
 from corebytes.utils.hashing import Hashing
 from corebytes.utils.json_formatter import JSONFormatter
@@ -269,10 +273,7 @@ class Engine:
 
             results.append(
                 [
-                    f"High entropy section: {section_name}:\n"
-                    f"[YARA: {yara_matches_analyzed}\n"
-                    f"Decoders succeeded: {decoder_names}\n"
-                    f"IoC: {ioc}]"
+                    f"High entropy section: {section_name}:\n[YARA: {yara_matches_analyzed}\nDecoders succeeded: {decoder_names}\nIoC: {ioc}]"
                 ]
             )
 
@@ -304,10 +305,7 @@ class Engine:
                 section_entropy = analyzer.sections[section_name].entropy
                 results.append(
                     [
-                        f"Executable section: {section_name} (entropy={section_entropy:.2f}):\n"
-                        f"[YARA: {yara_matches_analyzed}\n"
-                        f"Decoders succeeded: {decoder_names}\n"
-                        f"IoC: {ioc}]"
+                        f"Executable section: {section_name} (entropy={section_entropy:.2f}):\n[YARA: {yara_matches_analyzed}\nDecoders succeeded: {decoder_names}\nIoC: {ioc}]"
                     ]
                 )
 
@@ -420,10 +418,10 @@ class Engine:
                     file_path=file_path,
                 )
             if not isinstance(submit_result, dict):
-                return ["Failed"]
+                return ["Failed: Is not a dict"]
             job_id = submit_result.get("job_id")
             if not job_id:
-                return ["Failed"]
+                return [f"Failed: No job_id in result; submit_result={submit_result}"]
 
             # Poll for report completion with timeout.
             elapsed_time = 0
@@ -459,6 +457,10 @@ class Engine:
                 sleep(HYBRID_ANALYSIS_CHECK_INTERVAL)
                 elapsed_time += HYBRID_ANALYSIS_CHECK_INTERVAL
 
-            return ["Timeout"]
+            return [f"Timeout; submit_result={submit_result}; job_id={job_id}"]
         else:
             return ["No Internet"]
+
+    def sandbox(self, file_path: Path) -> int:
+        sandbox_handler = SandboxHandler(LINUX_SANDBOX_CONFIG_FOLDER, "Linux")
+        return sandbox_handler.run_sandbox(file_path=file_path)

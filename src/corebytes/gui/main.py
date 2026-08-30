@@ -2,20 +2,21 @@
 CoreBytes GUI Main
 """
 
-from PySide6.QtWidgets import (
-    QLabel,
-    QApplication,
-    QMainWindow,
-    QTabWidget,
-    QSystemTrayIcon,
-    QMenu,
-    QWidget,
-    QVBoxLayout,
-)
+import os
+import sys
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QIcon
-import sys
-import os
+from PySide6.QtWidgets import (
+    QApplication,
+    QLabel,
+    QMainWindow,
+    QMenu,
+    QSystemTrayIcon,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
 
 
 def resource_path(relative_path):

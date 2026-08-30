@@ -13,6 +13,8 @@ Layout:
     - OSINT: API keys sourced from environment
 """
 
+from pathlib import Path
+
 from corebytes.config.env import Env
 
 env = Env()
@@ -232,3 +234,134 @@ VT_GENERIC_TERMS = [
     "malicious",
 ]
 VIRUSTOTAL_API_KEY = env.get_env_key("VIRUSTOTAL_API_KEY")
+
+# SANDBOX
+# Sandbox configuration for Linux-based environments.
+
+LINUX_SANDBOX_CONFIG_FOLDER = Path().home() / ".corebytes" / "sandbox"
+LINUX_SANDBOX_DEFAULT_PROFILE = """# CoreBytes Sandbox Profile
+
+# Security (non-negotiable)
+caps.drop all
+nonewprivs
+noroot
+tracelog
+
+# Network - filtered (override with "net none" to block)
+netfilter
+protocol unix,inet,inet6,netlink
+
+# D-Bus - filtered (override with "dbus-user none" to block)
+dbus-user filter
+dbus-user.own org.mozilla.*
+dbus-user.own org.mpris.MediaPlayer2.*
+dbus-user.own org.gtk.*
+dbus-user.own org.gnome.*
+dbus-user.talk org.freedesktop.portal.Desktop
+dbus-user.talk org.freedesktop.Notifications
+dbus-user.talk org.freedesktop.ScreenSaver
+dbus-user.talk org.freedesktop.portal.Documents
+dbus-user.talk org.freedesktop.DBus
+
+dbus-system none
+
+# Filesystem
+private-tmp
+private-dev
+private-etc @tls-ca,@x11,mailcap,mime.types,os-release,fonts,resolv.conf,hosts,nsswitch.conf,passwd,group,ld.so.cache,ld.so.conf,pango,gtk-3.0,gdk-pixbuf-2.0,icons,xdg
+disable-mnt
+
+# Execution
+noexec /dev/mqueue
+noexec /dev/shm
+noexec /run/shm
+
+# Shells - block interactive, allow sh/dash for wrappers
+noblacklist ${PATH}/sh
+noblacklist ${PATH}/dash
+blacklist ${PATH}/bash
+blacklist ${PATH}/csh
+blacklist ${PATH}/fish
+blacklist ${PATH}/ksh
+blacklist ${PATH}/mksh
+blacklist ${PATH}/oksh
+blacklist ${PATH}/tclsh
+blacklist ${PATH}/tcsh
+blacklist ${PATH}/zsh
+
+# Interpreters - block all
+blacklist ${PATH}/python2*
+blacklist ${PATH}/python3*
+blacklist ${PATH}/perl
+blacklist ${PATH}/ruby
+blacklist ${PATH}/node
+blacklist ${PATH}/lua*
+blacklist ${PATH}/php*
+
+# Dangerous tools
+blacklist ${PATH}/sudo
+blacklist ${PATH}/su
+blacklist ${PATH}/doas
+blacklist ${PATH}/mount
+blacklist ${PATH}/umount
+blacklist ${PATH}/fdisk
+blacklist ${PATH}/mkfs*
+blacklist ${PATH}/fsck*
+blacklist ${PATH}/modprobe
+blacklist ${PATH}/insmod
+blacklist ${PATH}/rmmod
+blacklist ${PATH}/lsmod
+blacklist ${PATH}/systemctl
+blacklist ${PATH}/systemd*
+blacklist ${PATH}/ssh
+blacklist ${PATH}/scp
+blacklist ${PATH}/sftp
+blacklist ${PATH}/telnet
+blacklist ${PATH}/ftp
+blacklist ${PATH}/nc
+blacklist ${PATH}/ncat
+blacklist ${PATH}/nmap
+blacklist ${PATH}/tcpdump
+blacklist ${PATH}/wireshark
+blacklist ${PATH}/iptables
+blacklist ${PATH}/nftables
+blacklist ${PATH}/firewalld
+
+# Sensitive files
+blacklist ${HOME}/.ssh
+blacklist /etc/ssh
+blacklist ${HOME}/.gnupg
+blacklist ${HOME}/.password-store
+blacklist ${HOME}/.keepassxc
+blacklist ${HOME}/.keepass
+blacklist ${HOME}/.aws
+blacklist ${HOME}/.config/gcloud
+blacklist ${HOME}/.kube
+blacklist ${HOME}/.boto
+blacklist ${HOME}/.bitcoin
+blacklist ${HOME}/.ethereum
+blacklist ${HOME}/.monero
+blacklist ${HOME}/wallet.dat
+blacklist ${HOME}/.local/share/keyrings
+blacklist ${HOME}/.local/share/kwalletd
+blacklist ${HOME}/.gnome2/keyrings
+
+# Environment cleanup
+rmenv GH_TOKEN
+rmenv GITHUB_TOKEN
+rmenv AWS_ACCESS_KEY_ID
+rmenv AWS_SECRET_ACCESS_KEY
+rmenv GOOGLE_APPLICATION_CREDENTIALS
+rmenv KUBECONFIG
+rmenv DOCKER_HOST
+rmenv SSH_AUTH_SOCK
+
+# Includes
+noblacklist ${HOME}/.mozilla
+noblacklist ${HOME}/.cache/mozilla
+ignore read-only ${HOME}/.mozilla/firefox/profiles.ini
+include disable-common.inc
+include disable-programs.inc
+include disable-proc.inc
+include disable-write-mnt.inc
+"""

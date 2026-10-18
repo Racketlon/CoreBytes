@@ -12,6 +12,8 @@ import pefile
 
 from .entropy import Entropy
 
+from corebytes.config.configs import PE_SECTION_HIGH_ENTROPY_THRESHOLD
+
 
 @dataclass
 class SectionInfo:
@@ -53,7 +55,7 @@ class PEFileAnalyzer:
         shellcode = analyzer.extract_section(".sddm")
     """
 
-    def __init__(self, file_path: Path = "None") -> None:
+    def __init__(self, file_path: Path = Path("None")) -> None:
         """
         Initialize the PE file analyzer.
 
@@ -97,19 +99,19 @@ class PEFileAnalyzer:
                 virtual_address=section.VirtualAddress,
                 raw_offset=section.PointerToRawData,
                 is_executable=is_exec,
-                is_encoded=entropy > 5.0,
+                is_encoded=entropy > PE_SECTION_HIGH_ENTROPY_THRESHOLD,
             )
 
     def get_high_entropy_sections(
-        self, threshold: float = 5.0
+        self, threshold: float = PE_SECTION_HIGH_ENTROPY_THRESHOLD
     ) -> dict[str, SectionInfo]:
         """
         Get sections with entropy above threshold.
 
-        High entropy sections (>5.0) often indicate encoded/encrypted content.
+        High entropy sections (> threshold) often indicate encoded/encrypted content.
 
         Args:
-            threshold (float): Minimum entropy value (default 5.0)
+            threshold (float): Minimum entropy value (default from configs)
 
         Returns:
             Dictionary mapping section names to SectionInfo objects

@@ -124,6 +124,22 @@ class IOCExtractor:
             return False
         return True
 
+    def _is_ascii_impostor(self, ip_bytes: bytes, port: int) -> bool:
+        """
+        Recognise candidates that are plain ASCII text, not a structure.
+
+        Debug and symbol sections contain string tables; a string can
+        start with the bytes 02 00 and continue as "errno flick" - the
+        AF_INET shape inside pure text. A real sockaddr stores the
+        address as binary numbers, so all four IP bytes printable plus an
+        ASCII-range port whose high byte is 0 is text noise, never a
+        structure. This kills the debug-string impostors that survive
+        below the false-positive threshold.
+        """
+        if not all(0x20 <= b <= 0x7E for b in ip_bytes):
+            return False
+        return 0 < port < 128
+
     def _extract_printable_strings(
         self, data: bytes, min_len: int = IOC_MIN_STRING_LENGTH
     ) -> list[str]:
@@ -185,7 +201,11 @@ class IOCExtractor:
                 port = struct.unpack(">H", data[i + 2 : i + 4])[0]
                 ip_bytes = data[i + 4 : i + 8]
                 ip = socket.inet_ntoa(ip_bytes)
-                if self._is_valid_ip(ip_bytes) and 0 < port < 65535:
+                if (
+                    self._is_valid_ip(ip_bytes)
+                    and 0 < port < 65535
+                    and not self._is_ascii_impostor(ip_bytes, port)
+                ):
                     found.append(
                         {
                             "ip": ip,
@@ -213,7 +233,11 @@ class IOCExtractor:
                 port = struct.unpack(">H", data[i + 2 : i + 4])[0]
                 ip_bytes = data[i - 5 : i - 1]
                 ip = socket.inet_ntoa(ip_bytes)
-                if self._is_valid_ip(ip_bytes) and 0 < port < 65535:
+                if (
+                    self._is_valid_ip(ip_bytes)
+                    and 0 < port < 65535
+                    and not self._is_ascii_impostor(ip_bytes, port)
+                ):
                     found.append(
                         {
                             "ip": ip,

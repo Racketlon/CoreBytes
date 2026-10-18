@@ -15,8 +15,23 @@ ciphertext-only analysis (Vigenère-style). We handle only
 single-byte keys. Multi-byte is left to UnicornDecoder.
 """
 
+import re
+
 from corebytes.analysis.static.decoders.base_decoder import BaseDecoder
 from corebytes.analysis.static.decoders.decoder_result import DecoderResult
+from corebytes.config.configs import MATH_DECODER_PRINTABLE_THRESHOLD
+
+# Map every printable byte (visible ASCII plus tab/newline/carriage return)
+# to 0 and everything else to 1, so bytes.translate(...).count(0) yields the
+# printable count at C speed instead of a per-byte Python loop.
+_PRINTABLE_TABLE = bytes(
+    0 if (32 <= i <= 126 or i in (9, 10, 13)) else 1 for i in range(256)
+)
+
+# Equivalent to scanning for a run of 4+ consecutive ASCII letters, in C.
+_LETTER_RUN = re.compile(rb"[A-Za-z]{4}")
+
+_ALL_BYTES = range(256)
 
 
 class MathDecoder(BaseDecoder):
@@ -41,22 +56,15 @@ class MathDecoder(BaseDecoder):
         else (control chars, high bytes) is non-printable.
 
         Args:
-            data (bytes): Decoded bytes to evaluate
+            data (bytes): Decoded bytes to evaluate.
 
         Returns:
             float: Ratio of printable non-null bytes to total non-null
                 bytes, or 0.0 if all bytes are null (division by zero guard)
         """
-        printable = 0
-        nulls = 0
+        printable = data.translate(_PRINTABLE_TABLE).count(0)
 
-        for b in data:
-            if b == 0:
-                nulls += 1
-            elif ord(" ") <= b <= ord("~") or b in (ord("\t"), ord("\n"), ord("\r")):
-                printable += 1
-
-        total = len(data) - nulls
+        total = len(data) - data.count(0)
 
         if total == 0:
             return 0.0
@@ -74,20 +82,12 @@ class MathDecoder(BaseDecoder):
         rarely forms 4+ consecutive ASCII letters.
 
         Args:
-            data (bytes): Decoded bytes to check
+            data (bytes): Decoded bytes to check.
 
         Returns:
             bool: True if at least one run of 4 consecutive letters was found
         """
-        count = 0
-        for b in data:
-            if ord("A") <= b <= ord("Z") or ord("a") <= b <= ord("z"):
-                count += 1
-                if count >= 4:
-                    return True
-            else:
-                count = 0
-        return False
+        return _LETTER_RUN.search(data) is not None
 
     def _xor(self, data: bytes, key: int) -> bytes:
         """
@@ -98,13 +98,13 @@ class MathDecoder(BaseDecoder):
         we decode with 'encoded ^ key'.
 
         Args:
-            data (bytes): Encoded shellcode bytes
-            key (int): Single-byte key (0-255)
+            data (bytes): Encoded shellcode bytes.
+            key (int): Single-byte key (0-255).
 
         Returns:
             bytes: Decoded data with XOR removed
         """
-        return bytes(b ^ key for b in data)
+        return data.translate(bytes(b ^ key for b in _ALL_BYTES))
 
     def _add(self, data: bytes, key: int) -> bytes:
         """
@@ -114,13 +114,13 @@ class MathDecoder(BaseDecoder):
         we decode with '(encoded - key) & 0xFF'.
 
         Args:
-            data (bytes): Encoded shellcode bytes
-            key (int): Single-byte key (0-255)
+            data (bytes): Encoded shellcode bytes.
+            key (int): Single-byte key (0-255).
 
         Returns:
             bytes: Decoded data with addition reversed
         """
-        return bytes((b - key) & 0xFF for b in data)
+        return data.translate(bytes((b - key) & 0xFF for b in _ALL_BYTES))
 
     def _sub(self, data: bytes, key: int) -> bytes:
         """
@@ -130,13 +130,13 @@ class MathDecoder(BaseDecoder):
         we decode with '(encoded + key) & 0xFF'.
 
         Args:
-            data (bytes): Encoded shellcode bytes
-            key (int): Single-byte key (0-255)
+            data (bytes): Encoded shellcode bytes.
+            key (int): Single-byte key (0-255).
 
         Returns:
             bytes: Decoded data with subtraction reversed
         """
-        return bytes((b + key) & 0xFF for b in data)
+        return data.translate(bytes((b + key) & 0xFF for b in _ALL_BYTES))
 
     def _ror(self, data: bytes, n: int) -> bytes:
         """
@@ -146,13 +146,15 @@ class MathDecoder(BaseDecoder):
         we decode with '(encoded >> n) | (encoded << (8-n))'.
 
         Args:
-            data (bytes): Encoded shellcode bytes
-            n (int): Number of bits to rotate (1-7)
+            data (bytes): Encoded shellcode bytes.
+            n (int): Number of bits to rotate (1-7).
 
         Returns:
             bytes: Decoded data with left-rotation reversed
         """
-        return bytes(((b >> n) | (b << (8 - n))) & 0xFF for b in data)
+        return data.translate(
+            bytes(((b >> n) | (b << (8 - n))) & 0xFF for b in _ALL_BYTES)
+        )
 
     def _rol(self, data: bytes, n: int) -> bytes:
         """
@@ -162,13 +164,15 @@ class MathDecoder(BaseDecoder):
         we decode with '(encoded << n) | (encoded >> (8-n))'.
 
         Args:
-            data (bytes): Encoded shellcode bytes
-            n (int): Number of bits to rotate (1-7)
+            data (bytes): Encoded shellcode bytes.
+            n (int): Number of bits to rotate (1-7).
 
         Returns:
             bytes: Decoded data with right-rotation reversed
         """
-        return bytes(((b << n) | (b >> (8 - n))) & 0xFF for b in data)
+        return data.translate(
+            bytes(((b << n) | (b >> (8 - n))) & 0xFF for b in _ALL_BYTES)
+        )
 
     def decode(self, shellcode: bytes) -> DecoderResult:
         """
@@ -190,7 +194,7 @@ class MathDecoder(BaseDecoder):
         ratios replace — method order acts as the priority.
 
         Args:
-            shellcode (bytes): Raw bytes to decode
+            shellcode (bytes): Raw bytes to decode.
 
         Returns:
             DecoderResult: Result with success=True and decoded_data if a
@@ -234,10 +238,10 @@ class MathDecoder(BaseDecoder):
                 decoded = transform_fn(shellcode, key)
                 ratio = self._printable_ratio(decoded)
 
-                # Filer: 40% printable ratio AND 4+ consecutive ASCII letters.
+                # Filter: 40% printable ratio AND 4+ consecutive ASCII letters.
                 # A wrong key produces random bytes that rarely satisfy both.
                 if (
-                    ratio >= 0.4
+                    ratio >= MATH_DECODER_PRINTABLE_THRESHOLD
                     and self._has_letter_run(decoded)
                     and ratio >= method_ratio
                 ):

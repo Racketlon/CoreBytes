@@ -44,7 +44,9 @@ class DetectOS:
             Returns [None, None] on error (missing file, permissions).
         """
         try:
-            detected = magic.from_file(file_path)
+            # Resolve symlinks: libmagic describes the link itself otherwise
+            # (e.g. /snap/bin/firefox -> /usr/bin/snap would read as a symlink).
+            detected = magic.from_file(Path(file_path).resolve())
 
             for os_name, keywords in self.os_detect_key.items():
                 if any(key.lower() in detected.lower() for key in keywords):
@@ -52,6 +54,8 @@ class DetectOS:
 
             return ["Unknown", None]
 
-        except Exception as e:
-            print(f"Error reading file: {e}")
+        except Exception as exc:
+            # libmagic raises its own MagickError (and OSError/ValueError for
+            # broken paths); an unreadable file is simply "unknown" here.
+            print(f"Error reading file: {exc}")
             return [None, None]

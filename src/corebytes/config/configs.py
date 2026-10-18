@@ -39,6 +39,34 @@ Goal: Explain the user why the program got stopped by the CoreBytes Software in 
 # (XOR, Base64, compressed) consistently exceed 6.0.
 THRESHOLD = 4.0
 
+# Entropy threshold for PE section analysis (PEFileAnalyzer).
+PE_SECTION_HIGH_ENTROPY_THRESHOLD = 5.0
+
+# Decoder analysis.
+# Max bytes to decode in brute-force decoders; avoids huge work on large
+# binaries. YARA/entropy/raw extraction still see the full section.
+DECODER_MAX_DECODE_BYTES = 1024 * 1024
+
+# Math decoder heuristic.
+MATH_DECODER_PRINTABLE_THRESHOLD = 0.4
+
+# Unicorn emulator limits (tunable performance/safety caps).
+UNICORN_TIMEOUT_MS = 30000
+UNICORN_MAX_INSTRUCTIONS = 200000
+
+# YARA analysis.
+YARA_THREAT_HIGH_MATCHES = 3
+YARA_THREAT_SUSPICIOUS_MATCHES = 1
+
+# IoC extraction/display caps (prevent false-positive floods).
+IOC_FP_IP_THRESHOLD = 5
+IOC_SHORT_VERDICT_LINE_LIMIT = 140
+IOC_SHORT_VERDICT_MAX_CHARS = 220
+IOC_SHORT_VERDICT_MAX_SENTENCES = 2
+
+# Network connectivity check timeout (seconds).
+NETWORK_CONNECTIVITY_TIMEOUT = 2
+
 # IoC Extractor
 
 # Minimum length for printable ASCII string extraction.
@@ -47,8 +75,34 @@ THRESHOLD = 4.0
 IOC_MIN_STRING_LENGTH = 4
 
 # Pattern to match URLs in extracted strings.
-# Covers both https:// and http:// with www. prefixed addresses.
-IOC_URL_PATTERN = r'https?://[^\s<>"]+|www\.[^\s<>"]+'
+# Any scheme://host is accepted, because malware does not only phone home
+# over HTTP: a stageless meterpreter (mettle) stores its configuration in
+# plain text as tcp://c2.host:port. The www. alternative still matches
+# bare web addresses.
+IOC_URL_PATTERN = r'[a-zA-Z][a-zA-Z0-9+.\-]*://[^\s<>"]+|www\.[^\s<>"]+'
+
+# Endpoint pattern for the user-awareness line in the AI overview.
+# Deliberately narrow: scheme://dotted-quad-IPv4:port only, so version
+# strings or random numbers cannot trigger it. A hit is a fact ("the
+# file contains an embedded endpoint") shown to the user; it never
+# changes the verdict, because a legitimate app may embed its own
+# update server and the sandbox run is what reveals the truth.
+IOC_ENDPOINT_PATTERN = r"\b[a-zA-Z][a-zA-Z0-9+.\-]*://(?:\d{1,3}\.){3}\d{1,3}:\d{1,5}\b"
+
+# Section names whose sizeable symbol/debug tables are decoded-noise
+# factories: their "socket structures" and "paths" are ASCII strings,
+# not structures. IoC blocks from these sections are always collapsed,
+# even when the distinct-IP count stays under IOC_FP_IP_THRESHOLD
+# (the threshold only catches big noise pours, a small debug string
+# section still leaks raw fake sockaddrs).
+IOC_NOISE_SECTION_PREFIXES = (
+    ".debug_",
+    ".strtab",
+    ".symtab",
+    ".shstrtab",
+    ".comment",
+    ".note.",
+)
 
 # Domain name pattern following RFC 1035 conventions.
 # Matches x.y.tld where each label is up to 63 chars and TLD is 2+ letters.
@@ -210,7 +264,7 @@ HYBRID_ANALYSIS_ENVIRONMENTS = {
     "Linux (Ubuntu 24.04, 64bit)": 330,
 }
 HYBRID_ANALYSIS_CHECK_INTERVAL = 5  # seconds
-HYBRID_ANALYSIS_MAX_WAIT_TIME = 180  # 3 minutes
+HYBRID_ANALYSIS_MAX_WAIT_TIME = 60 * 5  # 5 minutes
 
 # OSINT
 # Generic classification terms to filter out of VirusTotal detection

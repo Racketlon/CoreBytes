@@ -8,6 +8,8 @@ well-known DNS server so no external library is required.
 
 import socket
 
+from corebytes.config.configs import NETWORK_CONNECTIVITY_TIMEOUT
+
 
 class Network:
     """
@@ -21,7 +23,7 @@ class Network:
     def __init__(self) -> None:
         pass
 
-    def check_internet(self, timeout: int = 2) -> bool:
+    def check_internet(self, timeout: int = None) -> bool:
         """
         Probe for internet connectivity by connecting to Google DNS.
 
@@ -34,6 +36,9 @@ class Network:
         Returns:
             True if the probe succeeded, False on any OSError.
         """
+        if timeout is None:
+            timeout = NETWORK_CONNECTIVITY_TIMEOUT
+
         try:
             socket.setdefaulttimeout(timeout)
             socket.create_connection(("8.8.8.8", 53))

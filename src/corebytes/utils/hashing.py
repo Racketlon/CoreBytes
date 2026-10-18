@@ -9,6 +9,8 @@ to handle large binaries without loading everything into memory.
 import hashlib
 from pathlib import Path
 
+from corebytes.config.constants import HASHING_MD5_BLOCK_SIZE
+
 
 class Hashing:
     """
@@ -21,7 +23,7 @@ class Hashing:
     def __init__(self) -> None:
         pass
 
-    def get_md5_hash(self, file_path: Path, block_size: int = 4096) -> str:
+    def get_md5_hash(self, file_path: Path, block_size: int = None) -> str:
         """
         Get the MD5 hash of a file for VirusTotal lookups.
 
@@ -32,6 +34,9 @@ class Hashing:
         Returns:
             MD5 hex digest string.
         """
+        if block_size is None:
+            block_size = HASHING_MD5_BLOCK_SIZE
+
         md5_hash = hashlib.md5()
         with open(file_path, "rb") as file_obj:
             # Read in fixed-size blocks to avoid loading the entire

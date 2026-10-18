@@ -36,7 +36,10 @@ from corebytes.analysis.dynamic.hybrid_analysis import HybridAnalysis
 
 # Analysis
 # STATIC
-from corebytes.analysis.static.decoder_analyzer import DecoderAnalyzer
+from corebytes.analysis.static.decoder_analyzer import (
+    MAX_DECODE_BYTES,
+    DecoderAnalyzer,
+)
 from corebytes.analysis.static.detect_os import DetectOS
 from corebytes.analysis.static.elf_analyzer import ELFAnalyzer
 from corebytes.analysis.static.ioc_extractor import IOCExtractor
@@ -100,10 +103,11 @@ class Engine:
         Verify the host OS matches the file's target OS.
 
         Args:
-            file_path (Path): Path to the file to check
+            file_path (Path): Path to the file to check.
 
         Returns:
-            [True, None] if compatible, [False, error_message] if not
+            list: ``[True, None]`` when compatible, otherwise
+                ``[False, error_message]`` naming the differing OS.
         """
         os_system = platform.system()
         os_file = self.detect_os.get_os_by_file(file_path)[0]
@@ -122,14 +126,13 @@ class Engine:
         extracts the suggested threat label and top category.
 
         Args:
-            file_path (Path): Path to the file to check
-            ai (bool): If True, returns additional stats for AI assessment
+            file_path (Path): Path to the file to check.
+            ai (bool): If True, returns additional stats for AI assessment.
 
         Returns:
-            list: [suggested_label, top_category] if malicious,
-                  ["Clean"] if clean,
-                  ["Unknown or Unseen"] if not in database,
-                  ["No Internet"] if no connectivity
+            list: ``[suggested_label, top_category]`` if malicious,
+                ``["Clean"]`` if clean, ``["Unknown or Unseen"]`` if not in
+                the database, or ``["No Internet"]`` without connectivity.
         """
         has_internet = self.network.check_internet()
 
@@ -188,8 +191,27 @@ class Engine:
                 )
 
             return ["Clean"]
-        else:
-            return ["No Internet"]
+
+        return ["No Internet"]
+
+    def _decode_window_note(self, section_bytes: bytes) -> str:
+        """
+        Explain when only a prefix of a large section was decoded.
+
+        Args:
+            section_bytes (bytes): The raw section that was fed to the
+                decoders.
+
+        Returns:
+            str: A note naming the decoded window, or an empty string when
+                the whole section was decoded.
+        """
+        if len(section_bytes) <= MAX_DECODE_BYTES:
+            return ""
+        return (
+            f"\nDecoded window: first {MAX_DECODE_BYTES // 1024} KiB of "
+            f"{len(section_bytes) / (1024 * 1024):.1f} MiB section"
+        )
 
     def _analyze_sections(
         self,
@@ -209,12 +231,13 @@ class Engine:
           3. Collect decoder names and IOC results
 
         Args:
-            file_path (Path): Path to the file being analyzed
-            analyzer (Any): PEFileAnalyzer or ELFAnalyzer instance
-            yara_malicious (bool): Whether YARA rules matched
+            file_path (Path): Path to the file being analyzed.
+            analyzer (Any): PEFileAnalyzer or ELFAnalyzer instance.
+            yara_malicious (bool): Whether YARA rules matched.
 
         Returns:
-            List of analysis result strings per section
+            list: One single-element list per analysed section, carrying the
+                section name, YARA result, successful decoders and IoCs.
         """
         results = []
         yara_matches_analyzed = self.yara_analyzer.analyze(file_path)
@@ -273,7 +296,7 @@ class Engine:
 
             results.append(
                 [
-                    f"High entropy section: {section_name}:\n[YARA: {yara_matches_analyzed}\nDecoders succeeded: {decoder_names}\nIoC: {ioc}]"
+                    f"High entropy section: {section_name}: {self._decode_window_note(encoded)}\n[YARA: {yara_matches_analyzed}\nDecoders succeeded: {decoder_names}\nIoC: {ioc}]"
                 ]
             )
 
@@ -305,7 +328,28 @@ class Engine:
                 section_entropy = analyzer.sections[section_name].entropy
                 results.append(
                     [
-                        f"Executable section: {section_name} (entropy={section_entropy:.2f}):\n[YARA: {yara_matches_analyzed}\nDecoders succeeded: {decoder_names}\nIoC: {ioc}]"
+                        f"Executable section: {section_name} (entropy={section_entropy:.2f}): {self._decode_window_note(encoded)}\n[YARA: {yara_matches_analyzed}\nDecoders succeeded: {decoder_names}\nIoC: {ioc}]"
+                    ]
+                )
+
+        # Phase 3: plain data sections the entropy and executable passes
+        # never visit. Configuration strings do not bother to hide: a
+        # stageless meterpreter carries its C2 as "tcp://ip:port" in .data
+        # at entropy ~1.6, far below every threshold. These panels look
+        # for URL/endpoint strings only (no structures, no paths), so a
+        # normal application's data section stays quiet.
+        scanned = set(high_entropy_sections) | set(exe_sections)
+        for section_name in analyzer.sections:
+            if section_name in scanned:
+                continue
+            raw = analyzer.extract_section(section_name)
+            if not isinstance(raw, bytes) or len(raw) < 16:
+                continue
+            ioc = self.ioc_extractor.extract(raw, structural=False)
+            if ioc.urls or ioc.domains:
+                results.append(
+                    [
+                        f"Plain data section: {section_name}:\n IoC: IOCResult(urls={ioc.urls}, domains={ioc.domains})"
                     ]
                 )
 
@@ -327,12 +371,12 @@ class Engine:
              b. Extract IOCs from the decoded data
 
         Args:
-            file_path (Path): Path to the file to analyze
-            ai (bool): If True, includes raw data for AI assessment
+            file_path (Path): Path to the file to analyze.
+            ai (bool): If True, includes raw data for AI assessment.
 
         Returns:
-            list: Analysis results with section details, decoder info,
-                  and IOCs. Empty if file is not a supported format.
+            list: Analysis results with section details, decoder info and
+                IoCs. Empty when the file is not a supported format.
         """
         results = []
         detected = self.detect_os.get_os_by_file(file_path, ai)
@@ -379,13 +423,13 @@ class Engine:
         AV detection results, threat score, and malware family.
 
         Args:
-            file_path (Path): Path to the file to submit
-            ai (bool): If True, includes signatures for AI assessment
-            testing (bool): If True, uses fixed environment ID
-            fixed_id (int): Environment ID override for testing
+            file_path (Path): Path to the file to submit.
+            ai (bool): If True, includes signatures for AI assessment.
+            testing (bool): If True, uses a fixed environment ID.
+            fixed_id (int): Environment ID override for testing.
 
         Returns:
-            list: Analysis results or error message
+            list | None: Analysis results, or an error/timeout message.
         """
         has_internet = self.network.check_internet()
 
@@ -458,8 +502,7 @@ class Engine:
                 elapsed_time += HYBRID_ANALYSIS_CHECK_INTERVAL
 
             return [f"Timeout; submit_result={submit_result}; job_id={job_id}"]
-        else:
-            return ["No Internet"]
+        return ["No Internet"]
 
     def sandbox(self, file_path: Path) -> int:
         sandbox_handler = SandboxHandler(LINUX_SANDBOX_CONFIG_FOLDER, "Linux")

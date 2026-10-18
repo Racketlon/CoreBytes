@@ -30,57 +30,37 @@ from unicorn.unicorn import Uc, UcError
 
 from corebytes.analysis.static.decoders.base_decoder import BaseDecoder
 from corebytes.analysis.static.decoders.decoder_result import DecoderResult
+from corebytes.config.constants import (
+    UNICORN_CODE_BASE,
+    UNICORN_HEAP_BASE,
+    UNICORN_MEMORY_SIZE,
+    UNICORN_STACK_BASE,
+    UNICORN_STACK_SIZE,
+)
+from corebytes.config.configs import UNICORN_MAX_INSTRUCTIONS, UNICORN_TIMEOUT_MS
 
 
 class UnicornDecoder(BaseDecoder):
     """
     Generic emulation decoder for self-modifying shellcode.
 
-    Memory Layout (default addresses):
-
-        0x0000    ┌──────────────────────┐
-                  │                      │
-                  │   Unmapped region    │
-                  │                      │
-        0x1000    ├──────────────────────┤  CODE_BASE
-                  │ Code section (1MB)   │  Shellcode mapped here
-                  │ - Execution starts   │
-                  │ - Decoding happens   │
-                  │                      │
-        0x200000  ├──────────────────────┤  STACK_BASE
-                  │ Stack section (64KB) │  Grows downward (toward 0x0)
-                  │ - RSP points here    │
-                  │ - +0x2000 offset     │
-                  │   reserves space     │
-                  │                      │
-        0x300000  ├──────────────────────┤  HEAP_BASE
-                  │ Heap section (1MB)   │  Dynamic memory allocations
-                  │ - Buffer storage     │
-                  │ - Data movement      │
-                  │                      │
-                  └──────────────────────┘
-
-    Memory addresses chosen for compatibility with real shellcode:
-    - CODE_BASE  = 0x1000           Standard address used by shellcode that
-                                    jumps to itself; unlikely to collide with
-                                    decoder addresses.
-    - STACK_BASE = 0x200000         Far from code to avoid overlap; 64 KB stack.
-    - HEAP_BASE  = 0x300000         Additional writable region for shellcode
-                                    that allocates buffers via hardcoded offsets.
-    - ESP/RSP    = base + 0x2000    Give the stack some room to grow (8 KB down
-                                    from the initial SP before hitting unmapped
-                                    memory).
+    A decoder stub's registers are initialised so the stub has an
+    environment to run in (see _emulate); write and code hooks capture
+    what the stub produces. The emulated memory layout - CODE_BASE,
+    STACK_BASE, HEAP_BASE with section sizes - lives next to the values
+    in corebytes.config.constants.
     """
 
     def __init__(self) -> None:
         self.name = "unicorn_decoder"
-        self.CODE_BASE = 0x1000
-        self.STACK_BASE = 0x200000
-        self.HEAP_BASE = 0x300000
-        self.MEMORY_SIZE = 0x100000
-        self.STACK_SIZE = 0x10000
-        self.TIMEOUT = 30000
-        self.MAX_INSTRUCTIONS = 200000
+
+        self.CODE_BASE = UNICORN_CODE_BASE
+        self.STACK_BASE = UNICORN_STACK_BASE
+        self.HEAP_BASE = UNICORN_HEAP_BASE
+        self.MEMORY_SIZE = UNICORN_MEMORY_SIZE
+        self.STACK_SIZE = UNICORN_STACK_SIZE
+        self.TIMEOUT = UNICORN_TIMEOUT_MS
+        self.MAX_INSTRUCTIONS = UNICORN_MAX_INSTRUCTIONS
 
     def _emulate(
         self, shellcode: bytes, bits: int

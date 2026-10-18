@@ -13,6 +13,11 @@ from pathlib import Path
 
 import yara
 
+from corebytes.config.configs import (
+    YARA_THREAT_HIGH_MATCHES,
+    YARA_THREAT_SUSPICIOUS_MATCHES,
+)
+
 
 class YaraAnalyzer:
     """
@@ -84,9 +89,9 @@ class YaraAnalyzer:
         matches = self.scan(file_path)
         matched_count = sum(len(strs) for strs in matches.values())
 
-        if len(matches) >= 3:
+        if len(matches) >= YARA_THREAT_HIGH_MATCHES:
             threat_level = "HIGH"
-        elif len(matches) >= 1:
+        elif len(matches) >= YARA_THREAT_SUSPICIOUS_MATCHES:
             threat_level = "SUSPICIOUS"
         else:
             threat_level = "CLEAN"

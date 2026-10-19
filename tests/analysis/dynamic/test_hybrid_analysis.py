@@ -58,6 +58,6 @@ class TestHybridAnalysis:
             time.sleep(HYBRID_ANALYSIS_CHECK_INTERVAL)
             elapsed_time += HYBRID_ANALYSIS_CHECK_INTERVAL
 
-        assert False, (
-            f"Timeout waiting for report after {HYBRID_ANALYSIS_MAX_WAIT_TIME} seconds"
-        )
+        assert (
+            False
+        ), f"Timeout waiting for report after {HYBRID_ANALYSIS_MAX_WAIT_TIME} seconds"

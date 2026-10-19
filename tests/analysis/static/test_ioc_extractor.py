@@ -65,3 +65,48 @@ class TestIOCExtractor:
             "cmd" in c for c in result.commands
         )
         assert any("powershell" in c for c in result.commands)
+
+
+class TestURLSchemes:
+    """Tests for scheme-generic URL extraction."""
+
+    def test_mettle_style_config_is_found(self):
+        """
+        A stageless meterpreter stores its C2 as tcp://ip:port text, and
+        a URL scheme other than http must surface it too.
+        """
+        data = b'mettle -u "tcp://192.168.56.1:13337" -d "0"'
+        result = IOCExtractor().extract(data)
+        assert result.urls == ["tcp://192.168.56.1:13337"]
+
+    def test_http_urls_still_match(self):
+        """The generic scheme keeps the classic http case working."""
+        data = b"report to https://c2.example.com/x now"
+        result = IOCExtractor().extract(data)
+        assert "https://c2.example.com/x" in result.urls
+
+
+class TestStructSanity:
+    """Tests that ASCII text is not mistaken for a sockaddr_in."""
+
+    def test_debug_string_impostor_is_rejected(self):
+        """
+        '02 00' followed by the tail of an ASCII string looks like a
+        sockaddr to the byte scan (ip 'rrno', port 'e'), but a real
+        structure stores binary numbers, so printability rejects it.
+        """
+        data = b"marker\x02\x00\x00errnoze" + b"B" * 20
+        result = IOCExtractor().extract(data)
+        assert result.socket_structures == []
+
+    def test_real_binary_sockaddr_survives(self):
+        """
+        A genuine binary AF_INET + port + private-IP pattern is found:
+        the exact embedded shape of an msfvenom reverse-tcp payload.
+        """
+        data = b"AA" + b"\x02\x00\x34\x19\xc0\xa8\x38\x01" + b"BB"
+        result = IOCExtractor().extract(data)
+        ips = [s["ip"] for s in result.socket_structures]
+        ports = [s["port"] for s in result.socket_structures]
+        assert ips == ["192.168.56.1"]
+        assert ports == [13337]

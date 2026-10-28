@@ -1,32 +1,25 @@
 """
 Engine Module
 
-Central orchestrator that coordinates all analysis stages into a single
-pipeline. Each stage feeds into the next:
+Central orchestrator that owns the analysis objects the CLI pipeline
+drives: OS detection, VirusTotal lookup, the static analysers and the
+sandbox handler. The stage order and the caching decision live in
+corebytes.cli.pipeline; the engine is the stage toolbox:
 
-  File Input
-    |
-    +--> OS Compatibility Check (host OS vs file target OS)
-    |
-    +--> OSINT (VirusTotal hash lookup)
-    |      If malicious found -> AI assessment -> Report
-    |
-    +--> Static Malware Analysis
-    |      +--> PE/ELF parsing
-    |      +--> Entropy analysis (threshold from config)
-    |      +--> YARA rule matching
-    |      +--> Decoder detection + invocation
-    |      +--> IoC extraction from decoded data
-    |
-    +--> Dynamic Malware Analysis (Hybrid Analysis sandbox)
-    |      Submit file -> poll for completion -> verdict
-    |
-    +--> AI Assessment (Ollama)
-           Final report (2-3 sentences)
+    OS Detection -> after the OSINT early stop
+    VirusTotal   -> hit means stop and report
+    Static
+      +--> PE/ELF parsing
+      +--> Entropy analysis (threshold from config)
+      +--> YARA rule matching
+      +--> Decoder detection + invocation
+      +--> IoC extraction from decoded data
+    Sandbox      -> resolved policy, then bwrap detonation
 """
 
 import platform
 import re
+from collections.abc import Callable
 from pathlib import Path
 from time import sleep
 from typing import Any
@@ -61,7 +54,6 @@ from corebytes.osint.virustotal import VirusTotal
 
 # Sandbox
 from corebytes.sandbox.handler import SandboxHandler
-from corebytes.sandbox.linux.sandbox import LINUX_SANDBOX_CONFIG_FOLDER
 
 # Utils
 from corebytes.utils.hashing import Hashing
@@ -91,6 +83,8 @@ class Engine:
         self.hybrid_analysis = HybridAnalysis()
 
         self.env = Env()
+
+        self.last_sandbox_output: str = ""
 
         self.virustotal = VirusTotal()
 
@@ -172,8 +166,14 @@ class Engine:
                 # Access the suggested classification directly from VT's
                 # popular_threat_classification field, which aggregates
                 # all engine detections into a human-readable label.
+                # A label without a family name is just the category plus
+                # VT's separator dot ("trojan."); the dot is VT's format,
+                # not a cut-off, but a half label reads broken and the
+                # category line below carries the category anyway.
                 threat_info = response_dict.get("popular_threat_classification", {})
-                suggested_label = threat_info.get("suggested_threat_label", "unknown")
+                suggested_label = threat_info.get(
+                    "suggested_threat_label", "unknown"
+                ).rstrip(".")
 
                 # Top category (e.g., 'trojan', 'ransomware')
                 categories = threat_info.get("popular_threat_category", [])
@@ -415,6 +415,7 @@ class Engine:
         ai: bool = False,
         testing: bool = False,
         fixed_id: int = 140,
+        progress: Callable[[int], None] | None = None,
     ) -> list | None:
         """
         Submit a file to Hybrid Analysis sandbox for dynamic analysis.
@@ -427,6 +428,9 @@ class Engine:
             ai (bool): If True, includes signatures for AI assessment.
             testing (bool): If True, uses a fixed environment ID.
             fixed_id (int): Environment ID override for testing.
+            progress (Callable[[int], None] | None): Called with the
+                elapsed seconds before every poll, so the CLI can show
+                a live counter while the server-side job runs.
 
         Returns:
             list | None: Analysis results, or an error/timeout message.
@@ -467,10 +471,13 @@ class Engine:
             if not job_id:
                 return [f"Failed: No job_id in result; submit_result={submit_result}"]
 
-            # Poll for report completion with timeout.
+            # Poll for report completion with timeout. The job stays
+            # alive on the Hybrid Analysis server during the whole wait.
             elapsed_time = 0
 
             while elapsed_time < HYBRID_ANALYSIS_MAX_WAIT_TIME:
+                if progress:
+                    progress(elapsed_time)
                 state_result = self.hybrid_analysis.report_id_state(job_id)
                 state = (
                     state_result.get("state")
@@ -481,7 +488,7 @@ class Engine:
                 if state == "SUCCESS":
                     report_summary = self.hybrid_analysis.report_id_summary(job_id)
                     if not isinstance(report_summary, dict):
-                        return ["Failed"]
+                        return ["Failed: Report is not an instance of `dict`"]
                     av_detect, vx_family, threat_score, verdict, signatures = (
                         self.json_formatter.hybrid_analysis_format(str(report_summary))
                     )
@@ -496,14 +503,45 @@ class Engine:
                     )
 
                 if state == "ERROR":
-                    return ["Failed"]
+                    error_type = state_result.get("error_type")
+                    error_msg = state_result.get("error")
+                    return [f"Failed: {error_type}: {error_msg}"]
 
                 sleep(HYBRID_ANALYSIS_CHECK_INTERVAL)
                 elapsed_time += HYBRID_ANALYSIS_CHECK_INTERVAL
 
-            return [f"Timeout; submit_result={submit_result}; job_id={job_id}"]
+            sha256_sum = self.hashing.get_sha256_sum(file_path)
+            return [f"Timeout; submit_result={submit_result}; job_id={job_id} Or check manually: https://hybrid-analysis.com/sample/{sha256_sum}"]
         return ["No Internet"]
 
-    def sandbox(self, file_path: Path) -> int:
-        sandbox_handler = SandboxHandler(LINUX_SANDBOX_CONFIG_FOLDER, "Linux")
-        return sandbox_handler.run_sandbox(file_path=file_path)
+    def sandbox(self, file_path: Path, argv: list[str] | None = None) -> int:
+        """
+        Detonate a file inside the platform sandbox and keep its output.
+
+        The platform sandbox is resolved from the OS per-file given:
+        DetectOS names the file (Linux ELF, Windows PE, ...), and the
+        sandbox handler dispatches on exactly that name (monitor side
+        dynamic, sandbox side one explicit platform branch). A file
+        whose OS has no sandbox branch yet answers -2 instead of
+        hardcoding Linux here.
+
+        Args:
+            file_path (Path): Path to the file to run.
+            argv (list[str] | None): Arguments handed to the sample itself.
+
+        Returns:
+            int: The sandbox result code. 0 means the program exited cleanly,
+                a positive N is the program's exit status, a negative -N
+                means the process was killed by signal N (POSIX), and -2
+                answers "no sandbox for this file type yet".
+
+        Raises:
+            FileNotFoundError: If the sample does not exist.
+            SandboxLaunchError: If no sandbox backend can start the program.
+        """
+        detected = self.detect_os.get_os_by_file(file_path)
+        file_os = detected[0] if detected and detected[0] else "Unknown"
+        sandbox_handler = SandboxHandler(file_os)
+        code = sandbox_handler.run_sandbox(file_path=file_path, argv=argv)
+        self.last_sandbox_output = sandbox_handler.last_output
+        return code

@@ -1,45 +1,58 @@
 """
-Test cases for the LinuxSandbox class.
+Tests for the Sandbox Handler module.
+
+We test that the handler dispatches the platform sandbox from the OS
+name and reports the fallback code when no platform branch exists.
 """
 
+import shutil
 from pathlib import Path
 
+import pytest
+
+from corebytes.config.configs import SANDBOX_CONFIG_FOLDER
 from corebytes.sandbox.handler import SandboxHandler
-from corebytes.sandbox.linux.sandbox import (
-    LINUX_SANDBOX_CONFIG_FOLDER,
-    LINUX_SANDBOX_DEFAULT_PROFILE,
-)
+from corebytes.sandbox.linux.sandbox import LinuxSandbox
+
+HAS_BACKEND = bool(shutil.which("bwrap"))
 
 
-class TestLinuxSandbox:
+class TestSandboxHandler:
     """
-    Test cases for the LinuxSandbox class.
+    Tests for the SandboxHandler class.
     """
 
     def test_init(self):
         """
-        Test the initialization of the LinuxSandbox class.
+        The handler stores the OS and resolves the matching platform sandbox.
         """
-        sandbox_handler = SandboxHandler(LINUX_SANDBOX_CONFIG_FOLDER, "Linux")
-        assert sandbox_handler.os == "Linux"
-        assert (
-            sandbox_handler.linux_sandbox.config_folder == LINUX_SANDBOX_CONFIG_FOLDER
-        )
-        assert sandbox_handler.linux_sandbox.profile == LINUX_SANDBOX_DEFAULT_PROFILE
+        handler = SandboxHandler("Linux")
+        assert handler.os == "Linux"
+        assert isinstance(handler.sandbox, LinuxSandbox)
+        assert handler.sandbox.config_folder == SANDBOX_CONFIG_FOLDER
+        assert handler.last_output == ""
 
-    def test_generate_profile(self):
+    def test_windows_is_not_supported(self):
         """
-        Test the generation of a profile for the LinuxSandbox class.
+        An OS without a platform branch returns the honest "not supported" code.
         """
-        sandbox_handler = SandboxHandler(LINUX_SANDBOX_CONFIG_FOLDER, "Linux")
-        sandbox_handler.generate_profile(file_name="firefox")
-        assert (Path(LINUX_SANDBOX_CONFIG_FOLDER) / "firefox.profile").exists()
+        handler = SandboxHandler("Windows")
+        assert handler.sandbox is None
+        assert handler.run_sandbox(Path("/usr/bin/firefox")) == -2
 
-    def test_run_sandbox(self):
+    def test_unknown_os_returns_error_code(self):
         """
-        Test the running of a sandbox for the LinuxSandbox class.
+        An unknown operating system returns the same fallback code.
         """
-        sandbox_handler = SandboxHandler(LINUX_SANDBOX_CONFIG_FOLDER, "Linux")
-        result = sandbox_handler.run_sandbox(file_path=Path("/usr/bin/firefox"))
-        # 143 is the exit code for a sandboxed process, 0 is the exit code for running in the sandbox
-        assert result == 143
+        handler = SandboxHandler("Haiku")
+        assert handler.run_sandbox(Path("/usr/bin/firefox")) == -2
+
+    @pytest.mark.skipif(not HAS_BACKEND, reason="no sandbox backend installed")
+    def test_runs_linux_sandbox(self):
+        """
+        A real program runs and the handler returns its exit code.
+        """
+        handler = SandboxHandler("Linux")
+        result = handler.run_sandbox(Path("/bin/echo"), ["handler-alive"])
+        assert result == 0
+        assert "handler-alive" in handler.last_output

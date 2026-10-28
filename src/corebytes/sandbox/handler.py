@@ -1,68 +1,77 @@
 """
 Sandbox Handler Module
 
-Checks if the sandbox folder exists for the given OS, generates
-a profile for the given file and executes untrusted code in the sandbox.
+Checks if a sandbox exists for the given OS, resolves the policy for
+the given file and executes untrusted code in the sandbox.
+
+The handler is the single entry point the engine uses. The monitor side
+is resolved dynamically (see the monitoring package); the sandbox side
+is one explicit if/elif per platform - adding a platform is two lines
+here plus its folder, so the dispatch stays readable without any
+discovery machinery.
 """
 
 from pathlib import Path
 
-from .linux.sandbox import LinuxSandbox
+from corebytes.config import configs
+from corebytes.monitoring import MonitorHandler, handler_for_platform
+from corebytes.sandbox.linux.policy import Policy
+from corebytes.sandbox.linux.sandbox import LinuxSandbox
 
 
 class SandboxHandler:
-    def __init__(self, linux_config_folder: Path, os: str):
+    def __init__(self, os: str):
         """
-        Initialize the sandbox handler with the given OS and Linux config folder.
+        Initialize the sandbox handler with the file's OS from DetectOS.
 
         Args:
-            linux_config_folder (Path): The path to the Linux sandbox config folder.
-            os (str): The operating system to use.
+            os (str): The operating system of the file, as detected by
+                DetectOS ("Linux", "Windows", ...). The monitor side
+                resolves from its lowercase name; the sandbox side is
+                the explicit if/elif below.
         """
         self.os = os
-        self.linux_sandbox = LinuxSandbox(linux_config_folder)
-
-    def check_folder_exists(self, os: str) -> None:
-        """
-        Check if the sandbox folder exists for the given OS.
-
-        Args:
-            os (str): The operating system to check.
-        """
+        try:
+            self.monitor: MonitorHandler = handler_for_platform(os.lower())
+        except KeyError:
+            # No monitoring folder for this OS yet: the handler stays
+            # silent instead of failing a detonation that could still be
+            # confined by another platform.
+            self.monitor = MonitorHandler([])
+        self.sandbox: LinuxSandbox | None
         if os == "Linux":
-            self.linux_sandbox.check_folder_exists()
-        elif os == "Windows":
-            print("Windows sandbox is not yet supported")
-            return
+            self.sandbox = LinuxSandbox(
+                configs.SANDBOX_CONFIG_FOLDER, monitor=self.monitor
+            )
+        else:
+            # No platform branch for this OS yet: run_sandbox answers -2
+            # with an honest message (Windows, Darwin, ...).
+            self.sandbox = None
+        self.last_output = ""
 
-    def generate_profile(self, file_name: str, profile: str | None = None) -> None:
-        """
-        Generate a sandbox profile for the given file.
-
-        Args:
-            file_name (str): The name of the file to generate a profile for.
-            profile (str | None): The profile to use. If None, the default profile will be used.
-        """
-        if self.os == "Linux":
-            self.check_folder_exists("Linux")
-            return self.linux_sandbox.generate_profile(file_name, profile)
-        elif self.os == "Windows":
-            print("Windows sandbox is not yet supported")
-            return
-
-    def run_sandbox(self, file_path: Path) -> int:
+    def run_sandbox(
+        self,
+        file_path: Path,
+        argv: list[str] | None = None,
+        policy: Policy | None = None,
+    ) -> int:
         """
         Run the sandbox for the given file.
 
         Args:
-            file_path (Path): The path to the file to run in the sandbox.
+            file_path (Path): Path to the file to run in the sandbox.
+            argv (list[str] | None): Arguments passed to the sandboxed binary.
+            policy (Policy | None): The platform policy to apply, or None
+                for the platform's resolved default for this file.
+
+        Returns:
+            int: The exit code of the sandboxed program, or -2 when no
+                platform sandbox exists for this OS.
         """
-        self.check_folder_exists(self.os)
-        self.generate_profile(file_path.name)
-        if self.os == "Linux":
-            return self.linux_sandbox.run_sandbox(file_path=file_path)
-        elif self.os == "Windows":
-            print("Windows sandbox is not yet supported")
+        if self.sandbox is None:
+            print(f"Sandbox for {self.os} is not yet supported")
             return -2
-        else:
-            return -1
+        self.sandbox.check_folder_exists()
+        code = self.sandbox.run_sandbox(file_path=file_path, argv=argv, policy=policy)
+        self.last_output = self.sandbox.last_output
+        return code

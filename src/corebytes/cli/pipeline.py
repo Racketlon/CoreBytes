@@ -1,0 +1,274 @@
+"""
+CLI Pipeline Module
+
+Runs an analysis from the cache check to the final report, in order. The
+module owns the sequence and the caching decision; the individual stages
+live in stages.py and the verdict rules in verdict.py. main.py only parses
+arguments and calls run_pipeline.
+
+Fresh file (cache miss):
+    1. OSINT (VirusTotal)
+    2. Static malware analysis
+    3. Dynamic malware analysis (Hybrid Analysis)
+    4. AI overview of the file, built from the scanner results alone
+    5. The user decides whether the file may run in the sandbox
+    6. The sandbox detonates the file; while it runs, the output monitor
+       stops it as soon as malicious behaviour shows, the AI explains
+       in 2-3 sentences why the run was ended and the file is flagged
+       as malicious in the cache (behaviour beats any static guess)
+
+Already analysed file (cache hit):
+    1. No security checks and no AI overview, straight to the sandbox
+    2-3. Same monitored run and behaviour report as a fresh file
+"""
+
+from pathlib import Path
+
+from corebytes.cli.arguments import sample_arguments
+from corebytes.cli.cache_view import show_cache_hit
+from corebytes.cli.context import collected_data, console
+from corebytes.cli.stages import (
+    run_ai_assessment,
+    run_dynamic_analysis,
+    run_osint,
+    run_static_analysis,
+    sandbox_stage,
+)
+from corebytes.cli.verdict import (
+    brief_for_short,
+    osint_statement,
+    required_verdict,
+    sandbox_evidence,
+    static_summary,
+    summary_line,
+    wanted_stages,
+)
+from corebytes.core.analysis_cache import AnalysisCache, hash_file
+
+
+def run_pipeline(args, path: Path) -> None:
+    """
+    Run every needed analysis stage for one file and store the verdict.
+
+    Order: cache lookup, OSINT, static, dynamic, AI overview, user
+    decision, the monitored sandbox detonation and finally the behaviour
+    report when the monitor ended the run early. A cache hit serves the
+    stored facts and jumps straight to the sandbox; a VirusTotal hit stops
+    before the other scanners run.
+
+    Args:
+        args: Parsed CLI arguments.
+        path (Path): The file to analyse.
+    """
+    collected_data.clear()
+
+    cache = AnalysisCache()
+    wanted = wanted_stages(args)
+    try:
+        digest, size = hash_file(path)
+    except OSError:
+        digest, size = None, 0
+
+    # Cache hit - same bytes already analysed, no need to check again.
+    if digest and not args.no_cache:
+        entry = cache.get(digest, wanted)
+        if entry is not None:
+            show_cache_hit(entry, digest, size)
+            if entry.get("blocked"):
+                console.print(
+                    "[red]Blocked: this file was already identified as "
+                    "malicious and is not executed.[/]"
+                )
+                return
+            # A file the previous run did not flag as malicious runs
+            # again; the y/n prompt below stays the gate, the policy panel
+            # and the monitor still apply. A flagged (blocked) file is
+            # never executed.
+            sandbox_output = sandbox_stage(path, sample_arguments(args.sample_args))
+            _sandbox_report(args, path, None, None, None, sandbox_output, wanted)
+            return
+
+    collected_data.append(f"File name: {path}")
+
+    # Stage 1: OSINT
+    if args.no_vt:
+        console.print("[yellow]Skipping VirusTotal lookup (--no-vt).[/]")
+        osint_result = ["Skipped"]
+    else:
+        osint_result = run_osint(path)
+    collected_data.append(f"OSINT (VirusTotal): {osint_result}")
+
+    # Stop early if VirusTotal already classified it as malicious.
+    # The verdict text is already in the OSINT panel (stages.run_osint
+    # shows the fact sentence and the advice), so no second panel here.
+    # Stop early if VirusTotal already classified it as malicious.
+    # The verdict text is already in the OSINT panel (stages.run_osint
+    # shows the fact sentence and the advice), so no second panel here.
+    # The gate is the real flagged shape [stats, file_type, label,
+    # category] (exactly what osint_statement accepts) - not "more than
+    # one line", which would also match the engine's ["Error", message]
+    # output and block a clean file on a VT rate-limit page.
+    statement = osint_statement(osint_result)
+    if statement:
+        required = required_verdict(osint_result, None, None)
+        brief = brief_for_short(path, osint_result, None, None, required)
+        ai_text = run_ai_assessment(
+            args.long_ai, brief=brief, required=required, name=path.name
+        )
+        if digest:
+            cache.put(
+                digest,
+                {
+                    "size": size,
+                    "file": path.name,
+                    # Only stages this run actually executed — claiming
+                    # static/dynamic here would fake a cache hit for a
+                    # later --no-vt run and shield the file from its
+                    # local analysis.
+                    "stages": ["osint"],
+                    "blocked": True,
+                    "osint": statement,
+                    "ai": ai_text,
+                },
+            )
+        return
+
+    # Stage 2: Static analysis
+    static_result = run_static_analysis(path)
+    collected_data.append(f"Static Malware Analysis: {static_result}")
+    wanted.add("static")
+
+    # Stage 3: Dynamic analysis
+    if args.no_ha:
+        console.print("[yellow]Skipping Hybrid Analysis (--no-ha).[/]")
+        dynamic_result = None
+    else:
+        dynamic_result = run_dynamic_analysis(path)
+        collected_data.append(f"Dynamic Malware Analysis: {dynamic_result}")
+
+    # Stage 4: AI overview from the scanner results alone, so the user can
+    # make an informed run/stop decision before anything executes.
+    required = required_verdict(osint_result, dynamic_result, static_result)
+    brief = brief_for_short(path, osint_result, dynamic_result, static_result, required)
+    overview = run_ai_assessment(
+        args.long_ai,
+        brief=brief,
+        required=required,
+        name=path.name,
+        title="AI Overview",
+    )
+
+    # Stage 5/6: the user decides, then the sandbox detonates under the
+    # output monitor. Malicious behaviour ends the run early and the AI
+    # explains why; a clean run needs no second assessment.
+    sandbox_output = sandbox_stage(path, sample_arguments(args.sample_args))
+    _sandbox_report(
+        args,
+        path,
+        osint_result,
+        dynamic_result,
+        static_result,
+        sandbox_output,
+        wanted,
+        fallback_ai=overview,
+        digest=digest,
+        size=size,
+    )
+
+
+def _sandbox_report(
+    args,
+    path: Path,
+    osint_result,
+    dynamic_result,
+    static_result,
+    sandbox_output: str | None,
+    wanted: set[str],
+    fallback_ai: str | None = None,
+    digest: str | None = None,
+    size: int = 0,
+) -> None:
+    """
+    Collect the sandbox findings and report them, then store the result.
+
+    When the monitored run showed any malicious behaviour the AI explains
+    in 2-3 sentences why the file was ended; otherwise the already shown
+    overview stands. The result is written to the cache either way, and a
+    run the monitor stopped marks the file as blocked: the behaviour is
+    the truth, so later runs of these bytes refuse to execute it.
+
+    Args:
+        args: Parsed CLI arguments.
+        path (Path): The analysed file.
+        osint_result: VirusTotal result (None on a cache-hit run).
+        dynamic_result: Hybrid Analysis result (None on a cache-hit run).
+        static_result: Static analysis result (None on a cache-hit run).
+        sandbox_output (str | None): The captured sandbox output.
+        wanted (set[str]): Stages this run covered.
+        fallback_ai (str | None): Overview text, or None on a cache hit.
+        digest (str | None): File hash, or None when it could not be taken.
+        size (int): File size when the hash was taken.
+    """
+    sandbox_findings = sandbox_evidence(sandbox_output)
+    if sandbox_findings:
+        collected_data.append(f"Sandbox behaviour: {sandbox_findings}")
+        required = required_verdict(
+            osint_result, dynamic_result, static_result, sandbox_findings
+        )
+        brief = brief_for_short(
+            path,
+            osint_result,
+            dynamic_result,
+            static_result,
+            required,
+            sandbox_findings,
+        )
+        ai_text = run_ai_assessment(
+            args.long_ai,
+            brief=brief,
+            required=required,
+            name=path.name,
+            findings=sandbox_findings,
+            title="Sandbox stopped this file",
+            with_disclaimer=False,
+        )
+    else:
+        ai_text = fallback_ai
+
+    if digest:
+        static_count, static_titles = static_summary(static_result)
+        # The entry may only claim stages it truly answered. "wanted"
+        # stays flag-driven for the cache lookup; the claim holds only
+        # real reports, because a Hybrid Analysis Timeout is a pending
+        # server-side job and a VirusTotal "No Internet"/"Unknown or
+        # Unseen" answer is a volatile state - the next cached run
+        # re-checks them (seconds, thanks to HA's dedupe) instead of
+        # being served them forever.
+        covered = set(wanted)
+        if "Verdict:" not in str(dynamic_result):
+            covered.discard("dynamic")
+        if osint_result != ["Clean"]:
+            covered.discard("osint")
+        cache = AnalysisCache()
+        cache.put(
+            digest,
+            {
+                "size": size,
+                "file": path.name,
+                "stages": sorted(covered),
+                "blocked": bool(sandbox_findings),
+                # The stored fact mirrors the claim above: only the real
+                # ["Clean"] report (and the flagged early stop, which
+                # stores the fact sentence itself) reaches the cache, so
+                # no "No Internet"/"Unknown or Unseen" text ever poses as
+                # a VirusTotal result.
+                "osint": (
+                    summary_line(osint_result) if osint_result == ["Clean"] else None
+                ),
+                "dynamic": summary_line(dynamic_result),
+                "static_count": static_count,
+                "static_titles": static_titles[:12],
+                "sandbox": sandbox_findings,
+                "ai": ai_text,
+            },
+        )

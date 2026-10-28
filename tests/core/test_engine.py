@@ -121,3 +121,50 @@ class TestEngine:
 
         assert isinstance(result, list)
         assert len(result) == 1
+
+    def test_dynamic_malware_analysis_reports_progress(self, monkeypatch):
+        """
+        While the Hybrid Analysis job runs, the wait counter hook
+        receives every elapsed interval until the state SUCCESS.
+        """
+        import corebytes.core.engine as engine_module
+
+        monkeypatch.setattr(engine_module, "sleep", lambda seconds: None)
+
+        class FakeHA:
+            """Stand-in whose first polls are pending, then succeeded."""
+
+            def __init__(self):
+                self.states = iter(["RUNNING", "RUNNING", "SUCCESS"])
+
+            def submit_file(self, environment_id, file_path):
+                return {"job_id": "j1"}
+
+            def report_id_state(self, job_id):
+                return {"state": next(self.states)}
+
+            def report_id_summary(self, job_id):
+                return {
+                    "av_detect": 0,
+                    "vx_family": "none",
+                    "threat_score": 0,
+                    "verdict": "no verdict",
+                    "signatures": [],
+                }
+
+        engine = Engine()
+        engine.network = type(
+            "FakeNetwork", (), {"check_internet": lambda _self: True}
+        )()
+        engine.hybrid_analysis = FakeHA()
+
+        ticks = []
+        result = engine.dynamic_malware_analysis(
+            Path("/bin/ls"),
+            testing=True,
+            fixed_id=140,
+            progress=ticks.append,
+        )
+
+        assert ticks == [0, 5, 10]
+        assert "Verdict: no verdict" in result[0]

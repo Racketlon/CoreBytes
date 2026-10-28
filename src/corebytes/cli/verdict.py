@@ -1,0 +1,512 @@
+"""
+CLI Verdict Module
+
+Turns raw stage results into the two things the user is shown at the end:
+a hard run/safe verdict the model is not allowed to change, and a short
+list of plain facts for the AI to phrase into a sentence.
+
+The verdict is deliberately computed from the scanner results only. A
+small local model happily turns a reverse shell into "You may run this
+file", so the model is never trusted with the decision itself.
+"""
+
+import re
+from pathlib import Path
+
+from corebytes.ai.ai import short_verdict
+from corebytes.config.configs import (
+    AI_DISCLAIMER,
+    IOC_ENDPOINT_PATTERN,
+    IOC_FP_IP_THRESHOLD,
+    IOC_NOISE_SECTION_PREFIXES,
+    IOC_SHORT_VERDICT_LINE_LIMIT,
+    IOC_SHORT_VERDICT_MAX_CHARS,
+    IOC_SHORT_VERDICT_MAX_SENTENCES,
+)
+
+# Static-analysis entry titles that only report the detected OS. They are
+# shown by the OS-compatibility check, not as a findings panel.
+OS_ENTRY_TITLES = ("Windows", "Linux", "MacOS", "Unknown")
+
+# Indicator fields inside the printed IOCResult(...) of a static finding.
+_IOC_FIELD = re.compile(
+    r"\b(ips|urls|domains|ports|commands|file_paths|apis|dlls|"
+    r"socket_structures)=\[([^\]]*)\]"
+)
+_YARA_MALICIOUS = re.compile(r"'is_malicious': True")
+_YARA_LEVEL = re.compile(r"'threat_level': '([A-Z]+)'")
+
+# A verdict sentence the model may have written on its own.
+_VERDICT_SENTENCE = re.compile(
+    r"\b(You may run this file|I suggest not to run this file)\b\.?"
+)
+
+
+def wanted_stages(args) -> set[str]:
+    """
+    Return the stages this invocation asks for.
+
+    Args:
+        args: Parsed CLI arguments with the no_vt and no_ha flags.
+
+    Returns:
+        set[str]: The stage names a cached entry must cover.
+    """
+    wanted = {"static"}
+    if not args.no_vt:
+        wanted.add("osint")
+    if not args.no_ha:
+        wanted.add("dynamic")
+    return wanted
+
+
+def summary_line(result) -> str | None:
+    """
+    Return the first line of a stage result (verdict or threat string).
+
+    Args:
+        result: A stage result, either a list or a plain string.
+
+    Returns:
+        str | None: The first line, or None when there is no result.
+    """
+    if result is None:
+        return None
+    if isinstance(result, list):
+        return str(result[0]) if result else None
+    return str(result)
+
+
+def required_verdict(
+    osint_result, dynamic_result, static_result, sandbox_findings=None
+) -> str:
+    """
+    Decide from the scanner results whether the file may be run.
+
+    Only hard signals count: VirusTotal detections, a YARA match, a Hybrid
+    Analysis verdict and, above all, what the sample actually did inside
+    the sandbox. Raw indicator strings are ignored because static binaries
+    produce plenty of them by accident. When VirusTotal carries real
+    detection counts the verdict carries the fact itself, not just the
+    advice — so the model can never write "nothing dangerous was found"
+    next to a 20-of-64 flag again.
+
+    Args:
+        osint_result: VirusTotal result.
+        dynamic_result: Hybrid Analysis result.
+        static_result: Static analysis result.
+        sandbox_findings (list[str] | None): Behaviours seen in the sandbox.
+
+    Returns:
+        str: The verdict sentence, never left to the model.
+    """
+    hits: list[str] = []
+    if len(osint_result or []) > 1:
+        hits.append("VirusTotal")
+    if _YARA_MALICIOUS.search(str(static_result)):
+        hits.append("YARA")
+    if sandbox_findings:
+        hits.append("Sandbox")
+
+    ha = summary_line(dynamic_result) or ""
+    detect = re.search(r"Anti-Virus Detect:\s*(\d+)", ha)
+    if detect and detect.group(1) != "0":
+        hits.append("Hybrid Analysis")
+    verdict = re.search(r"Verdict:\s*(.+?)(?:\s+Signatures:|$)", ha)
+    if verdict:
+        text = verdict.group(1).strip().lower()
+        if text and text not in ("none", "no specific threat", "undetected"):
+            hits.append("Hybrid Analysis")
+
+    if not hits:
+        return "You may run this file."
+    statement = osint_statement(osint_result)
+    if statement:
+        return f"{statement}. I suggest not to run this file."
+    return "I suggest not to run this file."
+
+
+def apply_required_verdict(
+    text: str,
+    required: str,
+    name: str | None = None,
+    findings: list[str] | None = None,
+    with_disclaimer: bool = True,
+) -> str:
+    """
+    Replace any verdict the model invented with the scanner's verdict.
+
+    The model's explanation is capped first (2 sentences / 220 characters)
+    so the required verdict sentence can never be pushed out by the overall
+    character cap. When the scanners flagged the file as dangerous, the
+    model's own prose is dropped entirely and replaced with the factual
+    flagged sentence (plus sandbox behaviour, when seen) — evidence beats
+    a small model's guess, so a "nothing dangerous was found" claim can
+    never survive next to a VirusTotal or sandbox flag. If the model
+    forgot to name the file (a small model often does), its prose is
+    dropped as well.
+
+    Args:
+        text (str): The model's raw answer.
+        required (str): The verdict sentence that must appear.
+        name (str | None): The file name the answer should mention.
+        findings (list[str] | None): Sandbox behaviours, if any.
+        with_disclaimer (bool): Attach the CoreBytes disclaimer sentence;
+            False for reports about a file the sandbox already stopped.
+
+    Returns:
+        str: The short verdict with the required sentence attached.
+    """
+    needs_removal_of_model_prose = bool(required) and not required.startswith(
+        "You may run"
+    )
+    body = text
+    if AI_DISCLAIMER in body:
+        body = body[: body.index(AI_DISCLAIMER)]
+    body = _VERDICT_SENTENCE.sub(" ", body)
+    body = short_verdict(
+        body.strip(),
+        max_sentences=IOC_SHORT_VERDICT_MAX_SENTENCES,
+        max_chars=IOC_SHORT_VERDICT_MAX_CHARS,
+        with_disclaimer=False,
+    )
+    if AI_DISCLAIMER in body:
+        body = body[: body.index(AI_DISCLAIMER)]
+    body = body.strip()
+    forgets_file = bool(name) and name not in body
+    if needs_removal_of_model_prose:
+        # A flagged file: evidence replaces the model's story entirely,
+        # which otherwise tends to contradict the scanners ("nothing
+        # dangerous was found" next to a 20-of-64 flag). The verdict
+        # sentence itself still arrives appended below.
+        if findings:
+            body = (
+                f"The file {name} {_join_behaviour(findings)}."
+                if name
+                else _join_behaviour(findings) + "."
+            )
+        else:
+            body = f"The file {name} was flagged by the scanners." if name else ""
+    elif forgets_file:
+        if findings:
+            body = f"The file {name} {_join_behaviour(findings)}."
+        else:
+            body = f"The file {name} was checked and nothing dangerous was found."
+    return short_verdict(f"{body} {required}".strip(), with_disclaimer=with_disclaimer)
+
+
+def brief_for_short(
+    path: Path,
+    osint_result,
+    dynamic_result,
+    static_result,
+    required: str | None = None,
+    sandbox_findings: list[str] | None = None,
+) -> str:
+    """
+    Build the compact list of facts for the short verdict.
+
+    The full stage output is a dump of Python objects and confuses a small
+    model, so the short verdict only ever sees these plain key/value facts.
+
+    Args:
+        path (Path): The analysed file.
+        osint_result: VirusTotal result.
+        dynamic_result: Hybrid Analysis result.
+        static_result: Static analysis result.
+        required (str | None): The verdict sentence that must appear.
+        sandbox_findings (list[str] | None): Behaviours seen in the sandbox.
+
+    Returns:
+        str: The fact list handed to the model.
+    """
+    text = str(static_result)
+    try:
+        size_line = f"File size: {path.stat().st_size} bytes"
+    except OSError:
+        size_line = "File size: unknown"
+    lines = [
+        f"File name: {path.name}",
+        size_line,
+    ]
+    if required and required.startswith("I suggest"):
+        lines.append(
+            "Scanner result: this file is dangerous, it was flagged by the scanners."
+        )
+    elif required:
+        lines.append("Scanner result: no threat found, the file looks harmless.")
+    if sandbox_findings:
+        lines.append("Sandbox behaviour: " + "; ".join(sandbox_findings))
+    osint_line = _one_line(osint_statement(osint_result) or summary_line(osint_result))
+    if osint_line:
+        lines.append(f"VirusTotal: {osint_line}")
+    dynamic_line = _one_line(summary_line(dynamic_result))
+    if dynamic_line:
+        lines.append(f"Hybrid Analysis: {dynamic_line}")
+
+    levels = sorted(set(_YARA_LEVEL.findall(text)))
+    if levels:
+        lines.append(f"YARA verdict: {', '.join(levels)}")
+
+    # An embedded endpoint is a fact, not a verdict: a legitimate update
+    # checker or C2 beacon both produce it, and only the sandbox run
+    # reveals which one it is. Tell the user so the detonation has
+    # context, without turning the endpoint into a malicious finding.
+    endpoints = sorted(set(re.findall(IOC_ENDPOINT_PATTERN, text)))
+    if endpoints:
+        shown = "; ".join(endpoints[:3])
+        if len(endpoints) > 3:
+            shown += f" ... ({len(endpoints)} total)"
+        lines.append(f"Embedded endpoint(s): {shown}")
+    flagged = len(_YARA_MALICIOUS.findall(text))
+    if flagged:
+        lines.append(f"Sections flagged by YARA: {flagged}")
+
+    # Unverified indicator strings from a static binary are mostly noise, so
+    # the model only ever sees them when the scanners actually flagged the
+    # file - otherwise it happily invents "will connect to <noise address>".
+    flagged = bool(required and required.startswith("I suggest"))
+    if flagged:
+        limits = {
+            "ips": 3,
+            "domains": 2,
+            "urls": 2,
+            "ports": 3,
+            "commands": 2,
+            "file_paths": 3,
+            "apis": 2,
+            "dlls": 2,
+        }
+        indicators = []
+        for field, limit in limits.items():
+            values = _ioc_values(text, field, limit)
+            if values:
+                indicators.append(f"{field}: {', '.join(values)}")
+        lines.append(
+            "Possible indicators (unverified, found in the file): "
+            + ("; ".join(indicators) if indicators else "none")
+        )
+    else:
+        lines.append(
+            "Possible indicators: ignored (only background noise; nothing flagged)"
+        )
+    if required:
+        lines.append(f"Required verdict: {required}")
+    return "\n".join(lines)
+
+
+def osint_statement(osint_result) -> str | None:
+    """
+    Turn the VirusTotal result into one evidence-carrying verdict fact.
+
+    With ``ai=True`` the engine's OSINT stage returns
+    ``[stats_dict, file_type, suggested_label, top_category]``. This
+    builds the sentence the verdict layers can quote as a fact — the
+    detection count, not a datasource-speak dict dump — or None when
+    no engine flagged the file.
+
+    Args:
+        osint_result: The OSINT stage result.
+
+    Returns:
+        str | None: "VirusTotal flagged this file as malicious (20 of
+            64 engines detected it; suggested label: ...)" or None.
+    """
+    if (
+        not isinstance(osint_result, list)
+        or len(osint_result) < 4
+        or not isinstance(osint_result[0], dict)
+    ):
+        return None
+
+    def _count(key: str) -> int:
+        try:
+            return int(osint_result[0].get(key, 0))
+        except TypeError, ValueError:
+            return 0
+
+    malicious, suspicious = _count("malicious"), _count("suspicious")
+    if malicious + suspicious <= 0:
+        return None
+    total = sum(_count(key) for key in osint_result[0])
+    parts = [
+        f"VirusTotal flagged this file as malicious "
+        f"({malicious} of {total} engines detected it",
+    ]
+    label = str(osint_result[2] or "").strip()
+    category = str(osint_result[3] or "").strip()
+    if label and label.lower() != "unknown":
+        parts.append(f"; suggested label: {label}")
+    if category and category.lower() != "unknown":
+        parts.append(f"; category: {category}")
+    parts.append(")")
+    return "".join(parts)
+
+
+def static_summary(result) -> tuple[int, list[str]]:
+    """
+    Count static findings and keep their panel titles for the cache view.
+
+    Args:
+        result: The static analysis result.
+
+    Returns:
+        tuple[int, list[str]]: The finding count and the panel titles.
+    """
+    if isinstance(result, list):
+        titles = []
+        for entry in result:
+            if not isinstance(entry, list) or not entry:
+                continue
+            title = str(entry[0]).split("\n", 1)[0]
+            if title in OS_ENTRY_TITLES:
+                continue
+            titles.append(title)
+        return len(titles), titles
+    if isinstance(result, str) and result.strip():
+        line = result.strip().split("\n", 1)[0]
+        return 1, [line]
+    return 0, []
+
+
+def display_static_finding(text: str) -> str:
+    """
+    Collapse an indicator block that is obviously decoding noise.
+
+    A static binary - especially a large one - makes the brute-force
+    decoders spit out thousands of "IP addresses" and "domains" that are
+    just random bytes. Two noise shapes are collapsed:
+
+    * symbol and debug sections (.strtab, .debug_line, ...) whose
+      "structures" are ASCII strings, whatever their volume - a small
+      debug section slips under the IP threshold and still leaks fake
+      sockaddrs;
+    * any section holding more than ``IOC_FP_IP_THRESHOLD`` distinct IPs,
+      the whole ``IOCResult(...)`` is a false positive and replaced by a
+      one-line count instead of flooding the terminal.
+
+    Args:
+        text (str): One static finding.
+
+    Returns:
+        str: The finding, either unchanged or with the indicators collapsed.
+    """
+    if any(prefix in text.split("\n", 1)[0] for prefix in IOC_NOISE_SECTION_PREFIXES):
+        return _collapse_indicators(text)
+    ips = re.search(r"\bips=\[([^\]]*)\]", text)
+    if ips is None or _count_items(ips.group(1)) <= IOC_FP_IP_THRESHOLD:
+        return text
+    return _collapse_indicators(text)
+
+
+def sandbox_evidence(output: str | None) -> list[str]:
+    """
+    Turn what the sample did inside the sandbox into plain-language findings.
+
+    Findings come from the sandbox's kill markers only. Reasons are
+    written by the runtime monitors from tables over actual behaviour
+    (syscall traces, honeypot decoys), so a captured output line the
+    sample chose to print can never itself become a finding — a claim
+    in the output stream is exactly the thing a sample can fake.
+
+    Args:
+        output (str | None): The captured sandbox output.
+
+    Returns:
+        list[str]: One sentence per distinct behaviour that was seen.
+    """
+    findings: list[str] = []
+    for line in str(output or "").splitlines():
+        if line.startswith("[sandbox] signal:"):
+            reason = line.split(":", 1)[1].strip()
+            if reason and reason not in findings:
+                findings.append(reason)
+    return findings
+
+
+def _collapse_indicators(text: str) -> str:
+    """Replace an ``IOCResult(...)`` block with a one-line count summary."""
+    start = text.find("IOCResult(")
+    if start == -1:
+        return text
+    end = _matching_paren(text, start + len("IOCResult"))
+    if end == -1:
+        return text
+
+    counts = {
+        name: _count_items(body) for name, body in _IOC_FIELD.findall(text[start:end])
+    }
+    summary = (
+        "IOCResult(suppressed: "
+        f"{counts.get('ips', 0)} IPs, {counts.get('domains', 0)} domains, "
+        f"{counts.get('ports', 0)} ports, "
+        f"{counts.get('socket_structures', 0)} socket structures, "
+        f"{counts.get('file_paths', 0)} paths - "
+        "likely false positives from decoded bytes)"
+    )
+    return text[:start] + summary + text[end:]
+
+
+def _count_items(body: str) -> int:
+    """Number of quoted values (falling back to bare integers) in a list body."""
+    quoted = re.findall(r"'([^']*)'", body)
+    return len(quoted) if quoted else len(re.findall(r"\b\d+\b", body))
+
+
+def _matching_paren(text: str, start: int) -> int:
+    """Index just past the ``)`` matching the ``(`` at ``start`` (-1 if none)."""
+    depth = 0
+    quote = ""
+    i = start
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return -1
+
+
+def _ioc_values(text: str, field: str, limit: int = 5) -> list[str]:
+    """Collect up to ``limit`` distinct values of one indicator field."""
+    values: list[str] = []
+    for name, body in _IOC_FIELD.findall(text):
+        if name != field:
+            continue
+        for item in re.findall(r"'([^']+)'|(\d+)", body):
+            value = item[0] or item[1]
+            if value and value not in values:
+                values.append(value)
+            if len(values) >= limit:
+                return values
+    return values
+
+
+def _one_line(text: str | None, limit: int | None = None) -> str | None:
+    """Keep a stage verdict on one short line."""
+    if limit is None:
+        limit = IOC_SHORT_VERDICT_LINE_LIMIT
+    if not text:
+        return text
+    flat = " ".join(str(text).split())
+    if len(flat) > limit:
+        flat = flat[:limit].rsplit(" ", 1)[0].rstrip(",;:- ") + " ..."
+    return flat
+
+
+def _join_behaviour(findings: list[str]) -> str:
+    """Turn ['tried to X', 'installed Y'] into 'tried to X and installed Y'."""
+    if len(findings) == 1:
+        return findings[0]
+    return ", ".join(findings[:-1]) + " and " + findings[-1]

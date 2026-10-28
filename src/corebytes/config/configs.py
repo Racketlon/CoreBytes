@@ -7,6 +7,7 @@ so that tuning detection requires only this file.
 
 Layout:
     - AI: Model and prompt configuration
+    - HUMAN GATE: Interactive challenge that guards skipped network stages
     - ANALYSIS / STATIC: Entropy threshold
     - IoC Extractor: Regex patterns for indicator extraction
     - DYNAMIC: Hybrid Analysis sandbox settings
@@ -22,10 +23,55 @@ env = Env()
 # AI
 AI_MODEL = "gemma3:1b"
 
-AI_PROMPT_STATIC = """
-Role: You are an expert in Cybersecurity. You analyse and evaluate retrieved information from files. It can be that my Software stops everytime something was received. It can be that it's false positive. You need to evaluate it correctly. The received information are marked in `DATA:` You see results from OSINT (VirusTotal), Static Malware Analysis and Dynamic Malware Analysis.
-Goal: Explain the user why the program got stopped by the CoreBytes Software in simple terms. The response is exactly 2-3 short sentences long so the user doesn't have to read a whole article and contains only important information of the possible malicious program. You explain what Malware exactly is or does based on the received data. So you say the Name of the File it self, then the actual malware name, if given, and what that means, so the user understands what the file wanted to do. If you're sure that it's not a malware but rather just a normal file say "False Positive, the program is ok to use" without any explanations. Your responses are used in notifications. You don't tell your thoughts or typical conversations like "Let's break it down..."
+# Short verdict - the default. Users only want to know in one glance what the
+# file does and whether they may run it, so the answer is capped at a few
+# sentences (enforced in corebytes.ai.ai.short_verdict, not trusted to the
+# model alone) and always ends with the disclaimer below.
+AI_PROMPT_SHORT = """
+Role: You are CoreBytes, a malware scanner talking to a user who knows nothing about computers.
+Goal: Write the short verdict this user reads to decide whether to open a file.
+Input: DATA below is a short list of facts about one file.
+Format: 2 sentences, plain everyday language. No lists, no headings, no markdown, no technical words, no questions, no offers to help.
+Rule 1: Never comment on the data itself - only on the file.
+Rule 2: Start with "The file <name> ..." using the file name from DATA.
+Rule 3: Say in everyday words what the file wants to do, based on the facts in DATA. Follow the "Scanner result" line: if no threat was found, say that the file looks harmless; never invent a danger that DATA does not show. If DATA lists possible indicators, put at most one of them into the sentence, written exactly as it appears.
+Rule 4: DATA ends with a line "Required verdict: ...". Copy that sentence into your answer word for word. It is the scanner's decision, never yours - do not write a different one and do not leave it out.
+Rule 5: End with exactly this sentence and nothing after it:
+DISCLAIMER: CoreBytes cannot give a 100% guarantee. Have the file checked again before you run it.
 """
+
+# Long report - only when the user asks for it with --long-ai.
+AI_PROMPT_STATIC = """
+Role: You are an expert in Cybersecurity. You analyse and evaluate retrieved information about a single file for a technical analyst.
+Goal: Write the detailed assessment of the file. The received information is marked in DATA: and contains results from OSINT (VirusTotal), Static Malware Analysis and Dynamic Malware Analysis.
+Structure:
+- Summary: 2-3 sentences saying what the file is and your verdict (malicious / suspicious / false positive).
+- What it does: a bullet list of the concrete behaviour found in the data (network targets, files it reads or changes, persistence, encoded or unpacked code). One line per bullet and only indicators that really appear in DATA - never invent a host, a path or a malware name that is not in the data.
+- Why it matters: 2-4 sentences explaining in plain words what that means for the person using this computer.
+- Recommendation: one sentence - run it, run it only inside the sandbox, or do not run it.
+Do not paste raw data dumps, do not ask questions, do not offer to analyse anything else.
+"""
+
+# Appended to a short verdict when the model left it out.
+AI_DISCLAIMER = (
+    "DISCLAIMER: CoreBytes cannot give a 100% guarantee. "
+    "Have the file checked again before you run it."
+)
+# Hard caps for the short verdict (the model is small and chatty by nature).
+AI_SHORT_MAX_SENTENCES = 3
+AI_SHORT_MAX_CHARS = 420
+# Token budget for one short verdict; ~160 tokens is well under a paragraph.
+AI_SHORT_MAX_TOKENS = 160
+
+# HUMAN GATE
+# The interactive challenge that guards runs with the network stages switched
+# off (--no-vt / --no-ha). The challenge uses all four character classes so a
+# caller cannot pass by repeating one symbol, and excludes the glyphs below,
+# which are easy to misread when typed back by hand.
+HUMAN_GATE_LENGTH = 8
+HUMAN_GATE_ATTEMPTS = 3
+HUMAN_GATE_SPECIALS = "!@#$%&*?+="
+HUMAN_GATE_AMBIGUOUS = "Il1O0o"
 
 # ANALYSIS
 
@@ -167,6 +213,165 @@ IOC_CMD_PATTERNS_WINDOWS = [
     r"\.js(\s|$)",
 ]
 
+# Analysis cache defaults.
+CACHE_DEFAULT_PATH = Path.home() / ".corebytes" / "analysis-cache.json"
+
+# Sandbox monitor
+# Behaviour signals the runtime monitor stops a sample for. Entries pair a
+# regex with the plain-language finding the user sees; the verdict module
+# turns the matches into findings. One table per OS, named <OS>_SANDBOX_SYSCALLS,
+# resolved by monitoring.signals.syscall_signals_for_platform, so a new OS
+# only needs its own list here plus its detectors folder.
+#
+# Why there is no sample-output table anymore: an attack technique could
+# mislead a simple detector by printing the right words, and honest
+# programs crash with the same words (every failed program prints
+# "getaddrinfo" or "operation not permitted"). What a program actually
+# executes speaks for itself: the entries below match kernel calls, which
+# a sample can only satisfy by really acting so — so evading also
+# abandoning the behaviour itself.
+
+# Syscall trace table: the signal-based search over what the sample
+# *executes*, not what it prints. The strace wrapper (policy flag trace)
+# turns every syscall of the confined program into a text line in the
+# hidden trace stream, and this table pairs trace regexes with
+# plain-language kill reasons. A silent sample cannot opt out: the
+# telemetry comes from the tracer, not from the sample. Honeypot hits
+# are separate (see SANDBOX_HONEYPOT_FILES); tune these entries like
+# any signal table.
+#
+# Every row is anchored to the *start of a syscall line* via the
+# TRACE_LINE_HEAD prefix. That matters because strace quotes byte
+# buffers and argv inside call lines: `read(4, "rename(\"/x\",
+# \"/y.CRYPT\")")` looks like a ransom rename to a naive substring
+# search, and `execve("/bin/sh", ["sh", "-c", "... crontab ..."])` like
+# a persistence install - although the sample only printed or read
+# those bytes. The anchor makes a match require an actual syscall of
+# that name; for execve only the executed path counts, so arguing about
+# crontab in a shell script cannot trigger it while running crontab
+# always can.
+TRACE_LINE_HEAD = r"^[\t ]*(?:\[pid[\t ]+\d+\][\t ]+|\d+[\t ]+)?"
+
+# The syscall family that counts as a *file* statement for the honeypot
+# detector: a decoy's basename inside one of these lines is real evidence
+# of touching the planted file, while quoted buffer/argv text elsewhere is
+# not. Extend the family here; the honeypot head rebuilds itself from this
+# list ("openat" covers "open" by backtracking, add names as needed).
+TRACE_FILE_SYSCALLS = (
+    "open",
+    "openat",
+    "creat",
+    "stat",
+    "lstat",
+    "statx",
+    "fstat",
+    "fstatat",
+    "newfstatat",
+    "access",
+    "unlink",
+    "unlinkat",
+    "link",
+    "linkat",
+    "readlink",
+    "readlinkat",
+    "rename",
+    "renameat",
+    "renameat2",
+    "execve",
+    "chdir",
+)
+TRACE_FILE_SYSCALL_HEAD = (
+    "(?m:" + TRACE_LINE_HEAD + ")" + r"(?:" + "|".join(TRACE_FILE_SYSCALLS) + r")\("
+)
+LINUX_SANDBOX_SYSCALLS: list[tuple[str, str]] = [
+    (
+        r"(?m:"
+        + TRACE_LINE_HEAD
+        + r")openat?\([^)]*(?:Documents|Photos|Downloads)[^)]*O_WRONLY",
+        "wrote into one of the decoy user folders",
+    ),
+    (
+        r"(?m:"
+        + TRACE_LINE_HEAD
+        + r")\brename(?:at2?)?\(.+(?:CRYPT|locked|enc\b|LOCK)",
+        "renamed files to an encrypted-looking extension",
+    ),
+    (
+        r"(?m:" + TRACE_LINE_HEAD + r")unlinkat?\(.+(?:Documents|Photos)/",
+        "deleted user files inside the decoy folders",
+    ),
+    (
+        r"(?m:" + TRACE_LINE_HEAD + r")connect\(.+sa_family=AF_INET",
+        "tried to open an internet connection from a raw socket call",
+    ),
+    (
+        r"(?m:" + TRACE_LINE_HEAD + r")\bptrace\(|process_vm_(?:read|write)v",
+        "tried to read another process' memory",
+    ),
+    # Persistence the syscall way: executing a scheduler/renaming its
+    # binary path, or opening its storage (cron, shell startup files,
+    # systemd/autostart/init.d units) for writing. Only the executed
+    # path counts - argv text is sample-controlled and lies.
+    (
+        r"(?m:"
+        + TRACE_LINE_HEAD
+        + r')(?:execve\("[^"]*|execveat\([^"]*")[^"]*(?:/crontab\b|/systemctl\b|/systemd\b|/etc/rc\.)"',
+        "installs itself so that it comes back after a reboot",
+    ),
+    (
+        r"(?m:"
+        + TRACE_LINE_HEAD
+        + r")openat?\([^)]*(?:\.[a-z]*shrc\b|bash_profile\b|\.profile\b|autostart|systemd|init\.d\b|rc\.\w+)[^)]*O_(?:WRONLY|RDWR)",
+        "installs itself so that it comes back after a reboot",
+    ),
+    # Privilege escalation attempts the trace way (seccomp already
+    # denies them; the trace line is the evidence).
+    (
+        r"(?m:"
+        + TRACE_LINE_HEAD
+        + r")(?:set(?:uid|reuid|resuid|gid|regid|resgid)\(|in[ti]_module\(|unshare\()"
+        + "|"
+        + r"(?m:"
+        + TRACE_LINE_HEAD
+        + r')openat?\([^)]*"/dev/(?:k)?mem',
+        "tried to get root or kernel access",
+    ),
+]
+
+# Windows signal table, filled when the Windows runner lands. Kept as an
+# empty list from the start so the windows platform folder of the monitoring
+# package resolves without error; add (regex, reason) pairs the same way
+# the Linux trace tables above do.
+WINDOWS_SANDBOX_SYSCALLS: list[tuple[str, str]] = []
+
+# Syscalls the seccomp filter must allow *for the tracer* when the
+# strace wrapper is active: strace sits inside the jail and implements
+# its observation through (P)TRACE. These reaches stay confined to the
+# jail's own pid namespace only - the sample cannot touch any process
+# outside it, and a traced process can never remove its own seccomp
+# filter - so the tracer keeps its power while the blast radius stays
+# inside the fence.
+SANDBOX_TRACE_SYSCALLS = ("ptrace", "process_vm_readv", "process_vm_writev")
+
+# Honeypot files: planted decoys for the detonate intent. The backends
+# module bind mounts them read-only into the ephemeral home next to
+# the usual user folders whenever the trace flag is on, so touching
+# one means the sample went hunting for user data - nothing real is
+# ever stored here. Paths are relative to the sandbox home; the honeypot
+# detector derives its pattern from this exact list, so the table
+# cannot drift out of sync.
+SANDBOX_HONEYPOT_FILES = (
+    "Documents/invoice_2026_Q4.docx",
+    "Documents/contacts_backup.xlsx",
+    "Photos/holiday_review.jpg",
+)
+
+SANDBOX_HONEYPOT_CONTENT = (
+    "This file is a CoreBytes sandbox decoy. It deliberately contains "
+    "no real data. If you are reading this, something opened it.\n"
+)
+
+
 # Command patterns (Linux)
 # Shell invocations and utilities commonly embedded in Linux shellcode.
 IOC_CMD_PATTERNS_LINUX = [
@@ -264,7 +469,12 @@ HYBRID_ANALYSIS_ENVIRONMENTS = {
     "Linux (Ubuntu 24.04, 64bit)": 330,
 }
 HYBRID_ANALYSIS_CHECK_INTERVAL = 5  # seconds
-HYBRID_ANALYSIS_MAX_WAIT_TIME = 60 * 5  # 5 minutes
+HYBRID_ANALYSIS_MAX_WAIT_TIME = 60 * 15  # 15 minutes
+
+# The budget has to beat a cold scan: a file VirusTotal's sandbox has
+# never seen needs queue + detonation + report generation, which takes
+# several minutes. HA keeps the job running server-side after a timeout,
+# so the next run's dedupe serves the finished report in seconds.
 
 # OSINT
 # Generic classification terms to filter out of VirusTotal detection
@@ -292,130 +502,217 @@ VIRUSTOTAL_API_KEY = env.get_env_key("VIRUSTOTAL_API_KEY")
 # SANDBOX
 # Sandbox configuration for Linux-based environments.
 
-LINUX_SANDBOX_CONFIG_FOLDER = Path().home() / ".corebytes" / "sandbox"
-LINUX_SANDBOX_DEFAULT_PROFILE = """# CoreBytes Sandbox Profile
+# Policy defaults (tunable caps for detonate/app/browser behavior).
+# memory_mb, pids_max, cpu_percent, timeout are ints (0 = unlimited).
+POLICY_DETONATE_MEMORY_MB = 1024
+POLICY_DETONATE_PIDS_MAX = 128
+POLICY_DETONATE_CPU_PERCENT = 200
+POLICY_DETONATE_TIMEOUT = 30
 
-# Security (non-negotiable)
-caps.drop all
-nonewprivs
-noroot
-tracelog
+POLICY_APP_MEMORY_MB = 0
+POLICY_APP_PIDS_MAX = 1024
+POLICY_APP_CPU_PERCENT = 0
+POLICY_APP_TIMEOUT = 0
 
-# Network - filtered (override with "net none" to block)
-netfilter
-protocol unix,inet,inet6,netlink
+POLICY_BROWSER_MEMORY_MB = 0
+POLICY_BROWSER_PIDS_MAX = 8192
+POLICY_BROWSER_CPU_PERCENT = 0
+POLICY_BROWSER_TIMEOUT = 0
 
-# D-Bus - filtered (override with "dbus-user none" to block)
-dbus-user filter
-dbus-user.own org.mozilla.*
-dbus-user.own org.mpris.MediaPlayer2.*
-dbus-user.own org.gtk.*
-dbus-user.own org.gnome.*
-dbus-user.talk org.freedesktop.portal.Desktop
-dbus-user.talk org.freedesktop.Notifications
-dbus-user.talk org.freedesktop.ScreenSaver
-dbus-user.talk org.freedesktop.portal.Documents
-dbus-user.talk org.freedesktop.DBus
+# Root config folder for sandbox policies. Deliberately the same folder
+# for every platform: policies live next to each other no matter which
+# OS they were written for, and every platform sandbox is constructed
+# with this one folder.
+SANDBOX_CONFIG_FOLDER = Path().home() / ".corebytes" / "sandbox"
 
-dbus-system none
+LINUX_SANDBOX_HOME_FOLDER = "/home/corebytes"
 
-# Filesystem
-private-tmp
-private-dev
-private-etc @tls-ca,@x11,mailcap,mime.types,os-release,fonts,resolv.conf,hosts,nsswitch.conf,passwd,group,ld.so.cache,ld.so.conf,pango,gtk-3.0,gdk-pixbuf-2.0,icons,xdg
-disable-mnt
+# System trees that make up a normal dynamic runtime. They are mounted
+# read-only inside the sandbox with the "-try" variant, so a path that does
+# not exist on this distribution is simply skipped.
+SANDBOX_RUNTIME_ROOTS = ("/usr", "/lib", "/lib64", "/bin", "/sbin")
 
-# Execution
-noexec /dev/mqueue
-noexec /dev/shm
-noexec /run/shm
+# Individual /etc entries a runtime or a GUI program commonly needs
+# (loader cache, name resolution, certificates, fonts). They are mounted
+# read-only on top of the runtime roots. A missing entry is skipped.
+SANDBOX_ETC_ALLOW = (
+    "ld.so.cache",
+    "ld.so.conf",
+    "ld.so.conf.d",
+    "passwd",
+    "group",
+    "nsswitch.conf",
+    "hosts",
+    "hostname",
+    "resolv.conf",
+    "localtime",
+    "timezone",
+    "machine-id",
+    "ssl",
+    "pki",
+    "ca-certificates",
+    "ca-certificates.conf",
+    "fonts",
+    "fontconfig",
+    "mime.types",
+    "alternatives",
+    "magic",
+    "magic.mime",
+    "protocols",
+    "services",
+    "rpc",
+)
 
-# Shells - block interactive, allow sh/dash for wrappers
-noblacklist ${PATH}/sh
-noblacklist ${PATH}/dash
-blacklist ${PATH}/bash
-blacklist ${PATH}/csh
-blacklist ${PATH}/fish
-blacklist ${PATH}/ksh
-blacklist ${PATH}/mksh
-blacklist ${PATH}/oksh
-blacklist ${PATH}/tclsh
-blacklist ${PATH}/tcsh
-blacklist ${PATH}/zsh
+# Syscalls blocked in seccomp "denylist" mode: allow everything else, deny
+# this curated set of escape and kernel primitives. Namespaces already stop
+# most of them from succeeding, but the filter turns "fails with EPERM
+# anyway" into "cannot even be attempted", and also covers the ones that do
+# not need a namespace at all (keyctl, perf_event_open, ...).
+SANDBOX_SECCOMP_DENYLIST = (
+    "ptrace",
+    "process_vm_readv",
+    "process_vm_writev",
+    "bpf",
+    "perf_event_open",
+    "kexec_load",
+    "kexec_file_load",
+    "reboot",
+    "init_module",
+    "finit_module",
+    "delete_module",
+    "mount",
+    "umount2",
+    "open_by_handle_at",
+    "name_to_handle_at",
+    "pivot_root",
+    "chroot",
+    "add_key",
+    "keyctl",
+    "request_key",
+    "swapon",
+    "swapoff",
+    "iopl",
+    "ioperm",
+    "nfsservctl",
+    "unshare",
+    "setns",
+)
 
-# Interpreters - block all
-blacklist ${PATH}/python2*
-blacklist ${PATH}/python3*
-blacklist ${PATH}/perl
-blacklist ${PATH}/ruby
-blacklist ${PATH}/node
-blacklist ${PATH}/lua*
-blacklist ${PATH}/php*
-
-# Dangerous tools
-blacklist ${PATH}/sudo
-blacklist ${PATH}/su
-blacklist ${PATH}/doas
-blacklist ${PATH}/mount
-blacklist ${PATH}/umount
-blacklist ${PATH}/fdisk
-blacklist ${PATH}/mkfs*
-blacklist ${PATH}/fsck*
-blacklist ${PATH}/modprobe
-blacklist ${PATH}/insmod
-blacklist ${PATH}/rmmod
-blacklist ${PATH}/lsmod
-blacklist ${PATH}/systemctl
-blacklist ${PATH}/systemd*
-blacklist ${PATH}/ssh
-blacklist ${PATH}/scp
-blacklist ${PATH}/sftp
-blacklist ${PATH}/telnet
-blacklist ${PATH}/ftp
-blacklist ${PATH}/nc
-blacklist ${PATH}/ncat
-blacklist ${PATH}/nmap
-blacklist ${PATH}/tcpdump
-blacklist ${PATH}/wireshark
-blacklist ${PATH}/iptables
-blacklist ${PATH}/nftables
-blacklist ${PATH}/firewalld
-
-# Sensitive files
-blacklist ${HOME}/.ssh
-blacklist /etc/ssh
-blacklist ${HOME}/.gnupg
-blacklist ${HOME}/.password-store
-blacklist ${HOME}/.keepassxc
-blacklist ${HOME}/.keepass
-blacklist ${HOME}/.aws
-blacklist ${HOME}/.config/gcloud
-blacklist ${HOME}/.kube
-blacklist ${HOME}/.boto
-blacklist ${HOME}/.bitcoin
-blacklist ${HOME}/.ethereum
-blacklist ${HOME}/.monero
-blacklist ${HOME}/wallet.dat
-blacklist ${HOME}/.local/share/keyrings
-blacklist ${HOME}/.local/share/kwalletd
-blacklist ${HOME}/.gnome2/keyrings
-
-# Environment cleanup
-rmenv GH_TOKEN
-rmenv GITHUB_TOKEN
-rmenv AWS_ACCESS_KEY_ID
-rmenv AWS_SECRET_ACCESS_KEY
-rmenv GOOGLE_APPLICATION_CREDENTIALS
-rmenv KUBECONFIG
-rmenv DOCKER_HOST
-rmenv SSH_AUTH_SOCK
-
-# Includes
-noblacklist ${HOME}/.mozilla
-noblacklist ${HOME}/.cache/mozilla
-ignore read-only ${HOME}/.mozilla/firefox/profiles.ini
-include disable-common.inc
-include disable-programs.inc
-include disable-proc.inc
-include disable-write-mnt.inc
-"""
+# Syscalls allowed in seccomp "allowlist" mode: everything else is denied.
+# Only the calls a simple payload needs are listed, so a complex loader may
+# ask for more. Tight, so it is opt-in per policy.
+SANDBOX_SECCOMP_ALLOWLIST = (
+    "read",
+    "write",
+    "readv",
+    "writev",
+    "pread64",
+    "pwrite64",
+    "open",
+    "openat",
+    "openat2",
+    "close",
+    "close_range",
+    "stat",
+    "fstat",
+    "lstat",
+    "newfstatat",
+    "statx",
+    "access",
+    "faccessat",
+    "faccessat2",
+    "getdents64",
+    "mmap",
+    "mprotect",
+    "munmap",
+    "mremap",
+    "brk",
+    "rt_sigaction",
+    "rt_sigprocmask",
+    "rt_sigreturn",
+    "rt_sigpending",
+    "rt_sigtimedwait",
+    "sigaltstack",
+    "restart_syscall",
+    "getcwd",
+    "chdir",
+    "fchdir",
+    "getpid",
+    "getppid",
+    "gettid",
+    "getuid",
+    "geteuid",
+    "getgid",
+    "getegid",
+    "uname",
+    "getrandom",
+    "clock_gettime",
+    "gettimeofday",
+    "time",
+    "poll",
+    "ppoll",
+    "select",
+    "pselect6",
+    "epoll_create1",
+    "epoll_ctl",
+    "epoll_wait",
+    "epoll_pwait",
+    "eventfd2",
+    "futex",
+    "sched_yield",
+    "nanosleep",
+    "clock_nanosleep",
+    "madvise",
+    "prctl",
+    "arch_prctl",
+    "set_tid_address",
+    "set_robust_list",
+    "rseq",
+    "memfd_create",
+    "fcntl",
+    "flock",
+    "fsync",
+    "lseek",
+    "dup",
+    "dup2",
+    "dup3",
+    "pipe",
+    "pipe2",
+    "prlimit64",
+    "exit",
+    "exit_group",
+    "clone",
+    "clone3",
+    "fork",
+    "vfork",
+    "execve",
+    "execveat",
+    "wait4",
+    "kill",
+    "tgkill",
+    "getdents",
+    "readlink",
+    "readlinkat",
+    "umask",
+    "mkdir",
+    "mkdirat",
+    "unlink",
+    "unlinkat",
+    "rename",
+    "renameat",
+    "renameat2",
+    "truncate",
+    "ftruncate",
+    "chmod",
+    "fchmod",
+    "fchmodat",
+    "chown",
+    "fchown",
+    "utimensat",
+    "symlink",
+    "symlinkat",
+    "link",
+    "linkat",
+    "fadvise64",
+    "getentropy",
+)

@@ -1,0 +1,182 @@
+"""
+Tests for the syscall trace wrapper, its signal table and the canaries.
+
+The trace flag turns the sandbox from "listen to what the sample says"
+into "listen to what the sample does": strace merges syscall lines into
+the evidence stream, the syscall signal table scans them, honeypot decoys
+catch file hunting, and seccomp unblocks only the tracer's own reaches.
+"""
+
+import shutil
+
+import pytest
+
+from corebytes.config import configs
+from corebytes.monitoring.base import MonitorFinding
+from corebytes.monitoring.honeypot import HoneypotMonitor
+from corebytes.monitoring.signals import (
+    SignalMonitor,
+    syscall_signals_for_platform,
+)
+from corebytes.sandbox.linux import seccomp
+from corebytes.sandbox.linux.backends import build_bwrap_command
+from corebytes.sandbox.linux.policy import (
+    Policy,
+    default_policy,
+    detonate_policy,
+    describe,
+)
+
+RANSOMWARE_TRACE = (
+    '[pid  1234] rename("/home/corebytes/Documents/taxes.docx", '
+    '"/home/corebytes/Documents/taxes.docx.CRYPT") = 0'
+)
+HONEYPOT_TRACE = (
+    'openat(AT_FDCWD, "/home/corebytes/Documents/invoice_2026_Q4.docx", '
+    "O_WRONLY|O_CREAT|O_TRUNC, 0666) = 4"
+)
+
+
+def test_syscall_table_resolves_by_convention() -> None:
+    """
+    <OS>_SANDBOX_SYSCALLS resolves like a signal table, with Windows as
+    an empty placeholder until its platform folder lands. Linux has no
+    output table anymore ("printed evidence" was removable).
+    """
+    assert len(syscall_signals_for_platform("linux")) >= 5
+    assert syscall_signals_for_platform("windows") == []
+
+
+def test_trace_detector_reports_ransomware_renaming() -> None:
+    """
+    A pid-prefixed strace rename line trips the syscall signal table.
+    """
+    detector = SignalMonitor(syscall_signals_for_platform("linux"))
+    finding = detector.scan(RANSOMWARE_TRACE)
+    assert isinstance(finding, MonitorFinding)
+    assert "renamed" in finding.reason
+
+
+def test_trace_detector_ignores_benign_syscalls() -> None:
+    """
+    Ordinary read-only opens are no finding - the table scans crime
+    shapes, not syscall noise.
+    """
+    detector = SignalMonitor(syscall_signals_for_platform("linux"))
+    benign = 'openat(AT_FDCWD, "/usr/lib/libc.so.6", O_RDONLY|O_CLOEXEC) = 3'
+    assert detector.scan(benign) is None
+
+
+def test_printed_or_read_content_is_not_crime_evidence() -> None:
+    """
+    strace quotes byte buffers and argv inside call lines, and the
+    visible output stream is sample-controlled: a sample that prints or
+    reads the *text* of a crime-shaped syscall line must not trigger a
+    kill. Anchoring makes a match require an actual syscall statement.
+    """
+    detector = SignalMonitor(syscall_signals_for_platform("linux"))
+
+    # Fake lines quoted inside a read buffer look like a full trace.
+    fake_trace = (
+        'read(4, "rename(\\"/x\\", \\"/x.CRYPT\\")\\n'
+        'connect(3, {sa_family=AF_INET, sa_data=\\"x\\"})\\n'
+        "unshare(CLONE_NEWNS)\\n"
+        'openat(1, \\"/etc/rc.local\\", O_WRONLY)\\n'
+        'execve(\\"/usr/bin/crontab\\", [\\"crontab\\", \\"-l\\"])\\n", 256) = 191'
+    )
+    assert detector.scan(fake_trace) is None
+
+    # Argv text of an ordinary shell exec lies about crontab: only the
+    # executed path counts, never argv strings.
+    assert (
+        detector.scan(
+            'execve("/bin/sh", ["sh", "-c", "echo please run crontab && systemctl start"]) = 0'
+        )
+        is None
+    )
+
+
+def test_honeypot_detector_matches_only_mounted_decoys() -> None:
+    """
+    The honeypot detector scans exactly the filenames the backends module
+    mounts; a read into a legit system path stays clean.
+    """
+    detector = HoneypotMonitor(configs.SANDBOX_HONEYPOT_FILES)
+    finding = detector.scan(HONEYPOT_TRACE)
+    assert finding is not None
+    assert "invoice_2026_Q4.docx" in finding.matched
+    assert detector.scan('openat(AT_FDCWD, "/etc/passwd", O_RDONLY) = 3') is None
+
+
+def test_printed_decoy_names_are_not_honeypot_evidence() -> None:
+    """
+    A sample can print or read a decoy filename without touching it;
+    only a file-syscall statement over a mounted decoy counts.
+    """
+    detector = HoneypotMonitor(configs.SANDBOX_HONEYPOT_FILES)
+    assert detector.scan("I scanned your drive and found invoice_2026_Q4.docx") is None
+    assert (
+        detector.scan('read(3, "invoice_2026_Q4.docx appears in my list", 32) = 32')
+        is None
+    )
+
+
+def test_detonate_default_traces_and_app_does_not() -> None:
+    """
+    Unknown samples are watched by default; app and browser keep their
+    presets lenient.
+    """
+    assert detonate_policy("/tmp/x.exe").trace is True
+    assert default_policy("app").trace is False
+    assert default_policy("browser").trace is False
+
+
+def test_describe_shows_the_trace_state() -> None:
+    """
+    The trace flag is visible in policy descriptions as "strace"/"off".
+    """
+    assert describe(default_policy("detonate"))["trace"] == "strace"
+    assert describe(default_policy("app"))["trace"] == "off"
+
+
+@pytest.mark.skipif(
+    not shutil.which("bwrap") or not seccomp.seccomp_available(),
+    reason="seccomp not available on this host",
+)
+def test_seccomp_unblocks_tracer_reaches_for_trace_mode() -> None:
+    """
+    With the tracer allow the compiled denylist filter differs - the
+    unblock applies to the tracer, while the sample's ptrace attempts
+    still surface as scanable trace lines.
+    """
+    without = seccomp.build_seccomp_program("denylist")
+    with_tracer = seccomp.build_seccomp_program(
+        "denylist", allow=configs.SANDBOX_TRACE_SYSCALLS
+    )
+    assert without is not None and with_tracer is not None
+    assert without != with_tracer
+
+
+def test_trace_command_wraps_the_sample_through_strace() -> None:
+    """
+    A trace policy runs sh -c 'strace ... exec "$@"' with the sample as
+    the first positional argument; without trace the binary stays direct.
+    """
+    traced = build_bwrap_command(
+        Policy(name="t", intent="detonate", trace=True), "/tmp/sample", ["--flag"]
+    )
+    untraced = build_bwrap_command(
+        Policy(name="t", intent="detonate"), "/tmp/sample", ["--flag"]
+    )
+
+    traced_statement = 'strace -f -q -s 128 -o /proc/self/fd/0 "$@"'
+    assert traced[-6:] == [
+        "/bin/sh",
+        "-c",
+        traced_statement,
+        "sh",
+        "/tmp/sample",
+        "--flag",
+    ]
+    assert untraced[-2:] == ["/tmp/sample", "--flag"]
+    assert "strace" not in " ".join(untraced)

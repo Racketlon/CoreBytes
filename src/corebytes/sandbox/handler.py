@@ -41,9 +41,12 @@ class SandboxHandler:
             self.monitor = MonitorHandler([])
         self.sandbox: LinuxSandbox | None
         if os == "Linux":
-            self.sandbox = LinuxSandbox(
-                configs.SANDBOX_CONFIG_FOLDER, monitor=self.monitor
-            )
+            # No monitor argument: the sandbox builds its own chain and
+            # re-resolves it per resolved policy intent inside run(),
+            # because the signal rows are intent-scoped. self.monitor
+            # above stays the platform default for callers that only
+            # want to scan.
+            self.sandbox = LinuxSandbox(configs.SANDBOX_CONFIG_FOLDER)
         else:
             # No platform branch for this OS yet: run_sandbox answers -2
             # with an honest message (Windows, Darwin, ...).

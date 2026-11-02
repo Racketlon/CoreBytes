@@ -19,7 +19,7 @@ from corebytes.monitoring.signals import (
 )
 
 
-def detectors() -> list[Monitor]:
+def detectors(intent: str = "detonate") -> list[Monitor]:
     """
     Register every Linux-specific runtime detector.
 
@@ -33,10 +33,19 @@ def detectors() -> list[Monitor]:
     the honeypot, which is inert in those policies; the monitor chain
     then degrades to the limits layer (memory, pids, wall clock).
 
+    The intent scopes the syscall rows: the detonate table watches a
+    sample's whole anatomy, while an app/browser policy answers
+    "may it connect?" itself through its network field (see the
+    intents column in configs.LINUX_SANDBOX_SYSCALLS).
+
+    Args:
+        intent (str): The policy intent ("detonate", "app", "browser")
+            the rows are filtered for.
+
     Returns:
         list[Monitor]: syscall trace table + honeypot decoys.
     """
     return [
-        SignalMonitor(syscall_signals_for_platform("linux")),
+        SignalMonitor(syscall_signals_for_platform("linux", intent)),
         HoneypotMonitor(configs.SANDBOX_HONEYPOT_FILES),
     ]

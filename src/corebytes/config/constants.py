@@ -8,6 +8,7 @@ once, with the explanation next to it.
 """
 
 import os
+import signal
 import string
 from pathlib import Path
 
@@ -106,3 +107,25 @@ SANDBOX_LAUNCH_FAILURE_PATTERNS = (
 HUMAN_GATE_LOWER = string.ascii_lowercase
 HUMAN_GATE_UPPER = string.ascii_uppercase
 HUMAN_GATE_DIGITS = string.digits
+
+# Lifecycle statuses that are terminal and safe to clean up after a run ends.
+TERMINAL_STATUSES = frozenset({"completed", "failed", "stopped", "timedout", "lost"})
+
+# Mapping from integer signal numbers used in exit codes to labels.
+SIGNAL_NAME = {
+    int(getattr(signal, name)): name.removeprefix("SIG")
+    for name in (
+        "SIGHUP",
+        "SIGINT",
+        "SIGQUIT",
+        "SIGILL",
+        "SIGABRT",
+        "SIGBUS",
+        "SIGFPE",
+        "SIGKILL",
+        "SIGSEGV",
+        "SIGPIPE",
+        "SIGTERM",
+        "SIGSYS",
+    )
+}

@@ -20,6 +20,15 @@ Fresh file (cache miss):
 Already analysed file (cache hit):
     1. No security checks and no AI overview, straight to the sandbox
     2-3. Same monitored run and behaviour report as a fresh file
+
+--background (service-style re-run, e.g. a sandboxed browser or server):
+    The analysis stages exist to inform the front decision whether an
+    unknown file may run at all; a deliberately detached re-run of a file
+    the user already decided on does not need them, so the pipeline goes
+    straight to the sandbox policy gate and the worker. Once-flagged
+    bytes (blocked cache entry) still refuse to run. Nothing is written
+    to the cache: a detached run has no verdict of its own until its
+    findings are read back.
 """
 
 from pathlib import Path
@@ -54,7 +63,8 @@ def run_pipeline(args, path: Path) -> None:
     decision, the monitored sandbox detonation and finally the behaviour
     report when the monitor ended the run early. A cache hit serves the
     stored facts and jumps straight to the sandbox; a VirusTotal hit stops
-    before the other scanners run.
+    before the other scanners run. --background skips the analysis stages
+    entirely and only detaches the sandbox run.
 
     Args:
         args: Parsed CLI arguments.
@@ -68,6 +78,40 @@ def run_pipeline(args, path: Path) -> None:
         digest, size = hash_file(path)
     except OSError:
         digest, size = None, 0
+
+    # Cached malware may not slip into a detached run either: the block
+    # is checked before the --background fast path is allowed to skip
+    # the analysis stages.
+    if digest and not args.no_cache:
+        entry = cache.get(digest, wanted)
+        if entry is not None and entry.get("blocked"):
+            show_cache_hit(entry, digest, size)
+            console.print(
+                "[red]Blocked: this file was already identified as "
+                "malicious and is not executed.[/]"
+            )
+            return
+
+    # --background service run: skip the analysis stages, go straight to
+    # the policy gate and the detached worker. The user's re-run intent
+    # replaces the overview panels; the sandbox policy (shown next) and
+    # the output monitor stay the confinement. Nothing is cached: the
+    # detached run has no verdict of its own until its findings are read
+    # back from meta.json / the log.
+    if args.background:
+        console.print(
+            "[yellow]--background: skipping the analysis stages; the "
+            "sandbox policy and the output monitor are the confinement "
+            "for this detached run.[/]"
+        )
+        sandbox_stage(
+            path,
+            sample_arguments(args.sample_args),
+            debug=args.debug,
+            log=args.log,
+            background=True,
+        )
+        return
 
     # Cache hit - same bytes already analysed, no need to check again.
     if digest and not args.no_cache:
@@ -89,6 +133,7 @@ def run_pipeline(args, path: Path) -> None:
                 sample_arguments(args.sample_args),
                 debug=args.debug,
                 log=args.log,
+                background=args.background,
             )
             _sandbox_report(args, path, None, None, None, sandbox_output, wanted)
             return
@@ -171,6 +216,7 @@ def run_pipeline(args, path: Path) -> None:
         sample_arguments(args.sample_args),
         debug=args.debug,
         log=args.log,
+        background=args.background,
     )
     _sandbox_report(
         args,

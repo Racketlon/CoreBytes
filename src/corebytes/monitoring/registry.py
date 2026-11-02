@@ -58,13 +58,21 @@ def available_platforms() -> list[str]:
 
 
 @lru_cache(maxsize=None)
-def detectors_for_platform(platform: str) -> tuple[Monitor, ...]:
+def detectors_for_platform(
+    platform: str, intent: str = "detonate"
+) -> tuple[Monitor, ...]:
     """
     Instantiate every detector a platform folder reports.
+
+    The intent scopes the platform's signal rows: a policy whose intent
+    answers its own questions (network access for a browser) does not
+    inherit every detonate row. Detector classes are stateless, so the
+    per-(platform, intent) cache keeps the cheap construction cheap.
 
     Args:
         platform (str): Lowercase platform name, as returned by
             available_platforms ("linux", "windows", ...).
+        intent (str): The policy intent the detectors are filtered for.
 
     Returns:
         tuple[Monitor, ...]: Freshly built detector instances in the order
@@ -80,19 +88,21 @@ def detectors_for_platform(platform: str) -> tuple[Monitor, ...]:
             f"(available: {', '.join(available_platforms())})"
         )
     module = importlib.import_module(f"{_package.__name__}.{platform}")
-    detectors = list(module.detectors())
+    detectors = list(module.detectors(intent))
     return tuple(detectors)
 
 
-def handler_for_platform(platform: str) -> MonitorHandler:
+def handler_for_platform(platform: str, intent: str = "detonate") -> MonitorHandler:
     """
     Assemble the monitor handler a sandbox runner of this OS should carry.
 
     Shared detectors come first (they are the cheapest and most certain),
     followed by the platform-specific detectors in declared order. The
     handler reports the first finding, so order is priority.
+
     Args:
         platform (str): Lowercase platform name ("linux", "windows", ...).
+        intent (str): The policy intent the signal rows are scoped for.
 
     Returns:
         MonitorHandler: Aggregated handler for the platform.
@@ -100,4 +110,4 @@ def handler_for_platform(platform: str) -> MonitorHandler:
     Raises:
         KeyError: If the platform folder does not exist.
     """
-    return MonitorHandler(list(detectors_for_platform(platform)))
+    return MonitorHandler(list(detectors_for_platform(platform, intent)))

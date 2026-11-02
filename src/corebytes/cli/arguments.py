@@ -23,6 +23,11 @@ CLI_FLAGS = {
     "--show-policy",
     "--debug",
     "--log",
+    "--background",
+    "-b",
+    "--ps",
+    "--kill",
+    "--cleanup",
     "-h",
     "--help",
 }
@@ -90,9 +95,40 @@ def build_parser() -> argparse.ArgumentParser:
         "--log",
         dest="log",
         action="store_true",
-        help="record the syscall trace stream live in the policy's app "
-        "folder (run.log) without printing it; long-lived runs",
+        help="record the syscall trace stream live in the app folder's "
+        "run.log without printing it; long-lived runs",
     )
+    parser.add_argument(
+        "--background",
+        "-b",
+        dest="background",
+        action="store_true",
+        help="detonate detached in the background and return immediately; "
+        "the syscall trace and output stream into the app folder's "
+        "background.log - check corebytes ps, read background.log",
+    )
+    parser.add_argument(
+        "--ps",
+        dest="ps",
+        nargs="?",
+        const=True,
+        default=False,
+        help="list background instances; optional app name to filter",
+    )
+    parser.add_argument(
+        "--kill",
+        dest="kill",
+        nargs="?",
+        const=None,
+        help="kill a background instance; provide app name or PID",
+    )
+    parser.add_argument(
+        "--cleanup",
+        dest="cleanup",
+        action="store_true",
+        help="remove finished background instance folders",
+    )
+
     parser.add_argument(
         "sample_args",
         nargs=argparse.REMAINDER,

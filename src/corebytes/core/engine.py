@@ -113,6 +113,9 @@ class Engine:
         )
 
     def osint(self, file_path: Path, ai: bool = False) -> list:
+        # Ensure file exists before processing
+        if not file_path.exists():
+            raise FileNotFoundError(f"File not found: {file_path}")
         """
         Check a file against VirusTotal's database.
 
@@ -511,7 +514,9 @@ class Engine:
                 elapsed_time += HYBRID_ANALYSIS_CHECK_INTERVAL
 
             sha256_sum = self.hashing.get_sha256_sum(file_path)
-            return [f"Timeout; submit_result={submit_result}; job_id={job_id} Or check manually: https://hybrid-analysis.com/sample/{sha256_sum}"]
+            return [
+                f"Timeout; submit_result={submit_result}; job_id={job_id} Or check manually: https://hybrid-analysis.com/sample/{sha256_sum}"
+            ]
         return ["No Internet"]
 
     def sandbox(

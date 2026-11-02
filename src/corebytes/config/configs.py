@@ -283,30 +283,41 @@ TRACE_FILE_SYSCALLS = (
 TRACE_FILE_SYSCALL_HEAD = (
     "(?m:" + TRACE_LINE_HEAD + ")" + r"(?:" + "|".join(TRACE_FILE_SYSCALLS) + r")\("
 )
-LINUX_SANDBOX_SYSCALLS: list[tuple[str, str]] = [
+LINUX_SANDBOX_SYSCALLS: list[tuple[str, str, tuple[str, ...]]] = [
+    # Honeypot decoys exist in every trace-policy home, so their rows
+    # apply to every intent.
     (
         r"(?m:"
         + TRACE_LINE_HEAD
         + r")openat?\([^)]*(?:Documents|Photos|Downloads)[^)]*O_WRONLY",
         "wrote into one of the decoy user folders",
+        ("always",),
     ),
     (
         r"(?m:"
         + TRACE_LINE_HEAD
         + r")\brename(?:at2?)?\(.+(?:CRYPT|locked|enc\b|LOCK)",
         "renamed files to an encrypted-looking extension",
+        ("always",),
     ),
     (
         r"(?m:" + TRACE_LINE_HEAD + r")unlinkat?\(.+(?:Documents|Photos)/",
         "deleted user files inside the decoy folders",
+        ("always",),
     ),
+    # The network policy is the user's own security decision: a browser
+    # with network host connects by design, a sample in a detonation
+    # must not. Only the detonate side carries the connect rule; the
+    # network none/no-host policies confine it statically instead.
     (
         r"(?m:" + TRACE_LINE_HEAD + r")connect\(.+sa_family=AF_INET",
         "tried to open an internet connection from a raw socket call",
+        ("detonate",),
     ),
     (
         r"(?m:" + TRACE_LINE_HEAD + r")\bptrace\(|process_vm_(?:read|write)v",
         "tried to read another process' memory",
+        ("always",),
     ),
     # Persistence the syscall way: executing a scheduler/renaming its
     # binary path, or opening its storage (cron, shell startup files,
@@ -317,12 +328,14 @@ LINUX_SANDBOX_SYSCALLS: list[tuple[str, str]] = [
         + TRACE_LINE_HEAD
         + r')(?:execve\("[^"]*|execveat\([^"]*")[^"]*(?:/crontab\b|/systemctl\b|/systemd\b|/etc/rc\.)"',
         "installs itself so that it comes back after a reboot",
+        ("always",),
     ),
     (
         r"(?m:"
         + TRACE_LINE_HEAD
         + r")openat?\([^)]*(?:\.[a-z]*shrc\b|bash_profile\b|\.profile\b|autostart|systemd|init\.d\b|rc\.\w+)[^)]*O_(?:WRONLY|RDWR)",
         "installs itself so that it comes back after a reboot",
+        ("always",),
     ),
     # Privilege escalation attempts the trace way (seccomp already
     # denies them; the trace line is the evidence).
@@ -335,6 +348,7 @@ LINUX_SANDBOX_SYSCALLS: list[tuple[str, str]] = [
         + TRACE_LINE_HEAD
         + r')openat?\([^)]*"/dev/(?:k)?mem',
         "tried to get root or kernel access",
+        ("always",),
     ),
 ]
 
@@ -524,6 +538,14 @@ POLICY_BROWSER_TIMEOUT = 0
 # OS they were written for, and every platform sandbox is constructed
 # with this one folder.
 SANDBOX_CONFIG_FOLDER = Path().home() / ".corebytes" / "sandbox"
+
+# Names of the per-app artifacts inside an app folder under APPS_DIR:
+# run.log is the evidence stream a foreground --log run writes,
+# background.log the stream a detached --background worker writes, and
+# meta.json the instance registry entry corebytes ps reads.
+SANDBOX_RUN_LOG_NAME = "run.log"
+SANDBOX_BACKGROUND_LOG_NAME = "background.log"
+SANDBOX_INSTANCE_META_NAME = "meta.json"
 
 LINUX_SANDBOX_HOME_FOLDER = "/home/corebytes"
 

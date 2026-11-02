@@ -6,7 +6,9 @@ from corebytes.config import configs
 from corebytes.monitoring.base import Monitor, MonitorFinding
 
 
-def syscall_signals_for_platform(platform: str) -> list[tuple[str, str]]:
+def syscall_signals_for_platform(
+    platform: str, intent: str = "detonate"
+) -> list[tuple[str, str]]:
     """
     Load the syscall trace table of one platform from the config module.
 
@@ -17,34 +19,48 @@ def syscall_signals_for_platform(platform: str) -> list[tuple[str, str]]:
     soon as its table exists in configs.py, and a missing table fails
     with a clear message instead of an ImportError.
 
-    The table is list-tested but returned as a copy, so a detector
-    cannot re-order the runtime configuration of later detectors by
-    mutating the config list.
+    Table rows may restrict themselves to intents: a third column
+    (a tuple of intent names) drops the row for every policy whose
+    intent is not listed. Rows without the third column apply always.
+    This is what makes the signal table policy-aware: the detonate rows
+    watch a malware sample's whole anatomy, while an app/browser policy
+    answers "may it connect" itself through its network field.
+
+    The table is list-tested but returned as a filtered copy, so a
+    detector cannot re-order the runtime configuration of later
+    detectors by mutating the config list.
 
     Args:
         platform (str): Lowercase platform name as the registry uses it
             ("linux", "windows", ...).
+        intent (str): The policy intent ("detonate", "app", "browser")
+            the table rows are filtered for.
 
     Returns:
-        list[tuple[str, str]]: (regex, reason) pairs of the platform.
+        list[tuple[str, str]]: (regex, reason) pairs of the platform for
+        this intent.
 
     Raises:
         KeyError: If configs.py has no `<OS>_SANDBOX_SYSCALLS` for this
             platform.
     """
-    return _table_for_platform(platform, "SYSCALLS")
+    return _table_for_platform(platform, "SYSCALLS", intent)
 
 
-def _table_for_platform(platform: str, suffix: str) -> list[tuple[str, str]]:
+def _table_for_platform(
+    platform: str, suffix: str, intent: str
+) -> list[tuple[str, str]]:
     """
     Resolve `<OS>_SANDBOX_<suffix>` from configs.py by naming convention.
 
     Args:
         platform (str): Lowercase platform name ("linux", "windows", ...).
         suffix (str): Table name inside the constant, e.g. "SYSCALLS".
+        intent (str): The policy intent the rows are filtered for.
 
     Returns:
-        list[tuple[str, str]]: A copy of the (regex, reason) table.
+        list[tuple[str, str]]: A copy of the (regex, reason) rows that
+        apply to this intent.
 
     Raises:
         KeyError: If configs.py has no matching constant.
@@ -57,7 +73,14 @@ def _table_for_platform(platform: str, suffix: str) -> list[tuple[str, str]]:
             f"{attribute} not found in configs.py: platform '{platform}' "
             "needs its syscall trace table before its detectors can run"
         ) from error
-    return list(table)
+    rows: list[tuple[str, str]] = []
+    for row in table:
+        # A scoped row names its intents; a row tagged "always" (or an
+        # untagged row) applies to every intent.
+        if len(row) > 2 and "always" not in row[2] and intent not in row[2]:
+            continue
+        rows.append((row[0], row[1]))
+    return rows
 
 
 class SignalMonitor(Monitor):

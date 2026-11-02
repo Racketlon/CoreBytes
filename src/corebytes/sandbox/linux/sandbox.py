@@ -7,7 +7,7 @@ for the given file and executes untrusted code in the sandbox.
 The confinement is built from four independent layers, so each one can
 be tested and explained on its own:
 
-    Layer 1  namespaces + minimal filesystem view   (bubblewrap)
+    Layer 1  namespaces + minimal filesystem view    (bubblewrap)
     Layer 2  capabilities dropped, no nested userns  (bubblewrap)
     Layer 3  syscall filtering                       (seccomp filter)
     Layer 4  resource caps                           (cgroup v2 / rlimits)
@@ -99,7 +99,11 @@ class LinuxSandbox:
         self.backend = "unset"
         self.last_output = ""
         # Detection lives in the monitoring package, killing here: the
-        # handler reports, the loop in _spawn decides.
+        # handler reports, the loop in _spawn decides. A caller-injected
+        # monitor is respected as-is (tests, custom detector chains);
+        # when the sandbox builds its own, run() rebuilds it per policy
+        # intent, because the signal rows are policy-aware now.
+        self._monitor_injected = monitor is not None
         self.monitor = monitor if monitor is not None else handler_for_platform("linux")
 
     def check_folder_exists(self) -> None:
@@ -207,6 +211,13 @@ class LinuxSandbox:
         if policy is None:
             policy = resolve_policy(file_path, self.config_folder)
         policy = policy.expand()
+        if not self._monitor_injected:
+            # The signal rows are scoped by intent: a browser policy
+            # that answers network itself must not inherit the
+            # detonate table's connect rule (and vice versa). The
+            # detector chain is rebuilt here, once per run, resolved
+            # from the same policy that confines the run.
+            self.monitor = handler_for_platform("linux", intent=policy.intent)
         backend = _resolve_backend()
 
         # Layer 3: compile the syscall filter and hold an open descriptor

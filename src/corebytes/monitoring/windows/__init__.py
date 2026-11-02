@@ -16,9 +16,14 @@ in shared code.
 """
 
 
-def detectors():
+def detectors(intent: str = "detonate"):
     """
     Build the Windows-specific runtime detectors.
+
+    Args:
+        intent (str): Unused until the Windows signal table lands; the
+            Linux signature (detectors(intent)) filters rows per policy
+            intent the same way.
 
     Returns:
         list[Monitor]: Empty until the Windows capture integration

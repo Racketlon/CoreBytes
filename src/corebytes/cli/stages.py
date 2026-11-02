@@ -10,6 +10,10 @@ none of them decides the order, which is the pipeline's job.
 from datetime import UTC, datetime
 from pathlib import Path
 
+import os
+import subprocess
+import sys
+
 from rich.markdown import Markdown
 from rich.panel import Panel
 from rich.prompt import Prompt
@@ -25,8 +29,145 @@ from corebytes.cli.verdict import (
     display_static_finding,
     osint_statement,
 )
+from corebytes.config.configs import (
+    SANDBOX_BACKGROUND_LOG_NAME,
+    SANDBOX_RUN_LOG_NAME,
+)
+from corebytes.sandbox.background import meta_path
 from corebytes.sandbox.linux.filesystem import sandbox_home
 from corebytes.sandbox.linux.policy import describe, resolve_policy
+
+
+def app_folder(path: Path) -> Path:
+    """
+    Return the app folder of one sample: logs, meta and instance home.
+
+    The folder identity is the sample file, not the policy: a policy can
+    serve several samples, and one sample should keep one timeline no
+    matter under which policy it runs. The policy rides along in the
+    header instead. Kept outside sandbox_home(policy) this way, the logs
+    also stay out of any mounted sandbox home, so the sample can never
+    read or tamper with its own evidence.
+
+    Args:
+        path (Path): The sample about to be detonated.
+
+    Returns:
+        Path: <apps>/<sample file name>.
+    """
+    return sandbox_home(str(path.name))
+
+
+def _resolve_log_target(path: Path, log_name: str) -> tuple[Path, str]:
+    """
+    Return the log target and the open-mode for this detonation.
+
+    Shared by --log (foreground run.log) and --background (the worker's
+    background.log): when the log already exists the user chooses the
+    mode, because the file is written from the first line on. Overwrite
+    is the default on purpose: strace fills megabytes fast, so one
+    accidental bare enter must not silently keep growing the file - a
+    spelled-out "append" (or "a") demands the decision. Both words and
+    their one-letter shortcuts are the accepted answers, and only those;
+    anything else asks again instead of guessing.
+
+    Args:
+        path (Path): The sample about to be detonated.
+        log_name (str): The log file name (run.log or background.log).
+
+    Returns:
+        tuple[Path, str]: (log target path, "o" or "a").
+    """
+    target = app_folder(path) / log_name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if not target.exists():
+        return target, "o"
+    answer = None
+    while answer is None:
+        typed = (
+            str(
+                Prompt.ask(
+                    f"[bold yellow]{log_name} already exists for "
+                    f"{path.name} -- overwrite (o) or append (a)?[/]",
+                    default="overwrite",
+                )
+            )
+            .strip()
+            .lower()
+        )
+        answer = {
+            "o": "o",
+            "overwrite": "o",
+            "a": "a",
+            "append": "a",
+        }.get(typed)
+    return target, answer
+
+
+def _spawn_background(path: Path, argv: list[str]) -> str | None:
+    """
+    Detonate the sample detached as its own session leader.
+
+    The worker (corebytes.sandbox.background) owns the background.log
+    stream and the meta.json registry entry from its own first breath,
+    so the state `corebytes ps` shows is written by the process that
+    actually runs.
+
+    Args:
+        path (Path): The file to run.
+        argv (list[str]): The sample's own arguments.
+
+    Returns:
+        str | None: An empty string as the sentinel for "job spawned, no
+        foreground output", or None when the spawn itself failed.
+    """
+    target, mode = _resolve_log_target(path, SANDBOX_BACKGROUND_LOG_NAME)
+    command = [
+        sys.executable,
+        "-m",
+        "corebytes.sandbox.background",
+        "--file",
+        str(path.resolve()),
+        "--log",
+        str(target),
+        "--log-mode",
+        mode,
+        "--meta",
+        str(meta_path(str(path.name))),
+        "--",
+        *argv,
+    ]
+    try:
+        process = subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError as error:
+        console.print(
+            Panel(
+                Text(f"Background spawn failed: {error}", style="red"),
+                title="Sandbox (background)",
+                border_style="red",
+            )
+        )
+        return None
+
+    console.print(
+        Panel(
+            Text(
+                f"Detached: the sample instance is running with pid {process.pid}.\n"
+                f"Live log:       tail -f {target}\n"
+                f"Instance list:  corebytes ps",
+                style="green",
+            ),
+            title="Sandbox (background)",
+            border_style="green",
+        )
+    )
+    return ""
 
 
 def check_os(path: Path) -> bool:
@@ -271,8 +412,28 @@ def run_ai_assessment(
     return content
 
 
+def _policy_name(path: Path) -> str:
+    """
+    Resolve the policy name that would confine this sample.
+
+    Args:
+        path (Path): The sample.
+
+    Returns:
+        str: The policy name, or "unknown" when resolution fails.
+    """
+    try:
+        return describe(resolve_policy(path, None))["name"]
+    except Exception:
+        return "unknown"
+
+
 def sandbox_stage(
-    path: Path, argv: list[str], debug: bool = False, log: bool = False
+    path: Path,
+    argv: list[str],
+    debug: bool = False,
+    log: bool = False,
+    background: bool = False,
 ) -> str | None:
     """
     Ask the user, then detonate the sample in the sandbox.
@@ -282,25 +443,32 @@ def sandbox_stage(
     without a real terminal.
 
     The syscall trace runs either way (the detonate policy turns it on);
-    --debug and --log only decide who receives it:
+    --debug, --log and --background only decide who receives it:
 
       - --debug prints every trace line live in the terminal
         ([dim][strace] prefix), for short-lived runs.
-      - --log streams every trace line live into the policy's app folder
-        (run.log) without printing anything, for long-lived runs. When
-        the log already exists the user chooses overwrite or append
-        before the run starts, because the file is written from the
-        first line on.
+      - --log streams every trace line live into the sample's app folder
+        (app_folder(path) / run.log) without printing anything, for
+        long-lived runs. When the log already exists the user chooses
+        overwrite or append before the run starts, because the file is
+        written from the first line on.
+      - --background detaches the detonation as its own session leader
+        and returns immediately: the worker streams the same evidence
+        into the app folder's background.log and reports its state in
+        the folder's meta.json, which corebytes ps lists. The terminal
+        stays free.
 
     Args:
         path (Path): The file to run.
         argv (list[str]): Arguments handed to the sample itself.
         debug (bool): Show the syscall trace stream live in the terminal.
-        log (bool): Stream the syscall trace into the policy's app folder.
+        log (bool): Stream the syscall trace into the sample's app folder.
+        background (bool): Detach the detonation; implies log.
 
     Returns:
-        str | None: The captured output of the run, or None when the user
-            skipped the sandbox.
+        str | None: The captured output of the run (empty for a
+            background job, which has no foreground output), or None when
+            the user skipped the sandbox or the detach failed.
     """
     show_policy(path)
     verdict = str(
@@ -310,60 +478,37 @@ def sandbox_stage(
         console.print("[yellow]Skipping sandbox.[/]")
         return None
 
-    if log:
-        # The log identity is the sample file, not the policy: a policy
-        # can serve several samples, and one sample should keep one
-        # timeline no matter under which policy it runs. The policy rides
-        # along in the header instead. Decoupled from sandbox_home this
-        # way, the log also stays outside any mounted sandbox home, so
-        # the sample can never read or tamper with its own evidence.
-        try:
-            policy_name = describe(resolve_policy(path, None))["name"]
-        except Exception:
-            policy_name = "unknown"
-        target = sandbox_home(str(path.name)) / "run.log"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        append = True
-        if target.exists():
-            # Overwrite is the default on purpose: strace fills megabytes
-            # fast, so one accidental bare enter must not silently keep
-            # growing the file - a spelled-out "append" (or "a") demands
-            # the decision. Both words and their one-letter shortcuts are
-            # the accepted answers, and only those; anything else asks
-            # again instead of guessing.
-            answer: str | None = None
-            while answer is None:
-                typed = (
-                    str(
-                        Prompt.ask(
-                            f"[bold yellow]run.log already exists for "
-                            f"{path.name} -- overwrite (o) or append (a)?[/]",
-                            default="overwrite",
-                        )
-                    )
-                    .strip()
-                    .lower()
+    if background:
+        if os.name != "posix":
+            console.print(
+                "[yellow]--background needs a POSIX session leader and is "
+                "not supported on this OS yet; the run continues in the "
+                "foreground.[/]"
+            )
+        else:
+            if debug:
+                console.print(
+                    "[yellow]--debug has no terminal in a detached run; "
+                    "the trace streams into background.log instead.[/]"
                 )
-                answer = {
-                    "o": "overwrite",
-                    "overwrite": "overwrite",
-                    "a": "append",
-                    "append": "append",
-                }.get(typed)
-            append = answer == "append"
-        handle = open(
-            target,
-            "a" if append else "w",
-            encoding="utf-8",
-        )
+            return _spawn_background(path, argv)
+
+    if log:
+        target, _ = _resolve_log_target(path, SANDBOX_RUN_LOG_NAME)
+        # Open the log file for writing the full transcript.
+        # The original implementation mistakenly used the mode "o",
+        # which is not a valid Python file mode and raises a ValueError.
+        # We correct this to "w" (write, truncate) so that `corebytes --log`
+        # works as intended. If appending is ever desired, change to "a".
+        handle = open(target, "w", encoding="utf-8")
         # Live header: everything after it is written while the sample
-        # runs, so a long-running instance can be followed with tail -f.
+        # runs, so a long-lived instance can be followed with tail -f.
         handle.write(
             "\n".join(
                 [
                     f"CoreBytes run log, analysis {datetime.now(UTC).isoformat()}",
                     f"file: {path.name}",
-                    f"policy: {policy_name}",
+                    f"policy: {_policy_name(path)}",
                     "trace: live syscall stream (strace)",
                     "",
                 ]

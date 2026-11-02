@@ -28,6 +28,7 @@ CLI_FLAGS = {
     "--ps",
     "--kill",
     "--cleanup",
+    "--setup",
     "-h",
     "--help",
 }
@@ -105,7 +106,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="detonate detached in the background and return immediately; "
         "the syscall trace and output stream into the app folder's "
-        "background.log - check corebytes ps, read background.log",
+        "background.log - check corebytes --ps, read background.log",
     )
     parser.add_argument(
         "--ps",
@@ -127,6 +128,12 @@ def build_parser() -> argparse.ArgumentParser:
         dest="cleanup",
         action="store_true",
         help="remove finished background instance folders",
+    )
+    parser.add_argument(
+        "--setup",
+        dest="setup",
+        action="store_true",
+        help="prompt for VirusTotal and Hybrid Analysis API keys and save them",
     )
 
     parser.add_argument(

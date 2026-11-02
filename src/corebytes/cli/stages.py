@@ -122,45 +122,67 @@ def _spawn_background(path: Path, argv: list[str]) -> str | None:
         foreground output", or None when the spawn itself failed.
     """
     target, mode = _resolve_log_target(path, SANDBOX_BACKGROUND_LOG_NAME)
-    command = [
-        sys.executable,
-        "-m",
-        "corebytes.sandbox.background",
-        "--file",
-        str(path.resolve()),
-        "--log",
-        str(target),
-        "--log-mode",
-        mode,
-        "--meta",
-        str(meta_path(str(path.name))),
-        "--",
-        *argv,
-    ]
-    try:
-        process = subprocess.Popen(
-            command,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-    except OSError as error:
-        console.print(
-            Panel(
-                Text(f"Background spawn failed: {error}", style="red"),
-                title="Sandbox (background)",
-                border_style="red",
+    is_pyinstaller = bool(
+        getattr(sys, "_MEIPASS", None) or getattr(sys, "frozen", False)
+    )
+    if is_pyinstaller:
+        command = [
+            sys.executable,
+            "--worker",
+            "--file",
+            str(path.resolve()),
+            "--log",
+            str(target),
+            "--log-mode",
+            mode,
+            "--meta",
+            str(meta_path(str(path.name))),
+            "--",
+            *argv,
+        ]
+    else:
+        command = [
+            sys.executable,
+            "-m",
+            "corebytes.sandbox.background",
+            "--file",
+            str(path.resolve()),
+            "--log",
+            str(target),
+            "--log-mode",
+            mode,
+            "--meta",
+            str(meta_path(str(path.name))),
+            "--",
+            *argv,
+        ]
+
+    stderr_file = target.parent / "spawn.stderr"
+    with open(stderr_file, "w", encoding="utf-8") as spawn_stderr:
+        try:
+            process = subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=spawn_stderr,
+                stderr=spawn_stderr,
+                start_new_session=True,
             )
-        )
-        return None
+        except OSError as error:
+            console.print(
+                Panel(
+                    Text(f"Background spawn failed: {error}", style="red"),
+                    title="Sandbox (background)",
+                    border_style="red",
+                )
+            )
+            return None
 
     console.print(
         Panel(
             Text(
                 f"Detached: the sample instance is running with pid {process.pid}.\n"
                 f"Live log:       tail -f {target}\n"
-                f"Instance list:  corebytes ps",
+                f"Instance list:  corebytes --ps",
                 style="green",
             ),
             title="Sandbox (background)",

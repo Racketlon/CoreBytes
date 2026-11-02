@@ -108,6 +108,9 @@ HUMAN_GATE_LOWER = string.ascii_lowercase
 HUMAN_GATE_UPPER = string.ascii_uppercase
 HUMAN_GATE_DIGITS = string.digits
 
+# Persistent .env used by setup and installed (packaged) runs.
+COREBYTES_USER_ENV = Path.home() / ".corebytes" / ".env"
+
 # Lifecycle statuses that are terminal and safe to clean up after a run ends.
 TERMINAL_STATUSES = frozenset({"completed", "failed", "stopped", "timedout", "lost"})
 

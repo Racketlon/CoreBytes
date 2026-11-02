@@ -129,7 +129,13 @@ def configure_policy(file_path: Path, config_folder: Path | None = None) -> None
         ("trace", "trace"),
     ):
         on = Prompt.ask(
-            f"[cyan]{label}[/] (y/n)", default="y" if getattr(current, key) else "n"
+            f"[cyan]{label}[/] (y/n)"
+            + (
+                " - enabling this intercepts every syscall and heavily slows the program"
+                if label == "trace"
+                else ""
+            ),
+            default="y" if getattr(current, key) else "n",
         )
         fields[key] = on.lower() in ("y", "yes")
     if fields["dbus"]:

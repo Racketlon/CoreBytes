@@ -45,8 +45,9 @@ import os
 import signal
 import shutil
 from pathlib import Path
-from corebytes.config.constants import APPS_DIR, TERMINAL_STATUSES
+from corebytes.config.env import Env
 from corebytes.config.configs import SANDBOX_INSTANCE_META_NAME
+from corebytes.config.constants import APPS_DIR, TERMINAL_STATUSES
 from corebytes.sandbox.background import write_meta, pid_alive
 
 
@@ -148,6 +149,44 @@ def cleanup_instances() -> int:
     return 1 if errors else 0
 
 
+def setup_keys() -> int:
+    """
+    Walk the user through obtaining and storing CoreBytes API keys.
+
+    Returns:
+        int: 0 after keys are processed.
+    """
+    console.print("""
+[bold]CoreBytes setup[/]
+
+1. VirusTotal
+   - Create an account:
+     https://www.virustotal.com/gui/join-us
+   - Find or create your API key:
+     https://www.virustotal.com/gui/my-apikey
+
+2. Hybrid Analysis
+   - Create an account:
+     https://www.hybrid-analysis.com/login
+   - Open your account/profile and copy the API key:
+     https://hybrid-analysis.com/profile#api-key
+
+Leave a prompt empty to keep the existing value.
+        """)
+    vt = console.input("VirusTotal API key: ", password=True).strip()
+    ha = console.input("Hybrid Analysis API key: ", password=True).strip()
+    env = Env()
+    if vt:
+        env.set_env_key("VIRUSTOTAL_API_KEY", vt)
+    if ha:
+        env.set_env_key("HYBRID_ANALYSIS_API_KEY", ha)
+    console.print(
+        f"[green]Saved settings to {env.env_path}. "
+        "Empty values leave the existing configuration unchanged.[/]"
+    )
+    return 0
+
+
 def main() -> None:
     """
     Run the full interactive CoreBytes analysis pipeline.
@@ -164,6 +203,11 @@ def main() -> None:
     pipeline entirely and prints the background instance overview.
     """
 
+    if "--worker" in sys.argv:
+        from corebytes.sandbox.background import run_worker
+
+        sys.exit(run_worker([arg for arg in sys.argv[1:] if arg != "--worker"]))
+
     args = parse_args()
     # Handle top‑level management commands before any analysis.
     ps_val = getattr(args, "ps", False)
@@ -175,6 +219,8 @@ def main() -> None:
         sys.exit(kill_instance(kill_val))
     if getattr(args, "cleanup", False):
         sys.exit(cleanup_instances())
+    if getattr(args, "setup", False):
+        sys.exit(setup_keys())
     if args.no_vt or args.no_ha:
         human_gate()
 

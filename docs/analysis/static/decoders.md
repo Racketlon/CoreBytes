@@ -1,0 +1,74 @@
+# Static analysis: the decoder pipeline
+
+The decoder pipeline — `decoder_analyzer.py` plus `decoders/` — tries to
+reverse the encoding layers between raw section bytes and readable
+shellcode/config strings. It is small by design: three concrete decoders
+built on one ABC, orchestrated by one analyzer.
+
+## The files
+
+| File | Class | Job |
+|---|---|---|
+| `decoders/base_decoder.py` | `BaseDecoder` (ABC) | the decoder contract: `decode(shellcode) -> DecoderResult` |
+| `decoders/decoder_result.py` | `DecoderResult` | result dataclass (success, decoded bytes, name, metadata, error) |
+| `decoders/math_decoder.py` | `MathDecoder` | single-byte math brute force |
+| `decoders/format_decoder.py` | `FormatDecoder` | text-encoding detection (Base64 / hex / UTF-16-LE) |
+| `decoders/unicorn_decoder.py` | `UnicornDecoder` | emulation for self-modifying / multi-byte stubs |
+| `decoder_analyzer.py` | `DecoderAnalyzer` | runs the three, guards the budget, returns all versions |
+
+## The three decoders
+
+### `MathDecoder` — single-byte math brute force
+
+msfvenom-style single-byte encoders: **XOR, ADD, SUB, ROL, ROR with all
+255 keys each**. For every candidate it measures the printable-ASCII
+ratio (via a 256-byte `translate` table — C speed, no per-byte Python
+loop) and returns the best candidate only when it beats
+`MATH_DECODER_PRINTABLE_THRESHOLD` (0.4). Multi-byte repeating keys
+(Vigenère-style) are deliberately out of scope — that's the Unicorn
+decoder's job.
+
+### `FormatDecoder` — text-encoding detection
+
+Detects *before* decoding, per format with its own heuristic: standard
+Base64 (with `=` padding), hex strings (either case), and UTF-16-LE
+(null every other byte). The attack model it covers: shellcode passed
+through text encodings to survive constrained fields (HTTP headers,
+registry values) or to slip past network sensors.
+
+### `UnicornDecoder` — emulation, the expensive last resort
+
+Maps the shellcode into Unicorn's memory (`CODE_BASE = 0x1000`, stack +
+heap + initialized registers), then hooks **every memory write**: a
+polymorphic decoder stub reveals its payload by writing the decoded
+bytes somewhere — those writes are captured. Self-modifying stubs that
+decode in place are caught by diffing the code region before/after.
+`UC_HOOK_CODE` enforces the instruction cap (`UNICORN_MAX_INSTRUCTIONS`)
+so a stub can't loop forever. Supports 32- and 64-bit x86
+(`UC_MODE_32`/`UC_MODE_64`).
+
+## The analyzer's budget and ordering rules
+
+`DecoderAnalyzer.decode(shellcode, high_entropy, yara_matched)`:
+
+1. **Budget**: inputs over `MAX_DECODE_BYTES` are truncated — the
+   brute-force cost is bounded, a 100 MB section cannot stall a run;
+2. **Isolation**: every decoder runs in its own `try` — one decoder
+   raising yields "no result" for itself only, never aborts the pipeline;
+3. **Economy**: Unicorn only runs when `high_entropy`, `yara_matched`,
+   or the input is ≥ 64 bytes — it's the expensive decoder, so cheap
+   decoders get first claim and the emulator only wakes when there is
+   reason to expect self-modifying code;
+4. **Honesty**: the result is the *complete* dict
+   `{"math_decoder": ..., "format_decoder": ..., "unicorn_decoder": ...}`
+   with `None` per failing decoder — the engine's display layer (see
+   `docs/cli/stages.md`) decides readability, the pipeline never loses
+   which decoder produced what.
+
+## Extending
+
+Inherit `BaseDecoder`, implement `decode()`, return a `DecoderResult`
+(`metadata` should record the winning method/key — it lands in the
+long AI report). Register the instance in `DecoderAnalyzer`'s version
+dict; the engine's panels and the tests
+(`tests/analysis/static/`) pick it up from there.

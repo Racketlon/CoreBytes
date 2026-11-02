@@ -5,18 +5,28 @@ description = "Application Sandboxing with AI-driven Malware Detection"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-  "black>=26.3.1",
-  "lief>=0.17.6",
   "ollama>=0.6.1",
-  "pefile>=2024.8.26",
-  "pyside6>=6.11.0",
   "python-dotenv>=1.2.2",
-  "python-magic>=0.4.27",
-  "requests>=2.33.1",
+  "requests>=2.31.0",
   "rich>=15.0.0",
+]
+[project.optional-dependencies]
+cli = [
+  "ollama>=0.6.1",
+  "rich>=15.0.0",
+  "requests>=2.31.0",
+]
+analysis = [
+  "lief>=0.17.6",
+  "pefile>=2024.8.26",
+  "python-magic>=0.4.27",
   "unicorn>=2.1.4",
   "yara-python>=4.5.4",
 ]
+gui = ["pyside6>=6.11.0"]
+dev = ["pytest>=9.1.1", "black>=26.3.1"]
+installer = ["pyinstaller>=6.0.0"]
+
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 
@@ -24,8 +34,14 @@ pythonpath = ["src"]
 requires = ["setuptools"]
 build-backend = "setuptools.build_meta"
 
+[dependency-groups]
+dev = [
+    "pyinstaller>=6.22.3",
+]
+
 [tool.setuptools]
 package-dir = { "" = "src" }
+include-package-data = false
 
 [tool.setuptools.packages.find]
 where = ["src"]

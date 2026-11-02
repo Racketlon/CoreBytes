@@ -1,0 +1,49 @@
+# Static analysis: per-file parsers (ELF and PE)
+
+Both parsers export the same contract so the engine can swap them freely.
+`SectionInfo` (`@dataclass`) is the currency:
+
+| Field | Meaning |
+|---|---|
+| `name` | section name (e.g. `.text`) |
+| `data` | raw bytes |
+| `size` | exact byte length |
+| `entropy` | Shannon 0.0–8.0 |
+| `virtual_address`, `raw_offset` | where to find it |
+| `is_executable` | permission-derived |
+| `is_encoded` | `entropy > threshold` (currently a hard >5.0 for ELF) |
+
+## `elf_analyzer.py` — LIEF
+
+Class `ELFAnalyzer(file_path)`:
+
+- `parse()` → sections, imports (dynamic symbols), linked libraries;
+- `get_executable_sections() -> dict[str, SectionInfo]`
+- `get_high_entropy_sections(threshold)`
+- `extract_section(name) -> bytes | None`
+- `get_all_sections()`
+
+Edge behaviour:
+
+- **big-endian ELF rejected explicitly** — the decoder pipeline assumes
+  little-endian byte interpretation; a BE binary would produce garbage
+  decodes, a clean "unsupported" beats wrong IoCs silently;
+- **section-less stripped binaries** fall back to `[segment N]`
+  pseudo-sections derived from `LOAD` program headers — the scanner still
+  sees *data*, just under a synthetic name.
+
+## `pefile_analyzer.py` — pefile
+
+Same shape over PE files. Differences worth knowing:
+
+- executability from the Characteristics bit `IMAGE_SCN_MEM_EXECUTE`
+  (`0x20000000`), not from permissions;
+- `is_encoded` uses `PE_SECTION_HIGH_ENTROPY_THRESHOLD` (5.0).
+
+## Why the identical interface matters
+
+`engine.static_malware_analysis` selects the parser by the OS detect result
+and then runs the **same three passes** on either binary type; tests can
+drive one or the other through prescribed cases like "real section extract",
+"non-ELF rejection", "high entropy sections" without a separate PE/ELF
+policy in the pass code.

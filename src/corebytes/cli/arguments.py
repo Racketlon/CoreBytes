@@ -21,6 +21,8 @@ CLI_FLAGS = {
     "--verbose-ai",
     "--policy",
     "--show-policy",
+    "--debug",
+    "--log",
     "-h",
     "--help",
 }
@@ -76,6 +78,20 @@ def build_parser() -> argparse.ArgumentParser:
         dest="show_policy",
         action="store_true",
         help="only show the sandbox policy that applies to this file",
+    )
+    parser.add_argument(
+        "--debug",
+        dest="debug",
+        action="store_true",
+        help="show the syscall trace stream live in the terminal while "
+        "the sandbox runs (short-lived runs)",
+    )
+    parser.add_argument(
+        "--log",
+        dest="log",
+        action="store_true",
+        help="record the syscall trace stream live in the policy's app "
+        "folder (run.log) without printing it; long-lived runs",
     )
     parser.add_argument(
         "sample_args",

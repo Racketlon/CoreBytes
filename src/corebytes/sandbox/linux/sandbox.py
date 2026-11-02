@@ -25,6 +25,7 @@ import signal
 import subprocess
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -54,7 +55,9 @@ class SandboxResult:
             data is deliberately kept out of this stream (the desktop
             user should see program behaviour, not an strace flood);
             it lives in `trace` instead.
-        trace: The last strace bytes the engine saw, for debugging.
+        trace (str): The last strace bytes the engine saw, for debugging.
+            No matter the consumer, the whole flow of the trace waited
+            here so tests and callers can judge it without printing.
     """
 
     exit_code: int | None
@@ -111,6 +114,7 @@ class LinuxSandbox:
         file_path: Path,
         argv: list[str] | None = None,
         policy: Policy | None = None,
+        trace_consumer: Callable[[str], None] | None = None,
     ) -> int:
         """
         Runs the sandbox for the specified file path, returning the exit code.
@@ -118,6 +122,10 @@ class LinuxSandbox:
         Args:
             file_path (Path): The sample to execute.
             argv (list[str] | None): Arguments for the sample itself.
+            trace_consumer (Callable[[str], None] | None): Called with every
+                complete syscall trace line as it is observed, or None when
+                the trace stays an internal evidence stream (--debug/--log
+                wire their own consumer).
         Returns:
             int: The exit code of the sandboxed program, or -1 when the
                 sandbox could not be started.
@@ -133,7 +141,7 @@ class LinuxSandbox:
             policy = resolve_policy(file_path, self.config_folder)
 
         try:
-            result = self.run(file_path, argv, policy)
+            result = self.run(file_path, argv, policy, trace_consumer=trace_consumer)
         except (SandboxLaunchError, RuntimeError) as error:
             print(f"[sandbox] {error}")
             self.last_output = ""
@@ -155,6 +163,7 @@ class LinuxSandbox:
         file_path: Path,
         argv: list[str] | None = None,
         policy: Policy | None = None,
+        trace_consumer: Callable[[str], None] | None = None,
     ) -> SandboxResult:
         """
         Run a program under a policy and return the full result.
@@ -169,6 +178,13 @@ class LinuxSandbox:
             policy (Policy | None): The policy to apply. When None, the
                 per-file policy is resolved: a companion TOML named after
                 the file stem if one exists, else the detonate default.
+                The policy decides whether a trace pipeline exists at
+                all (trace: strace); the consumer decides who receives
+                the trace lines. Without a trace pipeline the consumer
+                never fires.
+            trace_consumer (Callable[[str], None] | None): Called with every
+                complete syscall trace line as it is observed, or None when
+                the trace stays an internal evidence stream.
 
         Returns:
             SandboxResult: The exit code, timing and captured output.
@@ -244,6 +260,7 @@ class LinuxSandbox:
                 seccomp_fd,
                 trace_r_fd,
                 trace_w_fd,
+                trace_consumer,
             )
         finally:
             if seccomp_fd >= 0:
@@ -263,6 +280,7 @@ class LinuxSandbox:
         seccomp_fd: int,
         trace_r_fd: int = -1,
         trace_w_fd: int = -1,
+        trace_consumer: Callable[[str], None] | None = None,
     ) -> SandboxResult:
         """
         Spawn the prepared command and watch its whole process group.
@@ -272,10 +290,15 @@ class LinuxSandbox:
             policy (Policy): The applied policy.
             backend (str): The backend name, for the result.
             limit_mechanism (str): The resource mechanism that was applied.
-            seccomp_mode (str): The seccomp mode, for the result.
+            seccomp_mode (str): The seccomp mode that was applied.
             seccomp_fd (int): Open BPF descriptor to pass to the child.
             trace_r_fd (int): Read end of the trace pipe, -1 without trace.
             trace_w_fd (int): Write end of the trace pipe, -1 without trace.
+            trace_consumer (Callable[[str], None] | None): Called with every
+                complete trace line as it is observed, before the
+                detection tables apply, or None when the trace stays
+                internal. --debug prints its lines, --log streams them
+                into run.log; both hands get the same picture.
 
         Returns:
             SandboxResult: The exit code, timing and captured output.
@@ -287,6 +310,9 @@ class LinuxSandbox:
         pass_descriptors = (seccomp_fd,) if seccomp_fd >= 0 else ()
         chunks: list[bytes] = []
         trace_chunks: list[bytes] = []
+        # Trace chunks can end mid-line; the buffer holds the tail of the
+        # last chunk so the consumer always sees complete lines.
+        trace_partial: str = ""
         output = ""
         code: int | None = None
         timed_out = False
@@ -355,8 +381,15 @@ class LinuxSandbox:
                         chunks.append(chunk)
                     else:
                         trace_chunks.append(chunk)
-                        stream_tail = b"".join(trace_chunks)[-8000:]
-                        # Detection lives in the monitoring package,
+                        # --debug/--log see each line before the signal
+                        # tables run on the same stream: the picture the
+                        # viewer gets never runs ahead of the judgement.
+                        trace_partial = _emit_trace_chunk(
+                            chunk, trace_partial, trace_consumer
+                        )
+                        stream_tail = b"".join(trace_chunks)[
+                            -8000:
+                        ]  # Detection lives in the monitoring package,
                         # killing here: the handler reports, the loop
                         # decides.
                         finding = self.monitor.scan(
@@ -398,6 +431,11 @@ class LinuxSandbox:
                 if not data:
                     break
                 trace_chunks.append(data)
+                trace_partial = _emit_trace_chunk(data, trace_partial, trace_consumer)
+            # The last trace chunk usually ends without a newline; those
+            # bytes are still part of the run, so flush them across too.
+            if trace_consumer is not None and trace_partial:
+                trace_consumer(trace_partial)
         finally:
             if trace_r_fd >= 0:
                 os.close(trace_r_fd)
@@ -438,6 +476,45 @@ class LinuxSandbox:
             and b"".join(trace_chunks)[-8000:].decode("utf-8", errors="replace")
             or "",
         )
+
+
+def _emit_trace_chunk(
+    chunk: bytes,
+    trace_partial: str,
+    trace_consumer: Callable[[str], None] | None = None,
+) -> str:
+    """
+    Emit the trace lines one readable chunk completes and keep the rest.
+
+    A chunk can end in the middle of a syscall line (a 4096-byte
+    argument string, for example, spans many chunks). Splitting every
+    chunk on its own would show half a line as two lines; instead the
+    bytes after the last newline ride in ``trace_partial`` until the
+    next chunk completes the line. The spelled-out return keeps the
+    caller as the single owner of the partial buffer: pure function,
+    no closure to lose.
+
+    Also returns when no consumer is wired (neither --debug nor --log):
+    the trace stays an internal evidence stream inside ``trace_chunks``.
+
+    Args:
+        chunk (bytes): Raw trace bytes as the tracer just flushed them.
+        trace_partial (str): Incomplete tail of the previous chunk.
+        trace_consumer (Callable[[str], None] | None): Called with every
+            complete trace line as it is observed (the --debug/--log
+            stream), or None to merely advance the partial state.
+
+    Returns:
+        str: The still-incomplete tail the next chunk will complete.
+    """
+    if trace_consumer is None:
+        return trace_partial
+    text = trace_partial + chunk.decode("utf-8", errors="replace")
+    lines = text.split("\n")
+    trace_partial = lines.pop()
+    for line in lines:
+        trace_consumer(line)
+    return trace_partial
 
 
 def _build_command(

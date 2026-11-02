@@ -11,6 +11,7 @@ here plus its folder, so the dispatch stays readable without any
 discovery machinery.
 """
 
+from collections.abc import Callable
 from pathlib import Path
 
 from corebytes.config import configs
@@ -54,6 +55,7 @@ class SandboxHandler:
         file_path: Path,
         argv: list[str] | None = None,
         policy: Policy | None = None,
+        trace_consumer: Callable[[str], None] | None = None,
     ) -> int:
         """
         Run the sandbox for the given file.
@@ -63,6 +65,9 @@ class SandboxHandler:
             argv (list[str] | None): Arguments passed to the sandboxed binary.
             policy (Policy | None): The platform policy to apply, or None
                 for the platform's resolved default for this file.
+            trace_consumer (Callable[[str], None] | None): Called with every
+                complete syscall trace line as it is observed, or None when
+                the trace stays an internal evidence stream.
 
         Returns:
             int: The exit code of the sandboxed program, or -2 when no
@@ -72,6 +77,11 @@ class SandboxHandler:
             print(f"Sandbox for {self.os} is not yet supported")
             return -2
         self.sandbox.check_folder_exists()
-        code = self.sandbox.run_sandbox(file_path=file_path, argv=argv, policy=policy)
+        code = self.sandbox.run_sandbox(
+            file_path=file_path,
+            argv=argv,
+            policy=policy,
+            trace_consumer=trace_consumer,
+        )
         self.last_output = self.sandbox.last_output
         return code

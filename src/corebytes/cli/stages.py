@@ -7,6 +7,7 @@ assessment. Each stage runs one part of the engine and shows its result;
 none of them decides the order, which is the pipeline's job.
 """
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 from rich.markdown import Markdown
@@ -24,6 +25,8 @@ from corebytes.cli.verdict import (
     display_static_finding,
     osint_statement,
 )
+from corebytes.sandbox.linux.filesystem import sandbox_home
+from corebytes.sandbox.linux.policy import describe, resolve_policy
 
 
 def check_os(path: Path) -> bool:
@@ -268,7 +271,9 @@ def run_ai_assessment(
     return content
 
 
-def sandbox_stage(path: Path, argv: list[str]) -> str | None:
+def sandbox_stage(
+    path: Path, argv: list[str], debug: bool = False, log: bool = False
+) -> str | None:
     """
     Ask the user, then detonate the sample in the sandbox.
 
@@ -276,20 +281,130 @@ def sandbox_stage(path: Path, argv: list[str]) -> str | None:
     can drive every analysis stage, but it cannot answer a Rich prompt
     without a real terminal.
 
+    The syscall trace runs either way (the detonate policy turns it on);
+    --debug and --log only decide who receives it:
+
+      - --debug prints every trace line live in the terminal
+        ([dim][strace] prefix), for short-lived runs.
+      - --log streams every trace line live into the policy's app folder
+        (run.log) without printing anything, for long-lived runs. When
+        the log already exists the user chooses overwrite or append
+        before the run starts, because the file is written from the
+        first line on.
+
     Args:
         path (Path): The file to run.
         argv (list[str]): Arguments handed to the sample itself.
+        debug (bool): Show the syscall trace stream live in the terminal.
+        log (bool): Stream the syscall trace into the policy's app folder.
 
     Returns:
         str | None: The captured output of the run, or None when the user
             skipped the sandbox.
     """
     show_policy(path)
-    if str(
+    verdict = str(
         Prompt.ask("[bold yellow]Do you want to run the sandbox (y/n)?[/]")
-    ).lower() in ["yes", "y"]:
-        sandbox_result = engine.sandbox(path, argv)
-        console.print(f"Sandbox result: {sandbox_result}")
+    ).lower()
+    if verdict not in ["yes", "y"]:
+        console.print("[yellow]Skipping sandbox.[/]")
+        return None
+
+    if log:
+        # The log identity is the sample file, not the policy: a policy
+        # can serve several samples, and one sample should keep one
+        # timeline no matter under which policy it runs. The policy rides
+        # along in the header instead. Decoupled from sandbox_home this
+        # way, the log also stays outside any mounted sandbox home, so
+        # the sample can never read or tamper with its own evidence.
+        try:
+            policy_name = describe(resolve_policy(path, None))["name"]
+        except Exception:
+            policy_name = "unknown"
+        target = sandbox_home(str(path.name)) / "run.log"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        append = True
+        if target.exists():
+            # Overwrite is the default on purpose: strace fills megabytes
+            # fast, so one accidental bare enter must not silently keep
+            # growing the file - a spelled-out "append" (or "a") demands
+            # the decision. Both words and their one-letter shortcuts are
+            # the accepted answers, and only those; anything else asks
+            # again instead of guessing.
+            answer: str | None = None
+            while answer is None:
+                typed = (
+                    str(
+                        Prompt.ask(
+                            f"[bold yellow]run.log already exists for "
+                            f"{path.name} -- overwrite (o) or append (a)?[/]",
+                            default="overwrite",
+                        )
+                    )
+                    .strip()
+                    .lower()
+                )
+                answer = {
+                    "o": "overwrite",
+                    "overwrite": "overwrite",
+                    "a": "append",
+                    "append": "append",
+                }.get(typed)
+            append = answer == "append"
+        handle = open(
+            target,
+            "a" if append else "w",
+            encoding="utf-8",
+        )
+        # Live header: everything after it is written while the sample
+        # runs, so a long-running instance can be followed with tail -f.
+        handle.write(
+            "\n".join(
+                [
+                    f"CoreBytes run log, analysis {datetime.now(UTC).isoformat()}",
+                    f"file: {path.name}",
+                    f"policy: {policy_name}",
+                    "trace: live syscall stream (strace)",
+                    "",
+                ]
+            )
+        )
+        handle.flush()
+    else:
+        handle = None
+
+    try:
+
+        def emit_trace(line: str) -> None:
+            if handle is not None:
+                # Same [strace] prefix as --debug, so a log reader can
+                # tell the syscall evidence apart from the sample's own
+                # printed output without opening the transcript twice.
+                handle.write(f"[strace] {line}\n")
+                handle.flush()
+            elif debug:
+                console.print(f"[dim][strace] {line}[/]")
+
+        sandbox_result = engine.sandbox(path, argv, trace_consumer=emit_trace)
+
+        if handle is not None:
+            # Append the result after the live trace so the file reads
+            # top-down: header, syscall evidence, transcript, verdict.
+            handle.write(
+                "\n".join(
+                    [
+                        "output:",
+                        *(
+                            f"  {line}" if line else ""
+                            for line in str(engine.last_sandbox_output).splitlines()
+                        ),
+                        f"Sandbox result: {sandbox_result}",
+                    ]
+                )
+                + "\n"
+            )
+        else:
+            console.print(f"Sandbox result: {sandbox_result}")
         # ENOEXEC means the file targets another CPU architecture; the
         # sandbox did its part - the bytes simply cannot run on this host.
         if "ENOEXEC" in str(engine.last_sandbox_output):
@@ -298,5 +413,6 @@ def sandbox_stage(path: Path, argv: list[str]) -> str | None:
                 "another CPU architecture (exec format error).[/]"
             )
         return engine.last_sandbox_output
-    console.print("[yellow]Skipping sandbox.[/]")
-    return None
+    finally:
+        if handle is not None:
+            handle.close()

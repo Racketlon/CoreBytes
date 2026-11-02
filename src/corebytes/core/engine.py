@@ -514,7 +514,12 @@ class Engine:
             return [f"Timeout; submit_result={submit_result}; job_id={job_id} Or check manually: https://hybrid-analysis.com/sample/{sha256_sum}"]
         return ["No Internet"]
 
-    def sandbox(self, file_path: Path, argv: list[str] | None = None) -> int:
+    def sandbox(
+        self,
+        file_path: Path,
+        argv: list[str] | None = None,
+        trace_consumer: Callable[[str], None] | None = None,
+    ) -> int:
         """
         Detonate a file inside the platform sandbox and keep its output.
 
@@ -528,6 +533,9 @@ class Engine:
         Args:
             file_path (Path): Path to the file to run.
             argv (list[str] | None): Arguments handed to the sample itself.
+            trace_consumer (Callable[[str], None] | None): Called with every
+                complete syscall trace line as it is observed (the
+                --debug stream), or None to keep the trace internal.
 
         Returns:
             int: The sandbox result code. 0 means the program exited cleanly,
@@ -542,6 +550,8 @@ class Engine:
         detected = self.detect_os.get_os_by_file(file_path)
         file_os = detected[0] if detected and detected[0] else "Unknown"
         sandbox_handler = SandboxHandler(file_os)
-        code = sandbox_handler.run_sandbox(file_path=file_path, argv=argv)
+        code = sandbox_handler.run_sandbox(
+            file_path=file_path, argv=argv, trace_consumer=trace_consumer
+        )
         self.last_sandbox_output = sandbox_handler.last_output
         return code

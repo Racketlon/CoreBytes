@@ -84,7 +84,12 @@ def run_pipeline(args, path: Path) -> None:
             # again; the y/n prompt below stays the gate, the policy panel
             # and the monitor still apply. A flagged (blocked) file is
             # never executed.
-            sandbox_output = sandbox_stage(path, sample_arguments(args.sample_args))
+            sandbox_output = sandbox_stage(
+                path,
+                sample_arguments(args.sample_args),
+                debug=args.debug,
+                log=args.log,
+            )
             _sandbox_report(args, path, None, None, None, sandbox_output, wanted)
             return
 
@@ -161,7 +166,12 @@ def run_pipeline(args, path: Path) -> None:
     # Stage 5/6: the user decides, then the sandbox detonates under the
     # output monitor. Malicious behaviour ends the run early and the AI
     # explains why; a clean run needs no second assessment.
-    sandbox_output = sandbox_stage(path, sample_arguments(args.sample_args))
+    sandbox_output = sandbox_stage(
+        path,
+        sample_arguments(args.sample_args),
+        debug=args.debug,
+        log=args.log,
+    )
     _sandbox_report(
         args,
         path,

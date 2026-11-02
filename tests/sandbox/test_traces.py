@@ -47,6 +47,45 @@ def test_syscall_table_resolves_by_convention() -> None:
     assert syscall_signals_for_platform("windows") == []
 
 
+def test_app_intent_drops_the_detonate_connect_rule() -> None:
+    """
+    The network security decision lives in the policy's network field:
+    an app/browser policy that grants network host connects by design,
+    so the detonate-only connect row stays out of its table.
+    """
+    detonate = syscall_signals_for_platform("linux", intent="detonate")
+    app = syscall_signals_for_platform("linux", intent="app")
+    browser = syscall_signals_for_platform("linux", intent="browser")
+
+    assert any("connect" in pattern for pattern, _ in detonate)
+    assert not any("connect" in pattern for pattern, _ in app)
+    assert not any("connect" in pattern for pattern, _ in browser)
+    # Exactly the detonate-scoped row is dropped; the shared rows stay.
+    assert len(browser) == len(detonate) - 1
+
+
+def test_an_honest_browser_connect_is_not_a_signal() -> None:
+    """
+    A browser with network host may connect via AF_INET: the browser-
+    scoped table reports nothing, the detonate table still stops it.
+    """
+    connect = (
+        "[pid  13] connect(12, {sa_family=AF_INET, sin_port=htons(443), "
+        'sin_addr=inet_addr("1.2.3.4")}, 16) = 0'
+    )
+    browser = SignalMonitor(syscall_signals_for_platform("linux", intent="browser"))
+    detonate = SignalMonitor(syscall_signals_for_platform("linux", intent="detonate"))
+    assert browser.scan(connect) is None
+    assert detonate.scan(connect) is not None
+
+
+def test_unknown_intent_keeps_only_the_always_rows() -> None:
+    """An unlisted intent inherits the wildcard rows, nothing more."""
+    table = syscall_signals_for_platform("linux", intent="custom-app")
+    assert table
+    assert not any("connect" in pattern for pattern, _ in table)
+
+
 def test_trace_detector_reports_ransomware_renaming() -> None:
     """
     A pid-prefixed strace rename line trips the syscall signal table.

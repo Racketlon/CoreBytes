@@ -141,7 +141,7 @@ def test_new_platform_folder_is_picked_up_automatically() -> None:
         "class AlwaysHits(Monitor):\n"
         "    def scan(self, tail: str) -> MonitorFinding | None:\n"
         "        return MonitorFinding(reason='always', matched=tail[:5])\n"
-        "def detectors():\n    return [AlwaysHits()]\n",
+        "def detectors(intent='detonate'):\n    return [AlwaysHits()]\n",
         encoding="utf-8",
     )
     try:
@@ -167,7 +167,7 @@ def test_platform_without_trace_table_fails_with_clear_direction() -> None:
     (freebsd / "__init__.py").write_text(
         "from corebytes.monitoring.signals import SignalMonitor, "
         "syscall_signals_for_platform\n"
-        "def detectors():\n"
+        "def detectors(intent='detonate'):\n"
         "    return [SignalMonitor(syscall_signals_for_platform('freebsd'))]\n",
         encoding="utf-8",
     )

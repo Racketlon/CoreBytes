@@ -37,6 +37,9 @@ def _args(**overrides):
         "no_cache": False,
         "long_ai": False,
         "yes": False,
+        "debug": False,
+        "log": False,
+        "background": False,
         "sample_args": [],
     }
     base.update(overrides)
@@ -140,6 +143,56 @@ class TestCacheHit:
 
         assert cache.gets == []
         assert len(rec["run_osint"].calls) == 1
+
+
+class TestBackgroundRun:
+    """--background detaches the detonation; scanners stay out of it."""
+
+    def test_background_skips_scanners_but_spawns(self, capture, wire, tmp_path):
+        """No OSINT/static/dynamic/AI - the pipeline goes to the gate."""
+        cache, rec = wire(entry=None)
+        capture(pipeline)
+        pipeline.run_pipeline(_args(background=True), _path(tmp_path))
+
+        assert rec["run_osint"].calls == []
+        assert rec["run_static_analysis"].calls == []
+        assert rec["run_dynamic_analysis"].calls == []
+        assert rec["run_ai_assessment"].calls == []
+        assert len(rec["sandbox_stage"].calls) == 1
+        assert rec["sandbox_stage"].calls[0][1]["background"] is True
+        assert cache.puts == []
+
+    def test_background_reuses_cached_bytes_without_scanners(
+        self, capture, wire, tmp_path
+    ):
+        """Repeated detached runs do not re-analyse the same bytes."""
+        cache, rec = wire(
+            entry={"stages": ["osint", "static", "dynamic"], "file": "old"}
+        )
+        capture(pipeline)
+        pipeline.run_pipeline(_args(background=True), _path(tmp_path))
+
+        assert rec["run_osint"].calls == []
+        assert len(rec["sandbox_stage"].calls) == 1
+
+    def test_background_refuses_a_blocked_cache_entry(self, capture, wire, tmp_path):
+        """Cached malicious bytes never reach the detached worker."""
+        cache, rec = wire(entry={"blocked": True, "stages": ["static"]})
+        capture(pipeline)
+        pipeline.run_pipeline(_args(background=True), _path(tmp_path))
+
+        assert len(rec["show_cache_hit"].calls) == 1
+        assert rec["sandbox_stage"].calls == []
+
+    def test_background_no_cache_still_skips_everything(self, capture, wire, tmp_path):
+        """--no-cache does not force analysis onto a detached run."""
+        cache, rec = wire(entry={"stages": ["static"]})
+        capture(pipeline)
+        pipeline.run_pipeline(_args(background=True, no_cache=True), _path(tmp_path))
+
+        assert cache.gets == []
+        assert len(rec["sandbox_stage"].calls) == 1
+        assert rec["run_osint"].calls == []
 
 
 class TestFullRun:

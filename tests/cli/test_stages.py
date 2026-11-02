@@ -50,8 +50,8 @@ class FakeEngine:
         self.progress = progress
         return self.dynamic_result
 
-    def sandbox(self, path, argv):
-        self.calls.append(("sandbox", path, argv))
+    def sandbox(self, path, argv, trace_consumer=None):
+        self.calls.append(("sandbox", path, argv, trace_consumer))
         return self.sandbox_code
 
 
@@ -221,7 +221,12 @@ class TestSandboxStage:
         engine.last_sandbox_output = "captured"
         capture(stages)
         assert sandbox_stage(Path("/bin/ls"), ["-l"]) == "captured"
-        assert ("sandbox", Path("/bin/ls"), ["-l"]) in engine.calls
+        assert [call[:3] for call in engine.calls] == [
+            ("sandbox", Path("/bin/ls"), ["-l"])
+        ]
+        # The trace consumer is always wired: the flag decides only who
+        # receives the lines, and the sandbox core never knows either.
+        assert callable(engine.calls[0][3])
 
     def test_declined_prompt_skips(self, capture, monkeypatch):
         """Answering no skips the sandbox and returns None."""

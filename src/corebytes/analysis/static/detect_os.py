@@ -1,8 +1,9 @@
+
 """
 OS Detection Module
 
 Identifies the target operating system of a binary file from its file
-header.  Supports Windows PE, Linux ELF, and macOS Mach-O formats.
+header.  Supports Windows PE, Linux ELF, macOS Mach-O, and shell scripts.
 
 The Engine uses this to select the correct analyzer (PEFileAnalyzer
 vs ELFAnalyzer) for static analysis.
@@ -24,14 +25,14 @@ class DetectOS:
         """Initialise the OS keyword dictionary."""
         self.os_detect_key = {
             "Windows": ["PE32+", "MS", "Windows", "MZ"],
-            "Linux": ["ELF", "LSB"],
+            "Linux": ["ELF", "LSB", "shell", "Shebang"],
             "MacOS": ["Mach-O"],
         }
 
     @staticmethod
     def _header_description(file_path: Path) -> str:
         """Return a diagnostic description from the file's magic bytes."""
-        data = file_path.read_bytes()[:4]
+        data = file_path.read_bytes()[:16]
         if data.startswith(b"\x7fELF"):
             bitness = "64-bit" if data[4:5] == b"\x02" else "32-bit"
             return f"ELF {bitness} Linux executable"
@@ -39,6 +40,8 @@ class DetectOS:
             return "Windows PE executable"
         if data.startswith(b"\xcf\xfa\xed\xfe") or data.startswith(b"\xce\xfa\xed\xfe"):
             return "Mach-O executable"
+        if data.startswith(b"#!") or file_path.suffix in (".sh", ".bash"):
+            return "Linux shell script"
         return "Unknown binary"
 
     def get_os_by_file(self, file_path: Path, ai: bool = False) -> list:

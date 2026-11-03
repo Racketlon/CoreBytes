@@ -400,6 +400,10 @@ class Engine:
             return results[1:] if not ai else results
 
         if detected[0] == "Linux":
+            data = Path(file_path).read_bytes()[:2]
+            if data == b"#!":
+                results.append("Unsupported file format")
+                return results[1:] if not ai else results
             self.elf_analyzer.file_path = Path(file_path)
             self.elf_analyzer.parse()
             section_results = self._analyze_sections(

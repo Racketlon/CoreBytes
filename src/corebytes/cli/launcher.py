@@ -157,8 +157,12 @@ def _script_exec_target(path: Path) -> Path | None:
                         # compute parent dir of the script
                         parent_dir = str(path.parent)
                         # replace the whole $(dirname ...) block with parent_dir
-                        val = re.sub(r'\$\([^)]*dirname\s+"\$\0"\)[^)]*\)', parent_dir, val)
-                        val = re.sub(r'\$\([^)]*dirname\s+\$\{?0\}?[^)]*\)', parent_dir, val)
+                        val = re.sub(
+                            r'\$\([^)]*dirname\s+"\$\0"\)[^)]*\)', parent_dir, val
+                        )
+                        val = re.sub(
+                            r"\$\([^)]*dirname\s+\$\{?0\}?[^)]*\)", parent_dir, val
+                        )
                         # if there are other things, try to just simplify if it's just the dirname block
                         if "$(dirname" in val or "$(" in val:
                             # fallback simple parse
@@ -190,6 +194,11 @@ def _script_exec_target(path: Path) -> Path | None:
             target = candidate
             continue
 
+    if target is None and (
+        path.read_text(errors="replace").startswith("#!")
+        or path.suffix in (".sh", ".bash")
+    ):
+        return path
     return target
 
 
@@ -211,6 +220,8 @@ def follow_launcher(path: Path, max_depth: int = 6) -> Path | None:
     for _ in range(max_depth):
         real = current.resolve()
         if real in seen:
+            if len(seen) == 1:
+                return current if _is_launcher_script(real) else None
             return None
         seen.add(real)
         if not _is_launcher_script(real):

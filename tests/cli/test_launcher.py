@@ -104,7 +104,7 @@ class TestScriptExecTarget:
         """A script without an exec call has no target."""
         script = tmp_path / "launcher"
         script.write_text("#!/bin/sh\necho hello\n")
-        assert _script_exec_target(script) is None
+        assert _script_exec_target(script) == script
 
     def test_missing_file_returns_none(self, tmp_path):
         """An unreadable script is reported as no target, not raised."""
@@ -142,7 +142,7 @@ class TestFollowLauncher:
         """A script with no resolvable exec resolves to None."""
         script = tmp_path / "launcher"
         script.write_text("#!/bin/sh\necho hello\n")
-        assert follow_launcher(script) is None
+        assert follow_launcher(script) == script
 
     def test_cycle_returns_none(self, tmp_path):
         """A loop of scripts is detected instead of spinning forever."""

@@ -23,7 +23,10 @@ arguments of a real run).
 1. new namespace trio first: `--unshare-all` (user, pid, net, ipc, uts);
 2. filesystem: `--tmpfs /`, `--ro-bind` for the runtime roots, `/etc`
    read-only (except the `SANDBOX_ETC_ALLOW` entries), `--dev-bind` for
-   `null`+`random`, `--proc /proc`;
+   `null`+`random`, `--proc /proc`. On every standard-home run the fake
+   `passwd`/`group` from `APPS_DIR/fake-etc` are bound **last** (later
+   mounts win), shadowing the real user database so the sample names
+   itself `corebytes` and reads no host usernames.
 3. cgroup: via the surrounding `systemd-run --scope`, *not* inside bwrap
    (cleaner separation: limits come from systemd, visibility from bwrap);
 4. seccomp: `--seccomp @SECCOMP_FD@` with pre-built filter applied to the

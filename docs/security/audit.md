@@ -21,4 +21,5 @@ CoreBytes maintains several fundamental security invariants:
 - **No-Trust Output**: No text printed by a sample is ever used to make a security decision; only kernel-level telemetry (syscalls) is trusted.
 - **Default-Deny Sandbox**: The `detonate` policy starts with zero network and zero write access.
 - **Process Group Isolation**: Every run is isolated in its own session and process group to prevent "ghost" processes.
+- **No Host Identity Leaks**: A detonated sample resolves itself as `corebytes` (fake `/etc/passwd` + `/etc/group`); the analyst's real username and all other host accounts never cross the fence.
 - **Input Sanitization**: All user and sample-provided strings are sanitized or escaped before being used in filesystem paths or AI prompts.

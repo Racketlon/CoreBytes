@@ -130,6 +130,42 @@ class TestBwrapCommand:
         assert str(tmp_path / "h3") in command
         assert str(tmp_path / "h3") != str(Path.home())
 
+    def test_detonate_shadows_the_identity_files(self, monkeypatch, tmp_path):
+        """
+        An untrusted run reads fake /etc/passwd and /etc/group, not the host's.
+
+        The sample must believe it is user corebytes in /home/corebytes;
+        the real user database would name the analyst and every other
+        host account. The fake bind mounts last on purpose, so it wins
+        over the earlier runtime view mount of the same file.
+        """
+        monkeypatch.setattr(backends.filesystem, "APPS_DIR", tmp_path)
+        command = backends.build_bwrap_command(
+            default_policy("detonate", name="h4"), "/bin/echo", []
+        )
+        fake_passwd = str(tmp_path / "fake-etc" / "passwd")
+        fake_group = str(tmp_path / "fake-etc" / "group")
+        # The fake bind is ["--ro-bind", fake, /etc/...]; its /etc target
+        # must follow the source directly in the same triple.
+        assert command[command.index(fake_passwd) + 1] == "/etc/passwd"
+        assert command[command.index(fake_group) + 1] == "/etc/group"
+        # The shadowing mount must come after the real file's mount.
+        ld_cache_index = command.index("/etc/ld.so.cache")
+        assert command.index(fake_passwd) > ld_cache_index
+
+    def test_persistent_app_keeps_the_real_identity_files(self, monkeypatch, tmp_path):
+        """
+        A trusted persistent app still reads the host's user database.
+
+        The real home is bound at its own path, so the real /etc/passwd
+        matches what GUI programs expect; no fake bind may shadow it.
+        """
+        monkeypatch.setattr(backends.filesystem, "APPS_DIR", tmp_path)
+        command = backends.build_bwrap_command(
+            default_policy("app", name="h5"), "/bin/echo", []
+        )
+        assert str(tmp_path / "fake-etc") not in command
+
     def test_read_and_write_grants_are_mounted(self, tmp_path):
         """
         fs_read and fs_write become the right bind flags.

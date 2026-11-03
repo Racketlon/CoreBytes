@@ -20,6 +20,7 @@ sub-folder inside it. The path lists themselves live in configs.py so a
 user can tune them without touching the engine.
 """
 
+import os
 from pathlib import Path
 
 from corebytes.config import configs
@@ -153,6 +154,63 @@ def honeypot_arguments() -> list[str]:
             f"/home/corebytes/{relative}",
         ]
     return arguments
+
+
+def hides_host_identity(policy: Policy) -> bool:
+    """
+    Report whether the sandbox must hide the host's user/group database.
+
+    Every run whose home shows up as the standard /home/corebytes is
+    identity-cloaked: an untrusted program (detonate) must never read
+    the analyst's username or the other host accounts from /etc/passwd.
+    A trusted persistent app/browser keeps the real user home at its own
+    path, so the real database matches what such programs expect.
+
+    Args:
+        policy (Policy): The policy whose home mode and intent apply.
+
+    Returns:
+        bool: True when the fake /etc/passwd and /etc/group must be
+        mounted over the runtime view's real ones.
+    """
+    return str(sandbox_home_view(policy)) == LINUX_SANDBOX_HOME_FOLDER
+
+
+def fake_identity_folder(home: str = LINUX_SANDBOX_HOME_FOLDER) -> Path:
+    """
+    Build the minimal /etc skeleton that names the sandbox user.
+
+    Inside a bwrap jail with --unshare-user the numeric uid stays the
+    host's (1000 typically), but name resolution reads /etc/passwd - so
+    without an override the sample sees the analyst's real username and
+    every other account on the machine (ftp, ubuntu, service users...).
+    This writes a three-line shadow database under APPS_DIR/fake-etc
+    that maps the sandbox uid/gid to the corebytes user living in
+    ``home``, plus root and nobody for programs that expect them to
+    exist. The folder is refreshed on every run so it always matches
+    the current user and home layout.
+
+    Args:
+        home (str): The home path that the corebytes passwd entry
+            points at; the standard /home/corebytes for ephemeral and
+            private homes.
+
+    Returns:
+        Path: The host folder containing the fake passwd and group.
+    """
+    folder = APPS_DIR / "fake-etc"
+    folder.mkdir(parents=True, exist_ok=True)
+    uid = os.getuid()
+    gid = os.getgid()
+    passwd = (
+        "root:x:0:0:root:/root:/bin/sh\n"
+        f"corebytes:x:{uid}:{gid}:corebytes:{home}:/bin/sh\n"
+        "nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n"
+    )
+    group = "root:x:0:\n" f"corebytes:x:{gid}:\n" "nogroup:x:65534:\n"
+    (folder / "passwd").write_text(passwd)
+    (folder / "group").write_text(group)
+    return folder
 
 
 def bind_arguments(source: str, writable: bool = False) -> list[str]:

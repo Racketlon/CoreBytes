@@ -2,9 +2,12 @@
 Tests for the Sandbox Filesystem module.
 
 We test that the runtime view contains the system trees, that the
-per-app home lives under the apps directory and that the bind helper
+per-app home lives under the apps directory, that the fake /etc
+skeleton names only the sandbox user and that the bind helper
 picks the right read-only versus writable flag.
 """
+
+import os
 
 from corebytes.sandbox.linux import filesystem
 
@@ -45,6 +48,58 @@ class TestSandboxHome:
         home = filesystem.sandbox_home("my-policy")
         assert home.name == "my-policy"
         assert str(home.parent) == str(filesystem.APPS_DIR)
+
+
+class TestFakeIdentity:
+    """
+    Tests for the fake /etc skeleton that names the sandbox user.
+    """
+
+    def test_passwd_maps_the_sandbox_uid_to_corebytes(self, monkeypatch, tmp_path):
+        """
+        The fake passwd names the current uid corebytes and hides others.
+        """
+        monkeypatch.setattr(filesystem, "APPS_DIR", tmp_path)
+        folder = filesystem.fake_identity_folder()
+        content = (folder / "passwd").read_text()
+        assert f"corebytes:x:{os.getuid()}:{os.getgid()}:" in content
+        assert "root:x:0:0:root:/root" in content
+        assert "nobody:x:65534:65534:nobody" in content
+        # No host usernames may appear in the shadow database.
+        assert "andreas" not in content
+        assert content.count("corebytes:x:") == 1
+
+    def test_group_defines_the_sandbox_group(self, monkeypatch, tmp_path):
+        """
+        The fake group maps the current gid to the corebytes group.
+        """
+        monkeypatch.setattr(filesystem, "APPS_DIR", tmp_path)
+        folder = filesystem.fake_identity_folder()
+        content = (folder / "group").read_text()
+        assert f"corebytes:x:{os.getgid()}:" in content
+        assert "root:x:0:" in content
+        assert "nogroup:x:65534:" in content
+
+    def test_home_entry_points_at_the_sandbox_home(self, monkeypatch, tmp_path):
+        """
+        The corebytes passwd entry carries the given in-sandbox home.
+        """
+        monkeypatch.setattr(filesystem, "APPS_DIR", tmp_path)
+        folder = filesystem.fake_identity_folder(home="/home/elsewhere")
+        content = (folder / "passwd").read_text()
+        assert "corebytes:/home/elsewhere:/bin/sh" in content
+
+    def test_hides_host_identity_follows_the_home_view(self):
+        """
+        The cloak applies to standard homes and not to the real user home.
+        """
+        from corebytes.sandbox.linux.policy import default_policy
+
+        detonate = default_policy("detonate")
+        assert filesystem.hides_host_identity(detonate) is True
+        app = default_policy("app")
+        if app.home_mode == "persistent":
+            assert filesystem.hides_host_identity(app) is False
 
 
 class TestBindArguments:

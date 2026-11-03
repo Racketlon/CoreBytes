@@ -150,6 +150,19 @@ def _bwrap_runtime_view(policy: Policy) -> list[str]:
     for path in policy.fs_write:
         Path(path).mkdir(parents=True, exist_ok=True)
         parts += filesystem.bind_arguments(path, writable=True)
+
+    if filesystem.hides_host_identity(policy):
+        # The real /etc/passwd and /etc/group from the runtime view
+        # would tell the sample the analyst's username and every other
+        # host account (ftp, ubuntu, service users...). A minimal fake
+        # database names the sandbox uid corebytes instead. It is bound
+        # last on purpose: the later bwrap mount shadows the earlier
+        # real file at the same path.
+        fake_etc = filesystem.fake_identity_folder(
+            str(filesystem.sandbox_home_view(policy))
+        )
+        parts += ["--ro-bind", str(fake_etc / "passwd"), "/etc/passwd"]
+        parts += ["--ro-bind", str(fake_etc / "group"), "/etc/group"]
     return parts
 
 

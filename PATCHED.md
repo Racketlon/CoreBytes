@@ -38,8 +38,12 @@ This document records the vulnerabilities identified and patched during the pre-
 - **Patch**: Sanitized the `--kill` target using `Path().name` and explicitly rejecting `..` or path separators.
 - **Status**: **PATCHED**
 
+- **Vulnerability**: Host User Enumeration via `/etc/passwd`. The runtime `/etc` allow list mounted the real `passwd`/`group`, so a sample in a tmpfs jail read the analyst's username (`id -un` → host user) plus every other host account (ftp, ubuntu, service users).
+- **Patch**: A minimal 3-line fake database (`root`, current uid as `corebytes`, `nobody`) is written to `APPS_DIR/fake-etc` on run start and bound **last** in `_bwrap_runtime_view`, shadowing the real files; only trusted persistent app/browser runs (real home at its own path) keep the real database.
+- **Status**: **PATCHED** (`bwrap` probe: `id -un` → `corebytes`, `/etc/passwd` contains no host names)
+
 - **Vulnerability**: API Key Leakage.
-- **Patch**: Migrated secrets to a user-specific `.env` file with restricted permissions (`0600`).
+- **Patch**: Migrated secrets to a user-specific `.env` file with restricted permissions (`0600`); the PyInstaller bundle build now strips `.env`/`__pycache__` before tar-ing.
 - **Status**: **PATCHED**
 
 ---

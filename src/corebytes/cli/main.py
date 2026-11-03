@@ -37,6 +37,7 @@ from corebytes.cli.display import show_error, show_policy, welcome
 from corebytes.cli.launcher import follow_launcher, get_file_path
 from corebytes.cli.pipeline import run_pipeline
 from corebytes.cli.policy_editor import configure_policy
+from corebytes.cli.check import check
 from corebytes.cli.ps import ps
 from corebytes.cli.stages import check_os
 
@@ -214,6 +215,10 @@ def main() -> None:
     if ps_val is not False:
         app = ps_val if isinstance(ps_val, str) else None
         sys.exit(ps(app))
+    check_val = getattr(args, "check", False)
+    if check_val is not False:
+        app = check_val if isinstance(check_val, str) else None
+        sys.exit(check(app))
     kill_val = getattr(args, "kill", None)
     if kill_val is not None:
         sys.exit(kill_instance(kill_val))

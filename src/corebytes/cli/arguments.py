@@ -28,6 +28,7 @@ CLI_FLAGS = {
     "--ps",
     "--kill",
     "--cleanup",
+    "--check",
     "--setup",
     "-h",
     "--help",
@@ -129,6 +130,17 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="remove finished background instance folders",
     )
+    parser.add_argument(
+        "--check",
+        dest="check",
+        nargs="?",
+        const=True,
+        default=False,
+        help="report a background instance's status, stop reason and last "
+        "syscall lines from its evidence log; optional app name, the "
+        "most recently started instance otherwise",
+    )
+
     parser.add_argument(
         "--setup",
         dest="setup",

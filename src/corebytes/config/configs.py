@@ -470,6 +470,13 @@ MATH_SHELLCODE_PATTERNS_LINUX = [
     b"Shell",
 ]
 
+# CLI
+
+# Evidence report tuning.
+# How many lines from the evidence log's end the report shows verbatim.
+REPORT_TAIL_LINES = 20
+
+
 # DYNAMIC
 HYBRID_ANALYSIS_API_KEY = env.get_env_key("HYBRID_ANALYSIS_API_KEY")
 HYBRID_ANALYSIS_BASE_URL = "https://hybrid-analysis.com/api/v2/"
@@ -483,12 +490,11 @@ HYBRID_ANALYSIS_ENVIRONMENTS = {
     "Linux (Ubuntu 24.04, 64bit)": 330,
 }
 HYBRID_ANALYSIS_CHECK_INTERVAL = 5  # seconds
-HYBRID_ANALYSIS_MAX_WAIT_TIME = 60 * 15  # 15 minutes
-
 # The budget has to beat a cold scan: a file VirusTotal's sandbox has
 # never seen needs queue + detonation + report generation, which takes
 # several minutes. HA keeps the job running server-side after a timeout,
 # so the next run's dedupe serves the finished report in seconds.
+HYBRID_ANALYSIS_MAX_WAIT_TIME = 60 * 15  # 15 minutes
 
 # OSINT
 # Generic classification terms to filter out of VirusTotal detection

@@ -91,6 +91,11 @@ CACHE_MODE_FILE = 0o600
 # handle a failed syscall sees no difference.
 SCMP_EPERM = 1
 
+# Maximum size of an evidence log that the report will scan for trace events.
+# If the log exceeds this, the event count is skipped to avoid excessive
+# I/O or OOM on massive strace streams.
+LARGE_LOG_BYTES = 32 * 1024 * 1024
+
 # Syscall names bwrap prints when it refuses to start. They mean the
 # program did not run at all, which is different from the program exiting
 # with a non-zero code after it started. Extendable for contributed

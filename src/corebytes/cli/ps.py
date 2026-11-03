@@ -160,6 +160,6 @@ def ps(app: str | None = None) -> int:
         )
     console.print(table)
     console.print(
-        "[dim]live evidence: tail -f background.log in the instance's app folder[/]"
+        r"[dim]live evidence: corebytes --check \[app] - or tail -f background.log in the instance's app folder[/]"
     )
     return 0

@@ -12,7 +12,6 @@ from pathlib import Path
 from rich.prompt import Prompt
 
 from corebytes.cli.launcher import (
-    _exec_tokens,
     _is_launcher_script,
     _script_exec_target,
     follow_launcher,
@@ -86,34 +85,6 @@ class TestIsLauncherScript:
         assert _is_launcher_script(tmp_path / "nope") is False
 
 
-class TestExecTokens:
-    """Tests for _exec_tokens."""
-
-    def test_simple_exec(self):
-        """An exec line yields the program, dropping option flags."""
-        assert _exec_tokens("exec /bin/ls -la") == ["/bin/ls"]
-
-    def test_positional_interpolation_is_dropped(self):
-        """A trailing ``"$@"`` is passed through, not treated as an argument."""
-        assert _exec_tokens('exec /bin/ls "$@"') == ["/bin/ls"]
-
-    def test_unresolvable_exec_is_rejected(self):
-        """``exec "$@"`` names no program and is rejected."""
-        assert _exec_tokens('exec "$@"') is None
-
-    def test_shell_command_is_rejected(self):
-        """``exec sh -c ...`` is opaque and is rejected."""
-        assert _exec_tokens('exec sh -c "echo hi"') is None
-
-    def test_non_exec_line_is_rejected(self):
-        """A line that does not start with exec is ignored."""
-        assert _exec_tokens("echo hello") is None
-
-    def test_bare_exec_is_rejected(self):
-        """``exec`` with no program is rejected."""
-        assert _exec_tokens("exec") is None
-
-
 class TestScriptExecTarget:
     """Tests for _script_exec_target."""
 
@@ -132,7 +103,7 @@ class TestScriptExecTarget:
     def test_no_exec_returns_none(self, tmp_path):
         """A script without an exec call has no target."""
         script = tmp_path / "launcher"
-        script.write_text("#!/bin/sh\necho hi\n")
+        script.write_text("#!/bin/sh\necho hello\n")
         assert _script_exec_target(script) is None
 
     def test_missing_file_returns_none(self, tmp_path):

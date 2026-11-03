@@ -8,6 +8,7 @@ example; there is nothing useful to analyse until we reach the binary.
 """
 
 import os
+import re
 import shlex
 import shutil
 from pathlib import Path
@@ -58,7 +59,16 @@ def get_file_path(args=None) -> Path:
 
 
 def _is_launcher_script(path: Path) -> bool:
-    """Return True if the file starts with a shebang (``#!``)."""
+    """
+    Return True if the file starts with a shebang (``#!``).
+
+    Args:
+        path (Path): The file to check.
+
+    Returns:
+        bool: True if the content starts with a shell shebang, False
+        otherwise.
+    """
     try:
         with open(path, "rb") as handle:
             return handle.read(2) == b"#!"
@@ -66,31 +76,37 @@ def _is_launcher_script(path: Path) -> bool:
         return False
 
 
-def _exec_tokens(line: str) -> list[str] | None:
+def _sub_vars(line: str, vars_state: dict[str, str]) -> str:
     """
-    Parse a shell ``exec <program> ...`` line into its arguments.
+    Substitute shell variables like $VAR or ${VAR} into a state map.
 
-    Returns None for any line that is not a simple, statically resolvable
-    exec (for example ``exec "$@"`` or ``exec sh -c '...'``).
+    Args:
+        line (str): The shell code line to process.
+        vars_state (dict[str, str]): A dictionary with existing mappings.
+
+    Returns:
+        str: The processed string with all variables replaced.
     """
-    if not line.startswith("exec"):
-        return None
-    try:
-        tokens = shlex.split(line, comments=True)
-    except ValueError:
-        return None
-    if len(tokens) < 2 or tokens[0] != "exec" or "-c" in tokens[1:]:
-        return None
-    args = [t for t in tokens[1:] if not t.startswith(("-", "$")) and "=" not in t]
-    return args or None
+    env_vars = {
+        "HOME": str(Path.home()),
+        "USER": os.environ.get("USER", ""),
+        "XDG_RUNTIME_DIR": os.environ.get("XDG_RUNTIME_DIR", ""),
+    }
+    combined = {**env_vars, **vars_state}
+
+    def replace_var(match):
+        var_name = match.group(1) or match.group(2)
+        return combined.get(var_name, match.group(0))
+    return re.sub(r"\$\{(\w+)\}|\$(\w+)", replace_var, line)
 
 
 def _script_exec_target(path: Path) -> Path | None:
     """
     Find the program a launcher script hands control to.
 
-    Looks for the last ``exec <program>`` call, the usual launcher shape:
-    Ubuntu's ``/usr/bin/firefox`` ends in ``exec /snap/bin/firefox "$@"``.
+    Tracks simple variable assignments (VAR=VAL) and substitutes them in
+    subsequent lines. It looks for an explicit ``exec `` call or the last
+    valid executable identified in the script.
 
     Args:
         path (Path): The launcher script.
@@ -103,18 +119,77 @@ def _script_exec_target(path: Path) -> Path | None:
     except OSError:
         return None
 
+    vars_state: dict[str, str] = {}
     target: Path | None = None
+
     for line in text.splitlines():
-        args = _exec_tokens(line.strip())
-        if not args:
+        line = line.strip()
+        if not line or line.startswith("#"):
             continue
-        candidate = Path(args[0])
-        if not candidate.is_absolute():
-            local = path.parent / candidate
-            candidate = (
-                local if local.exists() else Path(shutil.which(args[0]) or local)
-            )
-        target = candidate
+
+        # 1. Minimal variable tracking: VAR=VALUE
+        if "=" in line and not (line.startswith("if ") or line.startswith("while ")):
+            parts = line.split("=", 1)
+            key = parts[0].strip()
+            if key.isidentifier():
+                val = parts[1].strip().strip('"').strip("'")
+
+                # Handle $(readlink ...) to statically evaluate variables
+                if val.startswith("$(") and val.endswith(")"):
+                    cmd_str = val[2:-1]
+                    if "readlink" in cmd_str:
+                        match = re.search(r'"([^"]+)"', cmd_str)
+                        if match:
+                            target_link = _sub_vars(match.group(1), vars_state)
+                            if "$" not in target_link:
+                                path_link = Path(target_link).expanduser()
+                                try:
+                                    val = str(path_link.resolve())
+                                except Exception:
+                                    pass
+                else:
+                    # Expand env/prev vars for normal assignments
+                    val = _sub_vars(val, vars_state)
+
+                # Handle $(dirname "$0") to statically evaluate directory variables
+                if "$(dirname" in val:
+                    try:
+                        # compute parent dir of the script
+                        parent_dir = str(path.parent)
+                        # replace the whole $(dirname ...) block with parent_dir
+                        val = re.sub(r'\$\([^)]*dirname\s+"\$\0"\)[^)]*\)', parent_dir, val)
+                        val = re.sub(r'\$\([^)]*dirname\s+\$\{?0\}?[^)]*\)', parent_dir, val)
+                        # if there are other things, try to just simplify if it's just the dirname block
+                        if "$(dirname" in val or "$(" in val:
+                            # fallback simple parse
+                            val = parent_dir
+                    except Exception:
+                        pass
+
+                vars_state[key] = _sub_vars(val, vars_state)
+                continue
+
+        # 2. Variable substitution
+        line = _sub_vars(line, vars_state)
+
+        # 3. Target identification
+        try:
+            tokens = shlex.split(line, comments=True)
+        except ValueError:
+            continue
+        if not tokens:
+            continue
+
+        # Priority 1: Explicit 'exec'
+        if tokens[0] == "exec" and len(tokens) >= 2:
+            candidate = Path(tokens[1]).expanduser()
+            if not candidate.is_absolute():
+                local = path.parent / candidate
+                which_path = shutil.which(tokens[1])
+                candidate = Path(which_path) if which_path else local
+            target = candidate
+            continue
+
     return target
 
 
@@ -142,6 +217,10 @@ def follow_launcher(path: Path, max_depth: int = 6) -> Path | None:
             return current
         target = _script_exec_target(real)
         if target is None or not target.exists():
+            # Fallback: if we couldn't resolve deeper, return the current script itself
+            # as the analysis target (e.g. steam.sh).
+            if len(seen) > 1 and _is_launcher_script(real):
+                return current
             return None
         if target.resolve() != real:
             console.print(

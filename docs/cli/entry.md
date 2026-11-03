@@ -31,7 +31,9 @@ After the handover `main()` never touches the file again.
 | `--show-policy` | print the resolved policy, nothing runs |
 | `--debug` | show the syscall trace stream live while the sandbox runs |
 | `--log` | append the sandbox run transcript to the policy's app folder (`run.log`) |
+| `--background` / `-b` | detach the detonation as its own worker (service-style re-run) |
 | `--ps` | list background instances (optional app name filter) |
+| `--check` | report an instance's status, stop reason and tail of its evidence log |
 | `--kill` | terminate a background instance (by app name or PID) |
 | `--cleanup` | remove folders of finished background instances |
 | `--setup` | interactively configure VirusTotal and Hybrid Analysis API keys |

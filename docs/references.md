@@ -69,8 +69,9 @@ its `ECONNREFUSED`/`ENETUNREACH` futures (glibc resolver prose like
 | Hybrid Analysis / CrowdStrike Falcon Sandbox v2 | `analysis/dynamic/hybrid_analysis.py` | Hybrid Analysis API docs; endpoint `POST /api/v2/submit`, `GET /api/v2/report/<id>/state|summary`, header `api-key`, UA `Falcon Sandbox`, multipart `environmentId` 140/330/... |
 
 Both exhaust on `No Internet` (2 s probe to `8.8.8.8:53`) and never block a
-run on their absence. Keys live in `config/.env`
-(`VIRUSTOTAL_API_KEY`, `HYBRID_ANALYSIS_API_KEY`; template in `config/.env.example`).
+run on their absence. Keys live in `~/.corebytes/.env`
+(`VIRUSTOTAL_API_KEY`, `HYBRID_ANALYSIS_API_KEY`; the checkout fallback is
+`src/corebytes/config/.env`, template `src/corebytes/config/.env.example`).
 
 ---
 

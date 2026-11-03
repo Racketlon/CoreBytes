@@ -4,17 +4,40 @@ Interactive malware analysis tool that detects and decodes hidden shellcode in P
 
 ## Prerequisites
 
-- Python 3.14
+- Python 3.14 for a source checkout (runtime build target; the shipped
+  executable bundles its own Python, `pyproject.toml` requires `>=3.11`)
 - [UV package manager](https://docs.astral.sh/uv/getting-started/installation/)
-- [bubblewrap](https://github.com/containers/bubblewrap) for the local sandbox
+  (source builds only)
+- [bubblewrap](https://github.com/containers/bubblewrap) + `strace` for the
+  local sandbox
+- [Ollama](https://ollama.com/) (optional, for AI verdicts)
 
 See [docs/Prerequisites.md](docs/Prerequisites.md) for detailed install instructions.
 
 ## Installation
 
-CoreBytes is installed via a simple shell script. Follow the installation instructions provided with the software to set up the environment and binaries.
+### Linux release (recommended)
 
-If you are a developer and wish to install from source:
+Grab **only** `corebytes-installer.tar.gz` from the Releases page — it
+already contains the `README.md`, `install_corebytes.sh` and the bundled
+binary:
+
+```bash
+mkdir corebytes && cd corebytes
+# download corebytes-installer.tar.gz here
+tar -xzf corebytes-installer.tar.gz
+chmod +x install_corebytes.sh
+./install_corebytes.sh
+```
+
+The installer copies the bundled binary into `~/.local/lib/corebytes`,
+symlinks it into `~/.local/bin/corebytes`, installs `strace` (and
+optionally Ollama + the `gemma3:1b` model), and runs `corebytes --setup` to
+store your VirusTotal / Hybrid Analysis keys. Then open a new shell and run
+`corebytes`.
+
+### From source (developers)
+
 ```bash
 git clone https://github.com/Racketlon/CoreBytes.git
 cd CoreBytes
@@ -35,7 +58,7 @@ uv run corebytes /path/to/malware.elf
 uv run corebytes sample.elf -- -v
 ```
 
-Useful flags: `--no-vt` (skip VirusTotal), `--no-ha` (skip Hybrid Analysis), `-y` (detonate without the confirmation prompt), `--no-cache`, `--long-ai`, `--policy` / `--show-policy` (sandbox policy editor), `--ps` (list background instances), `--kill` (terminate instance), `--cleanup` (remove finished instances), and `--setup` (configure API keys). See the [Analysis Guide](docs/CoreBytes-Analysis-Guide.md) for the full how-to.
+Useful flags: `--no-vt` / `--skip-osint` (skip VirusTotal), `--no-ha` / `--skip-dynamic` (skip Hybrid Analysis), `--no-cache`, `--long-ai` / `--verbose-ai`, `--policy` / `--show-policy` (sandbox policy editor), `--debug` (live syscall trace), `--log` (write the run transcript), `--background` / `-b` (detached run), `--ps` (list background instances), `--check` (instance status/evidence report), `--kill` (terminate instance), `--cleanup` (remove finished instances), and `--setup` (configure API keys). There is no automatic "yes" flag: the detonation always asks for confirmation, so a script cannot answer on its own. See the [Analysis Guide](docs/CoreBytes-Analysis-Guide.md) for the full how-to.
 
 ## Analysis Pipeline
 

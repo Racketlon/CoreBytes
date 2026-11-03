@@ -1,4 +1,4 @@
-# gui: the PySide6 shell (`gui/app.py`)
+# gui: the PySide6 shell (`gui/main.py`)
 
 Status: **explicitly not wired** — the desktop shell ships as an optional
 extra (`pyproject`'s `[project.optional-dependencies] gui = ["PySide6"]`)

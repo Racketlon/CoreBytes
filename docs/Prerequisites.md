@@ -4,9 +4,11 @@ Install these once and CoreBytes runs end to end on a Linux machine.
 Everything is free/open source and runs **fully local** - no malware cloud, no
 telemetry, no sample ever leaves the machine.
 
-## 1. Python 3.14
+## 1. Python 3.14 (source builds)
 
-CoreBytes targets Python 3.14. Install it from the
+The shipped Linux release bundles its own Python, so end users do not need
+this. A source checkout targets Python 3.14 (`pyproject.toml` requires
+`>=3.11`); install it from the
 [official Python website](https://www.python.org/downloads/) or from your
 distribution:
 

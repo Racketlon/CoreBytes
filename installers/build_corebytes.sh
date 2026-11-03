@@ -14,7 +14,12 @@ uv run pyinstaller --noconfirm --onedir --name corebytes \
   src/corebytes/cli/main.py
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# The collected package must never ship the developer's dotenv: the user's
+# keys belong in ~/.corebytes/.env (written by --setup), not in the bundle.
+find dist/corebytes -name ".env" -type f -delete
+find dist/corebytes -type d -name "__pycache__" -prune -exec rm -rf {} +
 cp "${SCRIPT_DIR}/install_corebytes.sh" dist/install_corebytes.sh
+cp "${SCRIPT_DIR}/../README.md" dist/README.md
 chmod +x dist/install_corebytes.sh
-tar -czf dist/corebytes-installer.tar.gz -C dist corebytes install_corebytes.sh
+tar -czf dist/corebytes-installer.tar.gz -C dist corebytes install_corebytes.sh README.md
 echo "Installer archive: dist/corebytes-installer.tar.gz"

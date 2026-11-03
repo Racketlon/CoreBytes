@@ -51,7 +51,11 @@ class Policy:
         network: "none" blocks all network, "host" shares the host network.
         fs_read: Host paths the program may read (read-only inside).
         fs_write: Host paths the program may change (read-write inside).
-        home_mode: "persistent" keeps the per-app home, "tmpfs" throws it away.
+        home_mode: "persistent" keeps the home across runs - for trusted
+            programs (app/browser) that is the user's real home, so apps
+            find their config in ~/.config exactly like on the host; an
+            untrusted detonate run stays with its private per-policy
+            home. "tmpfs" throws the home away after the run.
         gui: Expose the X11/Wayland socket and the GPU device.
         audio: Expose the PipeWire/PulseAudio socket.
         dbus: Expose a filtered session bus instead of the raw host bus.

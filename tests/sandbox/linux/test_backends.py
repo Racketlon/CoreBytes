@@ -5,6 +5,8 @@ We test that the bubblewrap command carries the isolation flags, the
 private filesystem view, the network and seccomp switches.
 """
 
+from pathlib import Path
+
 from corebytes.sandbox.linux import backends
 from corebytes.sandbox.linux.policy import default_policy
 
@@ -95,16 +97,38 @@ class TestBwrapCommand:
         assert "--dir" in command
         assert not (tmp_path / "h1").exists()
 
-    def test_persistent_home_is_bound_from_the_host(self, monkeypatch, tmp_path):
+    def test_persistent_app_home_is_the_real_user_home(self):
         """
-        A persistent home is a real host folder bound into the sandbox.
+        A persistent app home is the user's real home, bound at its own path.
+
+        Trusted programs (app/browser) keep their state in ~/.config, so
+        the persistent home must be the actual home folder - and it must
+        keep its host path inside the sandbox, otherwise apps would hunt
+        for their config under a made-up home.
         """
-        monkeypatch.setattr(backends.filesystem, "APPS_DIR", tmp_path)
         command = backends.build_bwrap_command(
             default_policy("app", name="h2"), "/bin/echo", []
         )
-        assert (tmp_path / "h2").exists()
-        assert str(tmp_path / "h2") in command
+        real_home = str(Path.home())
+        assert command[command.index("--bind") + 1] == real_home
+        assert command[command.index("--bind") + 2] == real_home
+
+    def test_persistent_detonate_home_stays_private(self, monkeypatch, tmp_path):
+        """
+        An untrusted persistent home is never the user's real home.
+
+        The detonate intent keeps a private per-policy folder under
+        APPS_DIR appearing as /home/corebytes - the blank-life property
+        behaviour analysis depends on survives even a hand-edited TOML
+        that sets home_mode = "persistent" for a sample.
+        """
+        monkeypatch.setattr(backends.filesystem, "APPS_DIR", tmp_path)
+        policy = default_policy("detonate", name="h3")
+        policy.home_mode = "persistent"
+        command = backends.build_bwrap_command(policy, "/bin/echo", [])
+        assert command[command.index("--bind") + 2] == "/home/corebytes"
+        assert str(tmp_path / "h3") in command
+        assert str(tmp_path / "h3") != str(Path.home())
 
     def test_read_and_write_grants_are_mounted(self, tmp_path):
         """

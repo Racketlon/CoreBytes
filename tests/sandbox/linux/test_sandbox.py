@@ -69,7 +69,12 @@ class TestLinuxSandboxRun:
 
     def test_host_home_secret_stays_invisible(self, tmp_path):
         """
-        A file in the real home directory cannot be read inside the sandbox.
+        A file in the real home cannot be read by an untrusted detonate run.
+
+        The detonate intent never gets the real user home: even a
+        hand-edited persistent sheet keeps the private per-policy folder
+        as its home, so the sample's blank life stays blank and host
+        secrets (state, keys, ~/.config) stay outside the fence.
         """
         secret = Path.home() / ".corebytes-test-secret"
         secret.write_text("top-secret-value")
@@ -79,10 +84,10 @@ class TestLinuxSandboxRun:
                 f"p = pathlib.Path({str(secret)!r})\n"
                 "print('READ', p.read_text()) if p.exists() else print('INVISIBLE')\n"
             )
+            policy = default_policy("detonate", name="r2")
+            policy.home_mode = "persistent"  # hostile TOML edit must not help
             sandbox = LinuxSandbox()
-            result = sandbox.run(
-                Path(PYTHON), ["-c", probe], default_policy("app", name="r2")
-            )
+            result = sandbox.run(Path(PYTHON), ["-c", probe], policy)
             assert "top-secret-value" not in result.output
             assert "INVISIBLE" in result.output
         finally:

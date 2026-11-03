@@ -8,7 +8,7 @@ The layer that answers "what does the detonated sample see?".
 |---|---|---|
 | `/usr`, `/lib`, `/lib64`, `/bin`, `/sbin` | read-only (`SANDBOX_RUNTIME_ROOTS`) | the sample must run, not install |
 | `/etc` | read-only, minus a 24-entry allow cut (`SANDBOX_ETC_ALLOW`) | config visibility without credential files |
-| `$HOME` | *new*, empty (via `--tmpfs`), or read-only remap (per policy) | no participation in the analyst's real home |
+| `$HOME` | *new*, empty (`--tmpfs`) for detonate; for a persistent **app/browser** the real user home bound at its own host path so `~/.config` resolves identically; a hostile `persistent` detonate TOML still gets the private per-policy folder, never the real home | user's real settings stay reachable for trusted tools, untrusted samples keep their blank life |
 | `/tmp` | private tmpfs, per run | the classic dropzone, isolated |
 | `/dev` | `null` + `urandom` + `random` only | no device tree, no `kmsg`, no listeners |
 | `/proc` | fresh procfs | `ps`-style fake states reveal nothing of the host |

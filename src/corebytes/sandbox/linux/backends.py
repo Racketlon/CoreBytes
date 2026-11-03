@@ -12,6 +12,7 @@ Resource caps are never applied here; they belong to limits.py.
 import os
 from pathlib import Path
 
+from corebytes.config.configs import LINUX_SANDBOX_HOME_FOLDER
 from corebytes.config.constants import RUNTIME_DIR
 from corebytes.sandbox.linux import filesystem
 from corebytes.sandbox.linux.policy import Policy
@@ -75,7 +76,7 @@ def build_bwrap_command(
 
     command += _bwrap_runtime_view(policy)
 
-    environment = _base_environment()
+    environment = _base_environment(str(filesystem.sandbox_home_view(policy)))
     command += ["--tmpfs", RUNTIME_DIR]
     if policy.gui:
         _grant_gui(command, environment)
@@ -122,8 +123,11 @@ def _bwrap_runtime_view(policy: Policy) -> list[str]:
     for path in filesystem.runtime_readonly_paths():
         parts += ["--ro-bind-try", path, path]
 
-    home = filesystem.sandbox_home(policy.name)
-    if policy.home_mode == "persistent":
+    home = filesystem.resolve_home(policy)
+    # A real persistent home (trusted app/browser) owns the user's actual
+    # home directory and keeps its host path; a private per-policy folder
+    # is prepared and appears inside as /home/corebytes.
+    if policy.home_mode == "persistent" and str(home) != str(Path.home()):
         home.mkdir(parents=True, exist_ok=True)
         os.chmod(home, 0o700)
 
@@ -139,7 +143,7 @@ def _bwrap_runtime_view(policy: Policy) -> list[str]:
             # its real folders.
             parts += filesystem.honeypot_arguments()
     else:
-        parts += ["--bind", str(home), "/home/corebytes"]
+        parts += ["--bind", str(home), str(filesystem.sandbox_home_view(policy))]
 
     for path in policy.fs_read:
         parts += filesystem.bind_arguments(path, writable=False)
@@ -149,16 +153,21 @@ def _bwrap_runtime_view(policy: Policy) -> list[str]:
     return parts
 
 
-def _base_environment() -> dict[str, str]:
+def _base_environment(home: str = LINUX_SANDBOX_HOME_FOLDER) -> dict[str, str]:
     """
     Build a clean environment for the sandboxed program.
+
+    Args:
+        home (str): The in-sandbox home path; the real user home keeps
+            its host path, every ephemeral/private home is the standard
+            /home/corebytes named by LINUX_SANDBOX_HOME_FOLDER.
 
     Returns:
         dict[str, str]: The environment variables to set.
     """
     environment = {
         "PATH": "/usr/local/bin:/usr/bin:/bin",
-        "HOME": "/home/corebytes",
+        "HOME": home,
         "TERM": "xterm-256color",
         "XDG_RUNTIME_DIR": RUNTIME_DIR,
     }

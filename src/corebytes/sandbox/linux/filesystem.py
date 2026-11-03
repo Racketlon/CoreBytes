@@ -23,8 +23,13 @@ user can tune them without touching the engine.
 from pathlib import Path
 
 from corebytes.config import configs
-from corebytes.config.configs import SANDBOX_ETC_ALLOW, SANDBOX_RUNTIME_ROOTS
+from corebytes.config.configs import (
+    LINUX_SANDBOX_HOME_FOLDER,
+    SANDBOX_ETC_ALLOW,
+    SANDBOX_RUNTIME_ROOTS,
+)
 from corebytes.config.constants import APPS_DIR
+from corebytes.sandbox.linux.policy import Policy
 
 
 def runtime_readonly_paths() -> list[str]:
@@ -45,7 +50,7 @@ def runtime_readonly_paths() -> list[str]:
 
 def sandbox_home(name: str) -> Path:
     """
-    Return the host folder used as the private home for one policy.
+    Return the private per-policy home folder under APPS_DIR.
 
     Args:
         name (str): The policy name, used as the folder name.
@@ -54,6 +59,52 @@ def sandbox_home(name: str) -> Path:
         Path: The per-app home directory under APPS_DIR.
     """
     return APPS_DIR / name
+
+
+def resolve_home(policy: Policy) -> Path:
+    """
+    Resolve the host folder that backs a policy's sandbox home.
+
+    A persistent home for a trusted program (app/browser intent) is the
+    user's *real* home: GUI tools such as Zed or Firefox keep their state
+    in ``~/.config/...``, so a blank per-policy folder would start every
+    run without the user's settings and apps would hunt for config that
+    does not exist. The host folder is bound at its own host path, so
+    config paths inside the sandbox resolve exactly like on the host.
+
+    An untrusted program never sees that: the detonate intent keeps its
+    private per-policy home (and the default detonate sheet is tmpfs
+    anyway), so behaviour analysis stays blank-life regardless of what
+    the policy names alongside the real home would suggest.
+
+    Args:
+        policy (Policy): The policy whose home mode and intent apply.
+
+    Returns:
+        Path: The host folder to bind as the sandbox home.
+    """
+    if policy.home_mode == "persistent" and policy.intent in ("app", "browser"):
+        return Path.home()
+    return sandbox_home(policy.name)
+
+
+def sandbox_home_view(policy: Policy) -> Path:
+    """
+    Return the path the resolved home appears at inside the sandbox.
+
+    The real user home keeps its own host path (the apps' stored config
+    paths then match the host), every private or ephemeral home shows up
+    as the standard ``/home/corebytes``.
+
+    Args:
+        policy (Policy): The policy whose home mode and intent apply.
+
+    Returns:
+        Path: The in-sandbox mount point of the resolved home.
+    """
+    if policy.home_mode == "persistent" and policy.intent in ("app", "browser"):
+        return resolve_home(policy)
+    return Path(LINUX_SANDBOX_HOME_FOLDER)
 
 
 def honeypot_folder() -> Path:

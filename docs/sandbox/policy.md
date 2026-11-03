@@ -14,7 +14,7 @@ backends module (`docs/sandbox/backends.md`) builds the command.
 | `network` | `"none"` blocks all network, `"host"` shares the host network |
 | `fs_read` | host paths the program may read (read-only inside) |
 | `fs_write` | host paths the program may change (writable inside) |
-| `home_mode` | `"tmpfs"` = ephemeral home thrown away after the run, `"persistent"` = kept per app |
+| `home_mode` | `"tmpfs"` = ephemeral home thrown away after the run, `"persistent"` = real user home for app/browser (config in `~/.config` resolves like on the host), private per-policy home for detonate |
 | `gui` | expose the X11/Wayland sockets and the GPU device |
 | `audio` | expose the PipeWire/PulseAudio socket |
 | `dbus` | expose a filtered session bus instead of the raw host one |

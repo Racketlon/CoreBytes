@@ -6,9 +6,14 @@ and hands over to the pipeline. Every collaborator is replaced with a
 recorder so the tests assert the wiring and the exit codes.
 """
 
+import json
+import signal
+import sys
+
 import pytest
 
 import corebytes.cli.main as main
+from corebytes.config.constants import WORKER_ENV
 from corebytes.cli.main import main as run_main
 
 _UNSET = object()
@@ -71,6 +76,27 @@ def _real_file(tmp_path):
 
 class TestMain:
     """Tests for the main() entry point."""
+
+    def test_worker_env_dispatches_before_argparse(self, monkeypatch):
+        """The frozen worker dispatch is an env var, never a CLI argument."""
+        monkeypatch.setenv(WORKER_ENV, "1")
+        monkeypatch.setattr(sys, "argv", ["corebytes", "--file", "sample.bin"])
+        seen = []
+
+        def fake_worker(argv):
+            seen.append(argv)
+            return 0
+
+        monkeypatch.setattr("corebytes.sandbox.background.run_worker", fake_worker)
+        parse_args = Recorder(_args())
+        monkeypatch.setattr(main, "parse_args", parse_args)
+
+        with pytest.raises(SystemExit) as exc:
+            run_main()
+
+        assert exc.value.code == 0
+        assert seen == [["--file", "sample.bin"]]
+        assert parse_args.calls == []
 
     def test_happy_path_hands_over_to_pipeline(self, capture, monkeypatch, tmp_path):
         """A valid, compatible file is passed to the pipeline."""
@@ -149,3 +175,48 @@ class TestMain:
         capture(main)
         run_main()
         assert harness.human_gate.calls == []
+
+
+class TestKillGuards:
+    """--kill must not be a confused deputy for a planted meta.json."""
+
+    def _meta(self, root, name, pid):
+        folder = root / name
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "meta.json").write_text(json.dumps({"pid": pid, "status": "running"}))
+        return folder
+
+    def test_name_must_stay_inside_the_registry(self, monkeypatch, tmp_path, capsys):
+        apps = tmp_path / "apps"
+        outside = self._meta(tmp_path, "outside", 4242)
+        assert outside.parent == tmp_path
+        monkeypatch.setattr(main, "APPS_DIR", apps)
+        sent = []
+        monkeypatch.setattr(main.os, "kill", lambda pid, sig: sent.append((pid, sig)))
+        assert main.kill_instance("../outside") == 1
+        assert sent == []
+        assert "Invalid background instance name" in capsys.readouterr().out
+
+    def test_foreign_pid_is_refused(self, monkeypatch, tmp_path, capsys):
+        apps = tmp_path / "apps"
+        self._meta(apps, "evil", 4242)
+        monkeypatch.setattr(main, "APPS_DIR", apps)
+        monkeypatch.setattr(main, "pid_alive", lambda pid: True)
+        monkeypatch.setattr(main, "is_corebytes_worker", lambda pid: False)
+        sent = []
+        monkeypatch.setattr(main.os, "kill", lambda pid, sig: sent.append((pid, sig)))
+        assert main.kill_instance("evil") == 1
+        assert sent == []
+        assert "does not belong to a CoreBytes worker" in capsys.readouterr().out
+
+    def test_worker_gets_term_then_kill(self, monkeypatch, tmp_path):
+        apps = tmp_path / "apps"
+        self._meta(apps, "good", 4242)
+        monkeypatch.setattr(main, "APPS_DIR", apps)
+        monkeypatch.setattr(main, "pid_alive", lambda pid: True)
+        monkeypatch.setattr(main, "is_corebytes_worker", lambda pid: True)
+        monkeypatch.setattr(main.time, "sleep", lambda _seconds: None)
+        sent = []
+        monkeypatch.setattr(main.os, "kill", lambda pid, sig: sent.append((pid, sig)))
+        assert main.kill_instance("good") == 0
+        assert sent == [(4242, signal.SIGTERM), (4242, signal.SIGKILL)]

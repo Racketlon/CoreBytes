@@ -54,6 +54,7 @@ from corebytes.osint.virustotal import VirusTotal
 
 # Sandbox
 from corebytes.sandbox.handler import SandboxHandler
+from corebytes.sandbox.result import SandboxResult
 
 # Utils
 from corebytes.utils.hashing import Hashing
@@ -85,6 +86,10 @@ class Engine:
         self.env = Env()
 
         self.last_sandbox_output: str = ""
+        # The full SandboxResult of the last sandbox run, kept beside
+        # the bare exit code so the CLI can report a monitor stop and a
+        # policy timeout as two different endings. None until one runs.
+        self.sandbox_result: SandboxResult | None = None
 
         self.virustotal = VirusTotal()
 
@@ -563,4 +568,5 @@ class Engine:
             file_path=file_path, argv=argv, trace_consumer=trace_consumer
         )
         self.last_sandbox_output = sandbox_handler.last_output
+        self.sandbox_result = getattr(sandbox_handler, "last_result", None)
         return code

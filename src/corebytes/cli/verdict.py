@@ -322,7 +322,7 @@ def osint_statement(osint_result) -> str | None:
     def _count(key: str) -> int:
         try:
             return int(osint_result[0].get(key, 0))
-        except TypeError, ValueError:
+        except (TypeError, ValueError):
             return 0
 
     malicious, suspicious = _count("malicious"), _count("suspicious")

@@ -19,3 +19,12 @@ dist/
 
 # Building .msi
 .wix/
+
+# Windows installer build kit (binaries fetched per-build, never committed)
+installers/assets/build-wheels/
+installers/assets/*.tar.gz
+installers/assets/*.exe
+installers/assets/*.zip
+dist/corebytes-installer-windows.zip
+buildpy/
+.venv-build/

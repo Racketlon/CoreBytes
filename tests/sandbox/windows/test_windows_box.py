@@ -1,0 +1,402 @@
+"""
+Tests for the Windows Sandboxie box module.
+
+The box command construction and the ini bookkeeping are tested as pure
+operations; every subprocess call is faked, so the tests never touch a
+real Sandboxie install (the same policy the bwrap backend tests follow).
+"""
+
+import subprocess as std_subprocess
+from pathlib import Path
+
+import pytest
+
+from corebytes.config import configs
+from corebytes.sandbox.windows import box
+from corebytes.sandbox.windows.box import (
+    SandboxieMissing,
+    box_name,
+    build_start_command,
+    ensure_box,
+    find_start_exe,
+    plant_honeypots,
+)
+
+
+class TestDiscovery:
+    def test_first_existing_candidate_wins(self, tmp_path):
+        fake = tmp_path / "Start.exe"
+        fake.write_text("binary")
+        missing = tmp_path / "Elsewhere" / "Start.exe"
+        assert find_start_exe((missing, fake)) == fake
+
+    def test_no_install_raises_with_a_honest_message(self):
+        with pytest.raises(SandboxieMissing):
+            find_start_exe((Path(r"C:\not\installed\Start.exe"),))
+
+
+class TestBoxName:
+    def test_prefix_sanitation_and_digest(self):
+        # The driver's Box_IsValidName admits only A-Z a-z 0-9 _ in a
+        # section name; hyphens would make the whole ini unparseable
+        # (SBIE1405 + "Invalid box name parameter" at every launch).
+        # The digest of the full name survives the cap so two policies
+        # cannot merge into one box section.
+        digest = box.policy_fingerprint("sample-evil.exe")[:8]
+        # The readable part is clipped to leave room for the 8-hex digest
+        # inside the driver's 32-character section-name limit.
+        assert box_name("sample-evil.exe") == (
+            box.BOX_PREFIX + "sample_evil_e_" + digest
+        )
+        assert " " not in box_name("two words")
+        assert "-" not in box_name("x-y-z.exe")
+
+    def test_shared_prefix_does_not_merge_boxes(self):
+        # Parallel detonations: two names sharing the first 22 characters
+        # used to truncate to the same box and let one run rewrite the
+        # other's network wall / terminate its processes.
+        a = box_name("malware_" + "A" * 22 + "XX")
+        b = box_name("malware_" + "A" * 22 + "YY")
+        assert a != b
+        assert len(a) <= box.BOX_NAME_MAX and len(b) <= box.BOX_NAME_MAX
+
+    def test_name_is_capped(self):
+        assert len(box_name("a" * 80)) <= box.BOX_NAME_MAX
+
+
+class TestBoxedImagePaths:
+    def test_boxed_copy_path_shape(self, monkeypatch):
+        # The boxed image is the sample's launch path re-rooted into
+        # the box's file tree: C:\Sandbox\<user>\<box>\Drive\<drive>.
+        # The trace tail needs this spelling or the sample's own
+        # process-create never joins the ancestry tree.
+        monkeypatch.setattr(box.getpass, "getuser", lambda: "slanp")
+        seeds = box.boxed_image_paths(
+            r"C:\Users\slanp\Downloads\Malware\abc\abc.exe",
+            "corebytes_sample_abc",
+        )
+        assert seeds == (
+            r"C:\Sandbox\slanp\corebytes_sample_abc\Drive\C"
+            r"\Users\slanp\Downloads\Malware\abc\abc.exe".lower(),
+        )
+
+    def test_unc_path_yields_no_seed(self):
+        assert box.boxed_image_paths(r"\\server\share\x.exe", "corebytes_x") == ()
+
+    def test_empty_drive_yields_no_seed(self):
+        assert box.boxed_image_paths("x.exe", "corebytes_x") == ()
+
+
+class TestIni:
+    def _fake_config(self, monkeypatch, tmp_path, existing: str = ""):
+        ini = tmp_path / "Sandboxie.ini"
+        ini.write_text(existing, encoding="utf-8")
+        monkeypatch.setattr(box, "find_config_folder", lambda folder=None: tmp_path)
+        runs: list[list[str]] = []
+
+        def fake_run(command, *args, **kwargs):
+            runs.append(list(command))
+            return type(
+                "Completed", (), {"returncode": 0, "stdout": b"", "stderr": b""}
+            )
+
+        monkeypatch.setattr(box.subprocess, "run", fake_run)
+        monkeypatch.setattr(
+            box, "find_start_exe", lambda candidates=None: tmp_path / "Start.exe"
+        )
+        return ini, runs
+
+    def test_missing_section_is_appended_and_reloaded(self, monkeypatch, tmp_path):
+        ini, runs = self._fake_config(monkeypatch, tmp_path, "[DefaultBox]\n")
+        created = ensure_box("corebytes-sample-x", offline=True, auto_delete=True)
+        assert created is True
+        text = ini.read_text(encoding="utf-8")
+        assert "[corebytes-sample-x]" in text
+        assert box.BOX_OFFLINE_LINE in text
+        assert "AutoDelete=y" in text
+        # DropAdminRights is deliberately off by default: on the
+        # benchmark Windows build its settings value hangs the boxed
+        # spawn inside the launcher handshake (see box.DROP_ADMIN_
+        # RIGHTS); confinement does not depend on it.
+        assert "DropAdminRights" not in text
+        # Enabled=y must be present: the driver's Conf_IsBoxEnabled
+        # treats a section without it as an unenabled box and Start.exe
+        # then fails the launch with "Invalid box name parameter".
+        assert "Enabled=y" in text
+        # /reload is what makes the driver see a new section, and it is
+        # triggered through the resolved Start.exe only.
+        assert runs and runs[0][0].endswith("Start.exe") and runs[0][1:] == ["/reload"]
+
+    def test_new_section_has_no_policy_comment(self, monkeypatch, tmp_path):
+        # Sandboxie on the FLARE-VM rejected even a ";" line above the
+        # header with SBIE1405. Ownership now lives in the hashed box
+        # name; the ini must only contain settings and the old managed
+        # marker comment that was always accepted.
+        ini, _runs = self._fake_config(monkeypatch, tmp_path, "[DefaultBox]\n")
+        ensure_box("corebytes-new-box", offline=True, auto_delete=True)
+        text = ini.read_text(encoding="utf-8")
+        assert "CoreBytes policy" not in text
+        assert ";" not in text.split("[corebytes-new-box]", 1)[1]
+
+    def test_existing_section_is_left_untouched(self, monkeypatch, tmp_path):
+        original = (
+            "[DefaultBox]\n\n[corebytes-sample-x]\nEnabled=y\n"
+            + box.BOX_OFFLINE_LINE
+            + "\nTrustedUser=me\n"
+        )
+        ini, runs = self._fake_config(monkeypatch, tmp_path, original)
+        created = ensure_box("corebytes-sample-x", offline=True, auto_delete=True)
+        assert created is False
+        assert ini.read_text(encoding="utf-8") == original
+        # A stable box must not cause a /reload storm on every run.
+        assert runs == []
+
+    def test_open_box_gets_the_network_wall_for_an_offline_policy(
+        self, monkeypatch, tmp_path
+    ):
+        # network "none" means the wall: a box created before the
+        # policy was tightened (or by an older build, whose offline
+        # mapping never fired) must not keep running with full
+        # network access. The repair injects the wall and reloads.
+        original = "[DefaultBox]\n\n[corebytes-sample-x]\nEnabled=y\nTrustedUser=me\n"
+        ini, runs = self._fake_config(monkeypatch, tmp_path, original)
+        created = ensure_box("corebytes-sample-x", offline=True, auto_delete=True)
+        assert created is False
+        text = ini.read_text(encoding="utf-8")
+        assert box.BOX_OFFLINE_LINE in text
+        assert "TrustedUser=me" in text
+        assert runs and runs[0][1:] == ["/reload"]
+
+    def test_walled_box_loses_the_wall_for_a_host_policy(self, monkeypatch, tmp_path):
+        original = (
+            "[DefaultBox]\n\n[corebytes-sample-x]\nEnabled=y\n"
+            + box.BOX_OFFLINE_LINE
+            + "\n"
+        )
+        ini, runs = self._fake_config(monkeypatch, tmp_path, original)
+        created = ensure_box("corebytes-sample-x", offline=False, auto_delete=True)
+        assert created is False
+        text = ini.read_text(encoding="utf-8")
+        assert box.BOX_OFFLINE_LINE not in text
+        assert "Enabled=y" in text
+        assert runs and runs[0][1:] == ["/reload"]
+
+    def test_legacy_section_gets_enabled_line_patched_in(self, monkeypatch, tmp_path):
+        # Box sections created before Enabled=y became a base setting
+        # are dead boxes: the driver's Conf_IsBoxEnabled rejects them
+        # at every launch ("Invalid box name parameter"). Exactly the
+        # Enabled line is repaired - the user's lines stay untouched.
+        original = "[DefaultBox]\n\n[corebytes-sample-x]\nTrustedUser=me\n"
+        ini, runs = self._fake_config(monkeypatch, tmp_path, original)
+        created = ensure_box("corebytes-sample-x", offline=True, auto_delete=True)
+        assert created is False
+        text = ini.read_text(encoding="utf-8")
+        lines = text.splitlines()
+        header = lines.index("[corebytes-sample-x]")
+        assert lines[header + 2] == "Enabled=y" or "Enabled=y" in text
+        assert "TrustedUser=me" in text
+        # The offline wall is repaired in the same pass: a legacy box
+        # must not stay open under a network-none policy.
+        assert "AutoDelete" not in text and box.BOX_OFFLINE_LINE in text
+        assert runs and runs[0][0].endswith("Start.exe") and runs[0][1:] == ["/reload"]
+
+    def test_launch_bricking_drop_admin_rights_line_is_stripped(
+        self, monkeypatch, tmp_path
+    ):
+        # The 5.74.0 on Windows-26200 wedge: a box section with
+        # DropAdminRights=y never starts its boxed process. The line
+        # leaves CoreBytes box sections symmetrically (same reload, no
+        # user box is touched) and comes back when the switch flips.
+        original = (
+            "[DefaultBox]\n\n"
+            "[corebytes-sample-x]\n"
+            "Enabled=y\n"
+            "DropAdminRights=y\n"
+            "TrustedUser=me\n\n"
+            "[DefaultBox2]\n"
+            "DropAdminRights=y\n"
+        )
+        ini, runs = self._fake_config(monkeypatch, tmp_path, original)
+        created = ensure_box("corebytes-sample-x", offline=True, auto_delete=True)
+        assert created is False
+        text = ini.read_text(encoding="utf-8")
+        # Only the DefaultBox2 user line keeps DropAdminRights; the
+        # CoreBytes box lost its copy, keeps Enabled=y, its own user
+        # lines and (this policy is offline) the network wall.
+        assert text.count("DropAdminRights=y") == 1
+        assert (
+            "[corebytes-sample-x]\n"
+            + box.BOX_OFFLINE_LINE
+            + "\nEnabled=y\nTrustedUser=me"
+            in text
+        )
+        assert runs and runs[0][1:] == ["/reload"]
+
+        # Sections the caller never named (a user box, DefaultBox)
+        # stay untouched.
+        monkeypatch.setattr(box, "DROP_ADMIN_RIGHTS", True)
+        ensure_box("corebytes-sample-x", offline=False, auto_delete=False)
+        text = ini.read_text(encoding="utf-8")
+        assert "[DefaultBox2]" in text and "DropAdminRights=y" in text
+
+    def test_persistent_box_gets_no_autodelete(self, monkeypatch, tmp_path):
+        ini, _runs = self._fake_config(monkeypatch, tmp_path, "[DefaultBox]\n")
+        ensure_box("corebytes-app", offline=False, auto_delete=False)
+        text = ini.read_text(encoding="utf-8")
+        assert "AutoDelete" not in text
+        assert box.BOX_OFFLINE_LINE not in text
+
+
+class TestHoneypotPlanting:
+    """The decoys must exist in the box view or the detector is dead."""
+
+    def test_decoys_land_in_the_box_profile_view(self, tmp_path):
+        planted = plant_honeypots(
+            "corebytes-sample-x", copy_roots=(tmp_path / "Sandbox",)
+        )
+        assert planted, "no root was usable - the detector could never fire"
+        decoy_names = {p.rsplit("/", 1)[-1] for p in configs.SANDBOX_HONEYPOT_FILES}
+        for path in planted:
+            # The profile mapping is user\current\<profile path>: the
+            # sample sees Documents\..., the host profile never does.
+            assert "user" in path.parts and "current" in path.parts
+            assert path.name in decoy_names
+            assert path.read_text(encoding="utf-8") == configs.SANDBOX_HONEYPOT_CONTENT
+
+    def test_unusable_roots_answer_empty_not_raise(self):
+        blocked = Path("/proc/corebytes-cannot-write-here")
+        assert plant_honeypots("corebytes-sample-x", copy_roots=(blocked,)) == []
+
+    def test_second_root_is_tried(self, tmp_path):
+        blocked = Path("/proc/corebytes-cannot-write-here")
+        planted = plant_honeypots(
+            "corebytes-sample-x", copy_roots=(blocked, tmp_path / "Sandbox")
+        )
+        assert planted
+
+
+class TestCommand:
+    def test_start_command_shape(self, tmp_path):
+        start = Path(r"C:\Program Files\Sandboxie-Plus\Start.exe")
+        command = build_start_command(
+            start, "corebytes-x", r"C:\Malware\s.exe", ["--x"]
+        )
+        # No cmd wrapper: cmd quoting plus an output redirection
+        # deadlocks the sandboxed console plumbing (verified on the VM
+        # with 5.73.8 and 5.74.0); the caller hands Popen the redirect
+        # file handle instead.
+        assert command[0] == str(start)
+        assert "/box:corebytes-x" in command
+        # No /wait on purpose: its completion signal wedges for every
+        # launch after the first on the benchmark Windows build (the
+        # boxed process then never even starts); the watch loop polls
+        # /listpids instead (see sandbox._run_watched).
+        assert "/silent" in command
+        assert "/wait" not in command
+        assert r"C:\Malware\s.exe" in command
+        assert "--x" in command
+        assert "cmd" not in command and ">" not in command
+
+    @pytest.mark.parametrize(
+        "command_tail",
+        [["/terminate"], ["delete_sandbox_silent"]],
+    )
+    def test_kill_and_cleanup_go_through_start(
+        self, monkeypatch, tmp_path, command_tail
+    ):
+        monkeypatch.setattr(
+            box, "find_start_exe", lambda candidates=None: tmp_path / "Start.exe"
+        )
+        runs: list[list[str]] = []
+
+        def fake_run(command, *args, **kwargs):
+            runs.append(list(command))
+            return type(
+                "Completed", (), {"returncode": 0, "stdout": b"", "stderr": b""}
+            )
+
+        monkeypatch.setattr(box.subprocess, "run", fake_run)
+        fake_start = tmp_path / "Start.exe"
+        fake_start.write_text("binary")
+        if command_tail[0] == "/terminate":
+            box.terminate_box("cb", fake_start)
+        else:
+            box.delete_box_contents("cb", fake_start)
+        assert runs[-1][1:] == ["/box:cb", *command_tail]
+
+    def test_list_pids_drops_the_count_line(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(
+            box, "find_start_exe", lambda candidates=None: tmp_path / "Start.exe"
+        )
+
+        def fake_run(command, *args, **kwargs):
+            return type(
+                "Completed",
+                (),
+                {"returncode": 0, "stdout": b"3\n4242\n4243\n4244\n", "stderr": b""},
+            )
+
+        monkeypatch.setattr(std_subprocess, "run", fake_run)
+        assert box.list_box_pids("cb", tmp_path / "Start.exe") == [4242, 4243, 4244]
+
+    def test_sample_only_filters_the_services_cluster(self, monkeypatch, tmp_path):
+        # /listpids on 5.74.0 totals the box services cluster that
+        # stays resident for the box lifetime (SandboxieRpcSs,
+        # SandboxieDcomLaunch, Start.exe bridges) plus pids that are
+        # already gone; the run-over oracle must see the sample's own
+        # processes only.
+        monkeypatch.setattr(
+            box, "find_start_exe", lambda candidates=None: tmp_path / "Start.exe"
+        )
+        answers = {
+            "/listpids": b"7\n3000\n4000\n5000\n6000\n",
+            "tasklist": b'"win_evil.exe","4000","\r\n"'
+            b'"Start.exe","5000","\r\n"'
+            b'"SandboxieRpcSs.exe","3000","\r\n"',
+        }
+
+        def fake_run(command, *args, **kwargs):
+            payload = (
+                answers["tasklist"]
+                if command[0] == "tasklist"
+                else answers["/listpids"]
+            )
+            return type(
+                "Completed",
+                (),
+                {"returncode": 0, "stdout": payload, "stderr": b""},
+            )
+
+        monkeypatch.setattr(std_subprocess, "run", fake_run)
+        start = tmp_path / "Start.exe"
+        # Unfiltered: the raw box list (the launch detector's old view).
+        assert box.list_box_pids("cb", start) == [3000, 4000, 5000, 6000]
+        # Sample-only: the services cluster and the dead pid drop out
+        # - pid 6000 is long gone, it has no live image.
+        assert box.list_box_pids("cb", start, sample_only=True) == [4000]
+
+    def test_sample_only_falls_back_to_the_raw_list_without_tasklist(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setattr(
+            box, "find_start_exe", lambda candidates=None: tmp_path / "Start.exe"
+        )
+        answers = [b"2\n111\n222\n", None]
+
+        def fake_run(command, *args, **kwargs):
+            if command[0] == "tasklist":
+                raise OSError("tasklist is gone")
+            payload, answers[0] = answers[0], None
+            return type(
+                "Completed",
+                (),
+                {"returncode": 0, "stdout": payload, "stderr": b""},
+            )
+
+        monkeypatch.setattr(std_subprocess, "run", fake_run)
+        # Without image evidence, an honest "stuck" beats a false
+        # "finished": the unfiltered list is returned.
+        assert box.list_box_pids("cb", tmp_path / "Start.exe", sample_only=True) == [
+            111,
+            222,
+        ]

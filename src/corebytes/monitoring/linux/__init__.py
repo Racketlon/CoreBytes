@@ -11,6 +11,7 @@ Platform folder contract:
 """
 
 from corebytes.config import configs
+from corebytes.config.configs import TRACE_FILE_SYSCALL_HEAD
 from corebytes.monitoring.base import Monitor
 from corebytes.monitoring.honeypot import HoneypotMonitor
 from corebytes.monitoring.signals import (
@@ -47,5 +48,8 @@ def detectors(intent: str = "detonate") -> list[Monitor]:
     """
     return [
         SignalMonitor(syscall_signals_for_platform("linux", intent)),
-        HoneypotMonitor(configs.SANDBOX_HONEYPOT_FILES),
+        HoneypotMonitor(
+            list(configs.SANDBOX_HONEYPOT_FILES),
+            trace_head=TRACE_FILE_SYSCALL_HEAD,
+        ),
     ]

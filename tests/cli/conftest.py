@@ -16,7 +16,8 @@ import pytest
 from rich.console import Console
 
 try:
-    import ollama
+    # Probe only: the stub below replaces the module when it is absent.
+    __import__("ollama")
 except ImportError:
     _stub = types.ModuleType("ollama")
 

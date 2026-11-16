@@ -45,11 +45,17 @@ import json
 import os
 import signal
 import shutil
+import time
 from pathlib import Path
 from corebytes.config.env import Env
 from corebytes.config.configs import SANDBOX_INSTANCE_META_NAME
-from corebytes.config.constants import APPS_DIR, TERMINAL_STATUSES
-from corebytes.sandbox.background import write_meta, pid_alive
+from corebytes.config.constants import APPS_DIR, TERMINAL_STATUSES, WORKER_ENV
+from corebytes.sandbox.background import (
+    app_folder,
+    is_corebytes_worker,
+    pid_alive,
+    write_meta,
+)
 
 
 def kill_instance(target: str) -> int:
@@ -83,7 +89,13 @@ def kill_instance(target: str) -> int:
             console.print(f"[red]No background instance with PID {pid} found.[/]")
             return 1
     else:
-        meta_path = APPS_DIR / target / SANDBOX_INSTANCE_META_NAME
+        # A name from the CLI must stay inside the instance registry: it
+        # selects both the meta file we read and the PID we signal.
+        folder = app_folder(target, APPS_DIR)
+        if folder is None:
+            console.print(f"[red]Invalid background instance name '{target}'.[/]")
+            return 1
+        meta_path = folder / SANDBOX_INSTANCE_META_NAME
         if not meta_path.is_file():
             console.print(f"[red]No such background instance '{target}'.[/]")
             return 1
@@ -97,19 +109,38 @@ def kill_instance(target: str) -> int:
             console.print(f"[red]Instance '{target}' has no recorded PID.[/]")
             return 1
     if pid_alive(pid):
+        # The registry file is writable by the same user, so a planted
+        # meta.json can name any live PID. Refuse to signal a process whose
+        # /proc identity is readable and is not a CoreBytes worker.
+        if not is_corebytes_worker(pid):
+            console.print(
+                f"[red]PID {pid} does not belong to a CoreBytes worker; "
+                "refusing to kill it.[/]"
+            )
+            return 1
         try:
             os.kill(pid, signal.SIGTERM)
         except PermissionError:
             console.print(f"[red]Permission denied sending SIGTERM to {pid}.[/]")
             return 1
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        except PermissionError:
-            console.print(f"[red]Permission denied sending SIGKILL to {pid}.[/]")
-            return 1
-        console.print(f"[green]Sent termination signals to process {pid}.[/]")
+        # Give the worker a moment to write its final meta and tear down
+        # the box. SIGKILL is the fallback for a stuck worker, not the
+        # first signal: back-to-back kills leave no chance to clean up.
+        for _ in range(10):
+            if not pid_alive(pid):
+                break
+            time.sleep(0.05)
+        if pid_alive(pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                console.print(f"[red]Permission denied sending SIGKILL to {pid}.[/]")
+                return 1
+            console.print(f"[green]Sent termination signals to process {pid}.[/]")
+        else:
+            console.print(f"[green]Stopped background process {pid}.[/]")
     else:
         console.print(f"[yellow]Process {pid} is not alive; marking as stopped.[/]")
     # Update meta
@@ -204,10 +235,10 @@ def main() -> None:
     pipeline entirely and prints the background instance overview.
     """
 
-    if "--worker" in sys.argv:
+    if os.environ.get(WORKER_ENV) == "1":
         from corebytes.sandbox.background import run_worker
 
-        sys.exit(run_worker([arg for arg in sys.argv[1:] if arg != "--worker"]))
+        sys.exit(run_worker(sys.argv[1:]))
 
     args = parse_args()
     # Handle top‑level management commands before any analysis.

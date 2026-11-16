@@ -39,7 +39,7 @@ from corebytes.config.configs import (
     SANDBOX_CONFIG_FOLDER,
     SANDBOX_INSTANCE_META_NAME,
 )
-from corebytes.config.constants import SIGNAL_NAME
+from corebytes.config.constants import APPS_DIR, SIGNAL_NAME
 from corebytes.sandbox.linux.filesystem import sandbox_home
 from corebytes.sandbox.linux.policy import describe, resolve_policy
 from corebytes.sandbox.linux.sandbox import (
@@ -60,6 +60,59 @@ def meta_path(sample_name: str) -> Path:
         Path: <apps>/<sample_name>/meta.json.
     """
     return sandbox_home(sample_name) / SANDBOX_INSTANCE_META_NAME
+
+
+def app_folder(name: str, root: Path | None = None) -> Path | None:
+    """
+    Resolve a CLI-supplied instance name to a folder inside APPS_DIR.
+
+    `corebytes --kill`, `--check` and `ps <name>` all accept a name from the
+    command line. Without containment a name like `../../other` would point
+    those commands at a meta.json outside the registry - for --kill that
+    includes a PID to signal. Names are sample names, so the folder must be
+    a direct child of APPS_DIR.
+
+    Args:
+        name (str): The app folder name from the CLI.
+        root (Path | None): The registry root to contain against. Each
+            caller passes its own APPS_DIR so tests can isolate it.
+
+    Returns:
+        Path | None: The contained folder, or None when the name escapes.
+    """
+    base = Path(root or APPS_DIR).resolve()
+    candidate = (base / name).resolve()
+    return candidate if candidate.parent == base else None
+
+
+def is_corebytes_worker(pid: int) -> bool:
+    """
+    Check that a recorded PID really belongs to a CoreBytes worker.
+
+    The registry file is writable by the user running CoreBytes, so a
+    planted meta.json can name any PID. On Linux /proc tells us what that
+    PID actually is; a worker cmdline contains either
+    `corebytes.sandbox.background` (source run) or the frozen CoreBytes
+    invocation that `_spawn_background` starts with the private
+    `WORKER_ENV` variable set. Where /proc is unavailable (or on
+    platforms without it) we cannot verify and return True - kill is
+    still an explicit user action, not an automatic response to meta.
+
+    Args:
+        pid (int): The PID recorded in the instance meta.
+
+    Returns:
+        bool: False only when the process identity is readable and is not
+            a CoreBytes worker.
+    """
+    if os.name != "posix":
+        return True
+    try:
+        raw = Path(f"/proc/{int(pid)}/cmdline").read_bytes()
+    except (OSError, ValueError):
+        return True
+    command = raw.replace(b"\x00", b" ").decode("utf-8", errors="replace").lower()
+    return "corebytes" in command
 
 
 def write_meta(path: Path, data: dict) -> None:
@@ -329,6 +382,7 @@ def run_worker(argv: list[str] | None = None) -> int:
                     f"[sandbox] backend={result.backend} limits={result.limits} "
                     f"seccomp={result.seccomp} stopped={result.stopped} "
                     f"timed_out={result.timed_out} "
+                    f"honeypots={result.honeypots_planted} "
                     f"duration={result.duration_seconds}s",
                     f"Sandbox result: {result.exit_code}",
                 ]

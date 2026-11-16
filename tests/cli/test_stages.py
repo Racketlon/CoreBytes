@@ -30,6 +30,7 @@ class FakeEngine:
         self.static_result = []
         self.dynamic_result = ["Failed"]
         self.sandbox_code = 0
+        self.sandbox_result = None
         self.last_sandbox_output = ""
         self.calls = []
 
@@ -213,6 +214,90 @@ class TestRunAiAssessment:
 
 class TestSandboxStage:
     """Tests for sandbox_stage."""
+
+    def test_result_code_gets_translated(self, capture, monkeypatch):
+        # 1073807364 (0x40010004) is the Sandboxie terminator's exit
+        # code after the policy hard-killed the run: a bare number
+        # means nothing to a reader, so the decoder adds the meaning.
+        assert stages._sandbox_result_text(stages.SANDBOXIE_KILL_EXIT_CODE) == (
+            "1073807364 (run ended by the policy timeout or monitor stop)"
+        )
+        # When the run's full result was propagated, the note names
+        # the ending exactly instead of hedging between the two.
+        assert (
+            stages._sandbox_result_text(stages.SANDBOXIE_KILL_EXIT_CODE, stopped=True)
+            == "1073807364 (monitor stopped the run)"
+        )
+        assert (
+            stages._sandbox_result_text(stages.SANDBOXIE_KILL_EXIT_CODE, timed_out=True)
+            == "1073807364 (policy timeout ended the run)"
+        )
+        # Contradictory flags fall back to the honest summary.
+        assert (
+            stages._sandbox_result_text(
+                stages.SANDBOXIE_KILL_EXIT_CODE, stopped=True, timed_out=True
+            )
+            == "1073807364 (run ended by the policy timeout or monitor stop)"
+        )
+        assert stages._sandbox_result_text(-1) == "-1 (run did not start)"
+        assert stages._sandbox_result_text(2) == "2"
+        assert stages._sandbox_result_text(None) == "n/a"
+
+    def test_sandbox_endings_read_the_engine_result(self, monkeypatch):
+        """The flags come from the engine's SandboxResult, tolerantly."""
+        from corebytes.sandbox.result import SandboxResult
+
+        engine = FakeEngine()
+        assert stages._sandbox_endings(engine) == (False, False)
+        engine.sandbox_result = SandboxResult(
+            exit_code=stages.SANDBOXIE_KILL_EXIT_CODE,
+            timed_out=True,
+            duration_seconds=30.0,
+            backend="sandboxie",
+        )
+        assert stages._sandbox_endings(engine) == (False, True)
+
+    def test_monitor_stop_names_the_ending_on_the_console(self, capture, monkeypatch):
+        """A propagated monitor stop reads as one, not as a hedge."""
+        from corebytes.sandbox.result import SandboxResult
+
+        engine, _ = _install(monkeypatch)
+        engine.sandbox_code = stages.SANDBOXIE_KILL_EXIT_CODE
+        engine.sandbox_result = SandboxResult(
+            exit_code=stages.SANDBOXIE_KILL_EXIT_CODE,
+            timed_out=False,
+            stopped=True,
+            duration_seconds=6.2,
+            backend="sandboxie",
+        )
+        monkeypatch.setattr(stages.Prompt, "ask", staticmethod(lambda *a, **k: "y"))
+        capture(stages)
+        buffer = capture(stages)
+        sandbox_stage(Path("/bin/ls"), [])
+        assert "1073807364 (monitor stopped the run)" in buffer.getvalue()
+
+    def test_translated_result_reaches_the_console(self, capture, monkeypatch):
+        engine, _ = _install(monkeypatch)
+        engine.last_sandbox_output = "ran fine"
+        engine.sandbox_code = stages.SANDBOXIE_KILL_EXIT_CODE
+        monkeypatch.setattr(stages.Prompt, "ask", staticmethod(lambda *a, **k: "y"))
+        capture(stages)
+        buffer = capture(stages)
+        sandbox_stage(Path("/bin/ls"), [])
+        assert (
+            "1073807364 (run ended by the policy timeout or monitor stop)"
+            in buffer.getvalue()
+        )
+
+    def test_trace_prefix_names_the_host_evidence_stream(self):
+        """The prefix is computed once from the host OS in constants."""
+        from corebytes.config import constants
+
+        expected = "sysmon" if constants.os.name == "nt" else "strace"
+        assert constants.TRACE_TOOL == expected
+        assert constants.TRACE_PREFIX == f"[{expected}] "
+        # stages consumes the constant, it does not recompute it.
+        assert stages.TRACE_PREFIX == constants.TRACE_PREFIX
 
     def test_acceptance_prompt_runs_the_sandbox(self, capture, monkeypatch):
         """Answering the prompt with yes runs the sandbox."""

@@ -9,6 +9,7 @@ structures that cross module boundaries.
 | environment setup | `docs/Prerequisites.md` |
 | full orchestration walkthrough with a designed sample | `docs/workflows/workflows-and-pipelines.md` |
 | deepest dive, RAW data per stage | `docs/workflows/full-trip-service-sync.md` |
+| deepest dive, the Windows box (Sandboxie/Sysmon) | `docs/workflows/full-trip-windows.md` |
 | tools/projects this is built on | `docs/references.md` |
 
 ---

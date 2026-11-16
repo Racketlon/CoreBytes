@@ -2,32 +2,44 @@
 CLI Policy Editor Module
 
 Interactive editor for the sandbox policy TOML files. Every answer is
-read as text, validated against the allowed values and collected into a
-Policy; the dataclass validation and save_policy (which loads the file
-back and compares it) refuse to store a policy the sandbox cannot use.
+read as text, validated against the allowed values and collected into
+the host platform's Policy; the dataclass validation and save_policy
+(which loads the file back and compares it) refuse to store a policy
+the sandbox cannot use.
+
+The editor is platform aware: it asks only about fields the platform's
+sandbox actually enforces. On Windows that is the shared skeleton
+(name, intent, network, home_mode, trace, timeout) - asking about dbus
+or seccomp there would write keys the Windows loader then refuses with
+"unknown keys", which crashed the next run. On Linux the full field set
+is asked.
 
 Hand editing a .toml can crash the run with an invalid file; this editor
-never saves a broken one. The command is:
+never saves a broken one and is also the recovery path: when the
+existing companion file is invalid (foreign keys, bad values), the
+editor starts from the detonate default and saving replaces the broken
+file. The command is:
 
     corebytes --policy <file>
 """
 
+import os
 from pathlib import Path
 
 from rich.prompt import IntPrompt, Prompt
 
 from corebytes.cli.context import console
 from corebytes.cli.display import show_policy
-from corebytes.sandbox.linux.policy import (
-    HOME_MODES,
-    INTENTS,
-    NETWORK_MODES,
-    SECCOMP_MODES,
-    Policy,
-    PolicyError,
-    resolve_policy,
-    save_policy,
-)
+from corebytes.sandbox.policy import HOME_MODES, PolicyError
+
+# The host platform's policy module decides its own network vocabulary,
+# defaults and fields; the intents and home modes both platforms share
+# come from the shared core. A lazy platform choice keeps the editor
+# honest - it can never write a key the platform's loader does not know.
+if os.name == "nt":
+    from corebytes.sandbox.windows import policy as platform_policy
+else:
+    from corebytes.sandbox.linux import policy as platform_policy
 
 
 def _ask_name(current: str) -> str:
@@ -81,14 +93,36 @@ def _ask_int(label: str, current: int) -> int:
     return int(IntPrompt.ask(f"[cyan]{label}[/]", default=current))
 
 
+def _ask_switch(key: str, current: bool, note: str = "") -> bool:
+    """
+    Ask a yes/no question for one boolean policy field.
+
+    Args:
+        key (str): The field name shown to the user.
+        current (bool): The value the field starts with.
+        note (str): Extra explanation appended to the prompt line.
+
+    Returns:
+        bool: The parsed switch.
+    """
+    on = Prompt.ask(
+        f"[cyan]{key}[/] (y/n){note}",
+        default="y" if current else "n",
+    )
+    return on.lower() in ("y", "yes")
+
+
 def configure_policy(file_path: Path, config_folder: Path | None = None) -> None:
     """
     Edit (or create) the sandbox policy file for one file.
 
     The answers start from the resolved policy of the file, so the
     existing companion TOML or the detonate default is pre-filled and
-    the user only changes what the tool really needs. The result is
-    validated and saved to <config_folder>/<file stem>.toml.
+    the user only changes what the tool really needs. When the existing
+    companion file is invalid, the editor starts from the detonate
+    default instead - saving then replaces the broken file, so
+    ``--policy`` is also the recovery path for a hand-edited policy.
+    The result is validated and saved to <config_folder>/<file stem>.toml.
 
     Args:
         file_path (Path): The file the policy belongs to (the file stem
@@ -97,7 +131,15 @@ def configure_policy(file_path: Path, config_folder: Path | None = None) -> None
             the sandbox config folder of the current user.
     """
     file_path = Path(file_path)
-    current = resolve_policy(file_path, config_folder)
+    try:
+        current = platform_policy.resolve_policy(file_path, config_folder)
+    except PolicyError as error:
+        console.print(f"[red]The existing policy is invalid:[/] {error}")
+        console.print(
+            "[yellow]The editor starts from the detonate default; "
+            "saving replaces the broken file.[/]"
+        )
+        current = platform_policy.detonate_policy(file_path)
 
     console.print(
         f"[bold]Configuring the sandbox policy for[/] {file_path.name}\n"
@@ -108,62 +150,82 @@ def configure_policy(file_path: Path, config_folder: Path | None = None) -> None
         "inside the sandbox.[/]\n"
     )
 
-    fields = {
+    fields: dict[str, object] = {
         "name": _ask_name(current.name),
         "intent": Prompt.ask(
-            "[cyan]intent[/]", choices=INTENTS, default=current.intent
+            "[cyan]intent[/]", choices=platform_policy.INTENTS, default=current.intent
         ),
         "network": Prompt.ask(
-            "[cyan]network[/]", choices=NETWORK_MODES, default=current.network
+            "[cyan]network[/]",
+            choices=platform_policy.NETWORK_MODES,
+            default=current.network,
         ),
-        "fs_read": _ask_text_list("fs_read (read-only allow list)", current.fs_read),
-        "fs_write": _ask_text_list("fs_write (writable allow list)", current.fs_write),
         "home_mode": Prompt.ask(
-            "[cyan]home_mode[/]", choices=HOME_MODES, default=current.home_mode
+            "[cyan]home_mode[/]",
+            choices=HOME_MODES,
+            default=current.home_mode,
         ),
     }
-    for label, key in (
-        ("gui", "gui"),
-        ("audio", "audio"),
-        ("dbus", "dbus"),
-        ("trace", "trace"),
+
+    # Path grants exist only where the backend mounts paths (Linux);
+    # on Windows the box view covers the host file system and there is
+    # nothing to ask.
+    for key, label in (
+        ("fs_read", "fs_read (read-only allow list)"),
+        ("fs_write", "fs_write (writable allow list)"),
     ):
-        on = Prompt.ask(
-            f"[cyan]{label}[/] (y/n)"
-            + (
-                " - enabling this intercepts every syscall and heavily slows the program"
-                if label == "trace"
-                else ""
-            ),
-            default="y" if getattr(current, key) else "n",
-        )
-        fields[key] = on.lower() in ("y", "yes")
-    if fields["dbus"]:
+        if hasattr(current, key):
+            fields[key] = _ask_text_list(label, getattr(current, key))
+
+    # The boolean switches, asked only when the platform policy carries
+    # the field, in the order the policy panel shows them.
+    for key, note in (
+        ("gui", ""),
+        ("audio", ""),
+        ("dbus", ""),
+        (
+            "trace",
+            " - enabling this intercepts every syscall and heavily slows the program",
+        ),
+    ):
+        if hasattr(current, key):
+            fields[key] = _ask_switch(key, getattr(current, key), note)
+    if fields.get("dbus"):
         fields["dbus_talk"] = _ask_text_list(
             "dbus_talk (allowed bus names)", current.dbus_talk
         )
-    else:
+    elif hasattr(current, "dbus_talk"):
         fields["dbus_talk"] = []
-    fields["seccomp"] = Prompt.ask(
-        "[cyan]seccomp[/]", choices=SECCOMP_MODES, default=current.seccomp
-    )
-    fields["no_new_userns"] = Prompt.ask(
-        "[cyan]no_new_userns[/] (y/n, disabled userns = no sandbox escape)",
-        default="y" if current.no_new_userns else "n",
-    ).lower() in ("y", "yes")
-    fields["memory_mb"] = _ask_int("memory_mb (0 = unlimited)", current.memory_mb)
-    fields["pids_max"] = _ask_int("pids_max (0 = unlimited)", current.pids_max)
-    fields["cpu_percent"] = _ask_int("cpu_percent (0 = unlimited)", current.cpu_percent)
-    fields["timeout"] = _ask_int("timeout seconds (0 = none)", current.timeout)
+    if hasattr(current, "seccomp"):
+        fields["seccomp"] = Prompt.ask(
+            "[cyan]seccomp[/]",
+            choices=platform_policy.SECCOMP_MODES,
+            default=current.seccomp,
+        )
+    if hasattr(current, "no_new_userns"):
+        fields["no_new_userns"] = _ask_switch(
+            "no_new_userns",
+            current.no_new_userns,
+            " (disabled userns = no sandbox escape)",
+        )
+
+    for key, label in (
+        ("memory_mb", "memory_mb (0 = unlimited)"),
+        ("pids_max", "pids_max (0 = unlimited)"),
+        ("cpu_percent", "cpu_percent (0 = unlimited)"),
+        ("timeout", "timeout seconds (0 = none)"),
+    ):
+        if hasattr(current, key):
+            fields[key] = _ask_int(label, getattr(current, key))
 
     try:
-        policy = Policy(**fields)
+        policy = platform_policy.Policy(**fields)
     except PolicyError as error:
         console.print(f"[red]Invalid policy, nothing was saved:[/] {error}")
         return
 
     try:
-        path = save_policy(policy, file_path.stem, config_folder)
+        path = platform_policy.save_policy(policy, file_path.stem, config_folder)
     except (OSError, PolicyError) as error:
         console.print(f"[red]The policy could not be saved:[/] {error}")
         return

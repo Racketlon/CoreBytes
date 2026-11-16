@@ -43,9 +43,9 @@ class TestConfigurePolicy:
                 "backend",
                 "app",
                 "none",
+                "persistent",
                 "/var/www/html",
                 "/var/www/html/uploads",
-                "persistent",
                 "y",
                 "y",
                 "y",
@@ -161,3 +161,49 @@ class TestConfigurePolicy:
         policy_editor.configure_policy(_sample(tmp_path), config)
 
         assert not (config / "tool.toml").exists()
+
+
+class TestPlatformAwareness:
+    """The editor must never write keys another platform refuses."""
+
+    def test_windows_editor_writes_only_shared_keys(self, answers, tmp_path):
+        """The chrome.exe crash: Linux-only questions on Windows."""
+        import tomllib
+
+        from corebytes.cli import policy_editor
+        from corebytes.sandbox.windows import policy as windows_policy
+
+        monkeypatch_target = policy_editor
+        real_prompt_ask = policy_editor.Prompt.ask
+        monkeypatch_target.platform_policy = windows_policy
+        # name, intent, network, home_mode, trace, timeout - exactly the
+        # questions a Windows policy can carry.
+        answers.extend(["Google Chrome", "browser", "host", "persistent", "n", 0])
+        config = tmp_path / "policies"
+        policy_editor.configure_policy(_sample(tmp_path), config)
+
+        raw = tomllib.loads((config / "tool.toml").read_text())
+        assert raw["name"] == "Google Chrome"
+        assert raw["intent"] == "browser"
+        # Every key in the file is one the Windows loader accepts, so
+        # the next run cannot crash with "unknown keys".
+        windows_policy.load_policy(config / "tool.toml")
+        monkeypatch_target.Prompt.ask = real_prompt_ask
+
+    def test_broken_companion_becomes_the_recovery_path(self, answers, tmp_path):
+        """An invalid existing file is replaced, not crashed on."""
+        import tomllib
+
+        config = tmp_path / "policies"
+        config.mkdir()
+        # A hand-edited file with a key no platform knows.
+        (config / "tool.toml").write_text(
+            'name = "broken"\nmystery_key = true\n', encoding="utf-8"
+        )
+        answers.extend([None] * 20)
+        policy_editor.configure_policy(_sample(tmp_path), config)
+
+        raw = tomllib.loads((config / "tool.toml").read_text())
+        assert raw["name"] != "broken" or "mystery_key" not in raw
+        # The saved file loads cleanly again.
+        policy_editor.platform_policy.load_policy(config / "tool.toml")

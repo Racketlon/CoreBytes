@@ -9,7 +9,10 @@ picks the right read-only versus writable flag.
 
 import os
 
+import pytest
+
 from corebytes.sandbox.linux import filesystem
+from corebytes.sandbox.policy import PolicyError
 
 
 class TestRuntimeReadonlyPaths:
@@ -48,6 +51,13 @@ class TestSandboxHome:
         home = filesystem.sandbox_home("my-policy")
         assert home.name == "my-policy"
         assert str(home.parent) == str(filesystem.APPS_DIR)
+
+    def test_name_cannot_escape_the_apps_directory(self, monkeypatch, tmp_path):
+        """A direct Policy caller cannot turn a name into ../ traversal."""
+        monkeypatch.setattr(filesystem, "APPS_DIR", tmp_path)
+        for name in ("../../.ssh", "..", "/tmp/evil", "sub/folder"):
+            with pytest.raises(PolicyError):
+                filesystem.sandbox_home(name)
 
 
 class TestFakeIdentity:

@@ -1,0 +1,196 @@
+# CoreBytes - Windows standalone installer BUILDER
+#
+# Builds dist\corebytes-installer-windows.zip, the twin of
+# dist\corebytes-installer.tar.gz on Linux: a self-contained PyInstaller
+# onedir bundle of the CLI plus install_corebytes_windows.ps1, README and
+# the Sysmon config. The zip is what install_corebytes_windows.ps1 ships.
+#
+# The build is OFFLINE-capable: the assets\ kit carries a standalone
+# CPython 3.12 (yara-python and friends publish no Python 3.14 Windows
+# wheels) and every wheel the bundle needs, so no target-side downloads
+# happen. What it does need is a repo checkout and, once, `uv` on PATH.
+#
+# Usage (Windows, from the repo root):
+#     powershell -NoProfile -ExecutionPolicy Bypass -File installers\build_corebytes_windows.ps1
+#
+# Output: dist\corebytes-installer-windows.zip
+
+param(
+    [switch]$Force   # rebuild even if the venv already looks complete
+)
+
+$ErrorActionPreference = 'Continue'
+
+$Root    = Split-Path -Parent $PSScriptRoot   # repo root (script sits in installers/)
+$Assets  = Join-Path $PSScriptRoot 'assets'
+$Wheels  = Join-Path $Assets 'build-wheels'
+$PyTar   = Get-ChildItem $Assets -Filter 'cpython-3.12.*-install_only.tar.gz' | Select-Object -First 1
+$Dist    = Join-Path $Root 'dist'
+$BuildVenv = Join-Path $Root '.venv-build'
+$PyInstallerDir = Join-Path $Dist 'corebytes'
+
+$script:step = 0
+function Step([string]$msg) {
+    $script:step++
+    Write-Host ""
+    Write-Host ("[{0}] {1}" -f $script:step, $msg) -ForegroundColor Cyan
+}
+function Good([string]$msg) { Write-Host "[OK]  $msg" -ForegroundColor Green }
+function Bad([string]$msg)  { Write-Host "[!!]  $msg" -ForegroundColor Magenta }
+function Note([string]$msg) { Write-Host "      $msg" -ForegroundColor Gray }
+function Die([string]$msg)  { Write-Host "[FAIL] $msg" -ForegroundColor Red; exit 1 }
+
+Write-Host ""
+Write-Host "==> CoreBytes Windows bundle builder" -ForegroundColor Magenta
+Write-Host "    repo:   $Root"
+Write-Host "    assets: $Assets"
+
+# ---------------------------------------------------------------------------
+# 0. Preconditions
+# ---------------------------------------------------------------------------
+if (-not (Test-Path $Wheels)) { Die("wheels kit missing at $Wheels - populate installers\assets\build-wheels first (see README in installers)") }
+if (-not $PyTar) { Die("standalone CPython tarball missing in $Assets - drop cpython-3.12*-install_only.tar.gz there") }
+$uv = Get-Command uv -ErrorAction SilentlyContinue
+if ($uv) { $uv = $uv.Source } else { $uv = Join-Path $env:USERPROFILE '.local\bin\uv.exe' }
+if (-not (Test-Path $uv)) {
+    # Not fatal: the venv step falls back to python -m venv + pip.
+    Write-Host "[--]  uv not found - the build will use python -m venv + pip instead" -ForegroundColor Yellow
+    $uv = $null
+}
+
+# ---------------------------------------------------------------------------
+# 1. Standalone CPython 3.12 (the build interpreter)
+# ---------------------------------------------------------------------------
+Step "Preparing the standalone CPython 3.12 build interpreter"
+$BuildPy = Join-Path $Root 'buildpy\python\python.exe'
+if ((Test-Path $BuildPy) -and -not $Force) {
+    Note("reusing existing build interpreter")
+} else {
+    if (Test-Path (Join-Path $Root 'buildpy')) { Remove-Item -Recurse -Force (Join-Path $Root 'buildpy') }
+    New-Item -ItemType Directory -Force -Path (Join-Path $Root 'buildpy') | Out-Null
+    tar -xzf $PyTar.FullName -C (Join-Path $Root 'buildpy')
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $BuildPy)) { Die("CPython extract failed (rc=$LASTEXITCODE)") }
+}
+& $BuildPy -c "import sys; print(sys.version.split()[0])"
+if ($LASTEXITCODE -ne 0) { Die("build interpreter does not run") }
+Good("build interpreter: $BuildPy")
+
+# ---------------------------------------------------------------------------
+# 2. Build venv, filled offline from the wheels kit
+# ---------------------------------------------------------------------------
+Step "Creating the build venv (offline, from the wheels kit)"
+$venvPy = Join-Path $BuildVenv 'Scripts\python.exe'
+$marker = Join-Path $BuildVenv '.build-complete'
+if ((Test-Path $venvPy) -and (Test-Path $marker) -and -not $Force) {
+    Note("build venv already populated - reusing (-Force to redo)")
+} else {
+    if ($uv) {
+        & $uv venv --python $BuildPy $BuildVenv
+        if (-not (Test-Path $venvPy)) { Die("build venv python missing") }
+    } else {
+        Note("uv not available - falling back to python -m venv + pip")
+        & $BuildPy -m venv $BuildVenv
+        if (-not (Test-Path $venvPy)) { Die("build venv python missing") }
+        & $venvPy -m ensurepip 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { Die("ensurepip failed in the build venv") }
+    }
+    # Everything pyinstaller must be able to FIND at analysis time has to
+    # be importable here: the analysis extras (lief/pefile/unicorn/yara)
+    # and the CLI set (ollama/rich/requests) land in the bundle.
+    $pkgs = 'pyinstaller lief unicorn yara-python pefile ollama rich requests python-dotenv'.Split(' ')
+    if ($uv) {
+        & $uv pip install --python $venvPy --no-index --find-links $Wheels $pkgs
+    } else {
+        & $venvPy -m pip install --no-index --find-links $Wheels $pkgs
+    }
+    if ($LASTEXITCODE -ne 0) { Die("wheel install failed (rc=$LASTEXITCODE)") }
+    & $venvPy -c "import PyInstaller, lief, pefile, unicorn, yara, ollama, rich, requests"
+    if ($LASTEXITCODE -ne 0) { Die("bundle dependencies not all importable in the build venv") }
+    Set-Content -Path $marker -Value "ok"
+}
+Good("build venv ready with pyinstaller + analysis deps")
+
+# ---------------------------------------------------------------------------
+# 3. PyInstaller onedir bundle (mirrors installers/build_corebytes.sh)
+# ---------------------------------------------------------------------------
+Step "Building the corebytes onedir bundle"
+Push-Location $Root
+& $venvPy -m PyInstaller --noconfirm --clean --onedir --name corebytes `
+    --add-data "src\corebytes\analysis\static\yara;corebytes\analysis\static\yara" `
+    --hidden-import=corebytes.config.constants `
+    --hidden-import=corebytes.config.env `
+    --hidden-import=corebytes.analysis.static.decoders.unicorn_decoder `
+    --hidden-import=corebytes.monitoring.linux `
+    --hidden-import=corebytes.monitoring.windows `
+    --collect-all=unicorn `
+    --collect-all=corebytes `
+    --paths src `
+    src\corebytes\cli\main.py
+$rc = $LASTEXITCODE
+Pop-Location
+if ($rc -ne 0 -or -not (Test-Path (Join-Path $PyInstallerDir 'corebytes.exe'))) {
+    Die("pyinstaller build failed (rc=$rc)")
+}
+Good("bundle built: $PyInstallerDir")
+
+# ---------------------------------------------------------------------------
+# 3.5 Disable CFG on the bootloader (unicorn #2281 workaround)
+# ---------------------------------------------------------------------------
+Step "Disabling Control Flow Guard on corebytes.exe (unicorn #2281)"
+# The PyInstaller bootloader is compiled with /GUARD:CF. Unicorn 2.1.4's
+# internal longjmp fails CFG validation in a CFG-enabled process and the
+# process dies with STATUS_STACK_BUFFER_OVERRUN (0xC0000409) in
+# VCRUNTIME140!longjmp - silently, mid static analysis. Clearing the
+# IMAGE_DLLCHARACTERISTICS_GUARD_CF bit in the PE header turns CFG off for
+# this image (see https://github.com/unicorn-engine/unicorn/issues/2281).
+& $venvPy -c @"
+import struct
+p = r'$PyInstallerDir\corebytes.exe'
+b = bytearray(open(p, 'rb').read())
+e_lfanew = struct.unpack_from('<I', b, 0x3C)[0]
+opt = e_lfanew + 24
+off = 0x46 if struct.unpack_from('<H', b, opt)[0] == 0x20B else 0x44
+flags = struct.unpack_from('<H', b, opt + off)[0]
+struct.pack_into('<H', b, opt + off, flags & ~0x4000)
+open(p, 'wb').write(b)
+print('DllCharacteristics 0x%04X -> 0x%04X (GUARD_CF cleared)' % (flags, flags & ~0x4000))
+"@
+if ($LASTEXITCODE -ne 0) { Die("CFG patch failed (rc=$LASTEXITCODE)") }
+Good("CFG disabled on the bootloader - unicorn can longjmp again")
+
+# ---------------------------------------------------------------------------
+# 4. Clean the bundle: never ship developer state or caches
+# ---------------------------------------------------------------------------
+Step "Cleaning the bundle (dotenv, caches)"
+Get-ChildItem $PyInstallerDir -Recurse -Force |
+    Where-Object { -not $_.PSIsContainer -and $_.Name -eq '.env' } |
+    Remove-Item -Force
+Get-ChildItem $PyInstallerDir -Recurse -Directory -Force |
+    Where-Object { $_.Name -eq '__pycache__' } |
+    Remove-Item -Recurse -Force
+Good("bundle cleaned")
+
+# ---------------------------------------------------------------------------
+# 5. Assemble + zip the installer archive
+# ---------------------------------------------------------------------------
+Step "Assembling dist\corebytes-installer-windows.zip"
+$staging = Join-Path $Dist 'corebytes-installer-windows-staging'
+if (Test-Path $staging) { Remove-Item -Recurse -Force $staging }
+New-Item -ItemType Directory -Force -Path $staging | Out-Null
+Copy-Item -Recurse -Force $PyInstallerDir $staging
+Copy-Item -Force (Join-Path $PSScriptRoot 'install_corebytes_windows.ps1') $staging
+Copy-Item -Force (Join-Path $Assets 'sysmon-corebytes.xml') $staging
+Copy-Item -Force (Join-Path $Root 'README.md') $staging
+$zipPath = Join-Path $Dist 'corebytes-installer-windows.zip'
+if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+Compress-Archive -Path (Join-Path $staging '*') -DestinationPath $zipPath -CompressionLevel Optimal
+Remove-Item -Recurse -Force $staging
+if (-not (Test-Path $zipPath)) { Die("zip not created") }
+$size = [math]::Round((Get-Item $zipPath).Length / 1MB, 1)
+Good("installer archive: $zipPath ($size MB)")
+
+Write-Host ""
+Write-Host "Ship $zipPath to the target machine, unpack, then:" -ForegroundColor Yellow
+Write-Host "  powershell -NoProfile -ExecutionPolicy Bypass -File .\install_corebytes_windows.ps1" -ForegroundColor Yellow
+Write-Host "  (needs internet for Sandboxie/Sysmon/Ollama downloads; the log lands in" -ForegroundColor Yellow
+Write-Host "   %LOCALAPPDATA%\CoreBytes\install.log)" -ForegroundColor Yellow

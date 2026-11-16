@@ -1,0 +1,697 @@
+"""
+Windows Sandboxie Box Module
+
+Finds the Sandboxie installation, prepares the project's box and builds
+the Start.exe command lines the engine uses to run, watch, kill and
+clean up after a sample.
+
+The box is the Windows answer to the Linux sandbox's namespace layers:
+it gives the sample a private view of the machine, and it redirects
+every write into the box copy folder instead of the real profile - so
+the "virtual disk with virtual user" request is satisfied by the box
+itself, without a second VM disk.
+
+Every command built here uses a documented Start.exe switch (see the
+Sandboxie "Start Command Line" page): /box, /silent, /wait, /terminate,
+/reload, /listpids, delete_sandbox_silent. Nothing depends on the
+SandMan GUI being open.
+"""
+
+import getpass
+import hashlib
+import re
+import subprocess
+from pathlib import Path, PureWindowsPath
+
+from corebytes.config.configs import (
+    SANDBOXIE_COPY_ROOT_CANDIDATES,
+    SANDBOX_HONEYPOT_CONTENT,
+    SANDBOX_HONEYPOT_FILES,
+    START_EXE_CANDIDATES,
+    INI_CANDIDATES,
+    CONFIG_FOLDER_CANDIDATES,
+)
+from corebytes.config.constants import BOX_PREFIX, BOX_NAME_MAX
+
+# NetworkAccess is the Plus rule-engine line (see the "NetworkAccess"
+# doc page): this rule blocks every outbound connect for every boxed
+# process. The wall runs per policy; the monitor still fires its own
+# connect row when the policy asked for host access.
+BOX_OFFLINE_LINE = "NetworkAccess=*,Block"
+
+# Settings written once into a *new* box section. Enabled=y
+# must lead every section: the driver's Conf_IsBoxEnabled treats a
+# section without it as an unenabled box and Start.exe then fails the
+# launch with "Invalid box name parameter" (see its MSG_3204 path).
+# AutoDelete follows from the policy's home_mode and is added per
+# section.
+_BOX_BASE_SETTINGS = ("Enabled=y",)
+
+# The box would also drop admin rights from the boxed sample -
+# until 5.74.0's launch wedge was tracked to exactly this line: on
+# the benchmark Windows build (26200, 25H2) the boxed-process spawn
+# hangs inside the launcher handshake whenever DropAdminRights=y is
+# set; the launch call never completes and the sample process is
+# never created (fresh-reboot Sysmon cross-check: cbt1..cbt12
+# settings bisect on the analysis VM - every DA box froze the
+# launch, every non-DA box started its sample). So the line is a
+# deliberate switch rather than a default. The confinement is
+# unchanged without it: the box still virtualizes every write and
+# AutoDelete throws the remnants away; what the sample loses is its
+# in-box admin token, not the wall.
+DROP_ADMIN_RIGHTS = False
+
+# /listpids never means "the sample" on this build: every running box
+# carries a services cluster that lives as long as the box - the RPC
+# proxy and the DCOM launcher spawn with the first boxed process and
+# stay resident until /terminate, and Start.exe keeps bridge processes
+# in the box while a launch is in flight (prodwatch on the benchmark
+# VM showed exactly these three image families plus a stale pid in
+# every ongoing tick). The "box is empty again" oracle therefore
+# filters by image name: only pid entries whose process image is not
+# bookkeeping count as the sample itself. (A sample literally named
+# Start.exe or Sandboxie*.exe would be invisible to the oracle - part
+# of the benchmark sample set's naming contract, documented in the
+# handler's docs.)
+SANDBOXIE_INFRA_IMAGES = ("start.exe", "sandboxie")
+
+# tasklist, not Get-CimInstance: a native one-liner, no PowerShell
+# bootstrap cost, and one call answers the whole pid-to-image map the
+# filter needs for a tick.
+_TASKLIST_HEADER = (r"tasklist", r"/fo:csv", r"/nh")
+
+
+class SandboxieMissing(RuntimeError):
+    """Sandboxie is not installed or its Start.exe is unreachable."""
+
+
+def find_start_exe(candidates: tuple[Path, ...] = START_EXE_CANDIDATES) -> Path:
+    """
+    Locate the Sandboxie Start.exe on this host.
+
+    Args:
+        candidates (tuple[Path, ...]): Search list; tests pass their own
+            so the lookup never depends on a real install.
+
+    Returns:
+        Path: The first existing Start.exe.
+
+    Raises:
+        SandboxieMissing: If none of the candidates exists - the caller
+            turns this into an honest SandboxLaunchError.
+    """
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise SandboxieMissing(
+        "Sandboxie not found (need Start.exe, searched "
+        + ", ".join(str(path) for path in candidates[:2])
+        + " ...)"
+    )
+
+
+def policy_fingerprint(policy_name: str) -> str:
+    """
+    Short stable identity of the full policy name, for box ownership.
+
+    Args:
+        policy_name (str): The untruncated policy name.
+
+    Returns:
+        str: A 12-character hex fingerprint.
+    """
+    return hashlib.sha256(policy_name.encode("utf-8")).hexdigest()[:12]
+
+
+def box_name(policy_name: str) -> str:
+    """
+    Derive the Sandboxie box name from a policy name.
+
+    The driver's Box_IsValidName admits only A-Z a-z 0-9 _, so every other
+    character (hyphens, dots, spaces) becomes an underscore. The name is
+    capped at BOX_NAME_MAX, so a digest of the *full* name is reserved as
+    a suffix: without it, two policies sharing the first 22 characters
+    would share one box, and the second run could rewrite the first run's
+    network wall or terminate its processes.
+
+    Args:
+        policy_name (str): The policy name.
+
+    Returns:
+        str: A prefixed, section-name-safe, collision-resistant box name.
+    """
+    digest = policy_fingerprint(policy_name)[:8]
+    budget = BOX_NAME_MAX - len(BOX_PREFIX) - len(digest) - 1
+    safe = re.sub(r"[^A-Za-z0-9_]", "_", policy_name)[:budget].rstrip("_")
+    return f"{BOX_PREFIX}{safe}_{digest}"
+
+
+def boxed_image_paths(sample_path: str, box_name: str) -> tuple[str, ...]:
+    """
+    Paths under which Sysmon may report the boxed sample's image.
+
+    Sandboxie copies an executable into the box's file tree before the
+    process starts, so the kernel maps the image from the copy: Sysmon
+    reports C:\\Sandbox\\<user>\\<box>\\Drive\\<drive>\\<original path>
+    while the trace tail's ancestry filter is seeded with the launch
+    path. Without the boxed spelling in the tree the sample's own
+    process-create fails the membership test and the whole run stays
+    invisible to the trace - children never grow the tree because
+    their parent chain dead-ends on the sample.
+
+    Args:
+        sample_path (str): The launch path of the sample.
+        box_name (str): The box name (see box_name).
+
+    Returns:
+        tuple[str, ...]: Lowercase image path spellings to admit into
+            the ancestry tree; empty for non-drive-letter paths (UNC),
+            where the copy location is not derivable this way.
+    """
+    parsed = PureWindowsPath(sample_path)
+    if len(parsed.drive) != 2 or parsed.drive[1] != ":":
+        return ()
+    drive = parsed.drive[0]
+    rest = str(parsed)[len(parsed.drive) :].lstrip("\\")
+    # Joined by hand with backslashes: pathlib would use the host
+    # platform's separator, and the seed must spell the Windows path
+    # exactly like the kernel reports it.
+    boxed = rf"C:\Sandbox\{getpass.getuser()}\{box_name}\Drive\{drive}\{rest}"
+    return (boxed.lower(),)
+
+
+def find_config_folder(install_folder: Path | None = None) -> Path:
+    """
+    Return the folder that holds Sandboxie.ini.
+
+    The configured install folder is probed first (env override wins),
+    then the known fixed install-mode locations.
+
+    Args:
+        install_folder (Path | None): Folder to inspect exclusively,
+            ignoring the fixed candidates.
+
+    Returns:
+        Path: The first candidate folder holding Sandboxie.ini or
+            Sandboxie-Plus.ini.
+
+    Raises:
+        SandboxieMissing: If no candidate carries a config.
+    """
+    folders = (
+        (Path(install_folder),)
+        if install_folder is not None
+        else CONFIG_FOLDER_CANDIDATES
+    )
+    for folder in folders:
+        if any((folder / name).is_file() for name in INI_CANDIDATES):
+            return folder
+    raise SandboxieMissing(
+        "Sandboxie.ini not found in: " + ", ".join(str(f) for f in folders)
+    )
+
+
+def ensure_box(
+    name: str,
+    offline: bool,
+    auto_delete: bool,
+    start_exe: Path | None = None,
+) -> bool:
+    """
+    Make sure the box section exists in Sandboxie.ini.
+
+    The section is appended once (a comment marks the CoreBytes part of
+    the ini, so a user reading Sandboxie.ini sees who owns the box) and
+    the driver reloads its configuration afterwards. An existing box is
+    left untouched on purpose: a user may have hardened it in SandMan,
+    and overwriting user settings is how trust dies. The exceptions are
+    the CoreBytes repairs: a section missing Enabled=y is a dead box
+    the driver's Conf_IsBoxEnabled rejects at every launch ("Invalid
+    box name parameter"), exactly that Enabled line is inserted; and a
+    section still carrying DropAdminRights=y loses that line, whose
+    settings value bricks the boxed-process spawn on the benchmark
+    Windows build (see DROP_ADMIN_RIGHTS for the who/when).
+
+    Args:
+        name (str): The box name (see box_name).
+        offline (bool): True adds the NetworkAccess block line to a
+            new section; an offline *default* would silently break a
+            network-granting policy later, which is why the line only
+            enters sections CoreBytes creates.
+        auto_delete (bool): True adds AutoDelete (disposable box) - the
+           /tmpfs-style policy; False for persistent box contents.
+        start_exe (Path | None): The Start.exe to trigger /reload with;
+            resolved from the install search when None.
+
+    Returns:
+        bool: True when the box needed creating (and got /reload'd),
+            False when it already existed (a missing Enabled=y repair
+            reloads too, but creation is what the flag describes).
+
+    Raises:
+        SandboxieMissing: If Sandboxie.ini cannot be located.
+    """
+    ini = _locate_config()
+    text = ini.read_text(encoding="utf-8", errors="replace")
+    _had_section = _has_section(text, name)
+    patched = False
+    if _had_section:
+        if not _section_has_enabled(text, name):
+            # Legacy section (pre-Enabled=y CoreBytes box or hand
+            # edit): patch the Enabled line in so the driver sees the
+            # box again.
+            text = _insert_enabled(text, name)
+            patched = True
+        if not DROP_ADMIN_RIGHTS and _section_has_line(text, name, "DropAdminRights"):
+            # The launch-bricking line on the benchmark build: strip
+            # it out of a CoreBytes-named box and /reload so the
+            # sample can start again.
+            text = _remove_section_line(text, name, "DropAdminRights")
+            patched = True
+        # Network wall repair: the wall tracks the current policy, not
+        # the section's history. A box from an earlier run must not
+        # stay open when this policy blocks the network - and must not
+        # keep a stale wall when this policy grants network. CoreBytes
+        # owns the section, so both directions are safe to repair.
+        if offline and not _section_has_line(text, name, "NetworkAccess"):
+            text = _insert_section_line(text, name, BOX_OFFLINE_LINE)
+            patched = True
+        elif not offline and _section_has_line(text, name, "NetworkAccess"):
+            text = _remove_section_line(text, name, "NetworkAccess")
+            patched = True
+        if not patched:
+            return False
+    else:
+        lines = [f"[{name}]", *_BOX_BASE_SETTINGS]
+        if DROP_ADMIN_RIGHTS:
+            lines.append("DropAdminRights=y")
+        if offline:
+            lines.append(BOX_OFFLINE_LINE)
+        if auto_delete:
+            lines.append("AutoDelete=y")
+        header = ["; === CoreBytes managed box ==="]
+        text = text.rstrip() + "\n\n" + "\n".join([*header, *lines]) + "\n"
+    # The write is atomic (staging file + rename on the same volume):
+    # a crash or kill mid-write must never truncate Sandboxie.ini - the
+    # file is the whole Sandboxie configuration, and a truncated copy
+    # would take every user box down with it, not just CoreBytes'.
+    staging = ini.with_name(ini.name + ".corebytes-staging")
+    staging.write_text(text, encoding="utf-8")
+    staging.replace(ini)
+    # The driver only re-reads Sandboxie.ini on request: /reload is the
+    # documented way to pick up a new section without a driver restart.
+    subprocess.run(
+        [str(start_exe or find_start_exe()), "/reload"], check=False, timeout=10
+    )
+    # True is reserved for real creations; a legacy Enabled=y patch is
+    # bookkeeping, not box creation.
+    return _had_section is False
+
+
+def plant_honeypots(
+    name: str, copy_roots: tuple[Path, ...] | None = None
+) -> list[Path]:
+    """
+    Plant the honeypot decoys inside the box's copy folder.
+
+    The decoy detector (monitoring.windows) matches Sysmon file events
+    on the decoy basenames, but on Windows nothing else created the
+    decoys - on Linux the filesystem module bind mounts them into the
+    ephemeral home. Here they are planted where the box's virtual user
+    profile lives: the box copy folder maps the profile to
+    user\\current\\<profile path>, so a decoy written to
+    C:\\Sandbox\\<user>\\<box>\\user\\current\\Documents\\<decoy>
+    appears inside the box at Documents\\<decoy> while the host profile
+    never sees it. The write happens before the Sysmon tail's bookmark,
+    and the tail only admits the sample's own process tree, so the
+    planting can never trip the decoy detector on itself.
+
+    The planting is best-effort by contract: a missing or relocated
+    copy root leaves the box without decoys (the detector then simply
+    cannot fire) and never fails a run. The box delete sweeps the
+    planted files away together with every other box artifact.
+
+    Args:
+        name (str): The box name (see box_name).
+        copy_roots (tuple[Path, ...] | None): Roots to probe, defaults
+            to configs.SANDBOXIE_COPY_ROOT_CANDIDATES (tests inject a
+            temporary folder here).
+
+    Returns:
+        list[Path]: The planted decoy paths (host spelling, inside the
+            box copy folder), possibly empty when no root was usable.
+    """
+    planted: list[Path] = []
+    for root in copy_roots or SANDBOXIE_COPY_ROOT_CANDIDATES:
+        profile_root = root / getpass.getuser() / name / "user" / "current"
+        try:
+            for relative in SANDBOX_HONEYPOT_FILES:
+                target = profile_root / Path(relative)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(SANDBOX_HONEYPOT_CONTENT, encoding="utf-8")
+                planted.append(target)
+            return planted
+        except OSError:
+            # Root not writable (drive missing, permission) - the next
+            # candidate root is tried; planted files from a partial
+            # failure stay (they are box content, harmless).
+            planted.clear()
+            continue
+    return []
+
+
+def build_start_command(
+    start_exe: Path, box: str, binary: str, argv: list[str]
+) -> list[str]:
+    """
+    Build the full command that launches the sample in the box.
+
+    Start.exe, not a cmd wrapper, is launched directly: cmd quoting plus
+    a sample-output redirection deadlocks the sandboxed console plumbing
+    (Start.exe never returns while the sample lives). The redirected
+    stdout handle comes from the caller via Popen instead; Start.exe is
+    a GUI application, so its own stdout is whatever the boxed program
+    bridges through the console - the sample's output is never evidence
+    and is presented to the user exactly like the Linux box does.
+
+    There is deliberately no /wait: 5.74.0's /wait completion signal
+    wedges for every launch after the first on the benchmark Windows
+    build (the boxed process then never even starts, while the very
+    same launch without /wait works every time). The sandbox's own
+    watch loop replaces the wait oracle with /listpids (the run is
+    over when the box is empty) - see sandbox._run_watched for the
+    why-and-how; the launch call itself only has to return.
+
+    Args:
+        start_exe (Path): The Start.exe to launch.
+        box (str): The box name (/box:NAME).
+        binary (str): The absolute path of the sample.
+        argv (list[str]): Arguments passed through to the sample.
+
+    Returns:
+        list[str]: The spawning command, ready for Popen on Windows.
+    """
+    return [
+        str(start_exe),
+        f"/box:{box}",
+        "/silent",
+        binary,
+        *argv,
+    ]
+
+
+def terminate_box(box: str, start_exe: Path | None = None) -> None:
+    """
+    Kill every process in the box (the Windows process-group kill).
+
+    The request walks through SbieSvc like the documentation describes;
+    this is the analog of the Linux SIGTERM/SIGKILL escalation and is
+    used both by the monitor's stop decision and the wall-clock timeout.
+
+    Args:
+        box (str): The box name whose processes must die.
+        start_exe (Path | None): Start.exe path; resolved when None.
+    """
+    try:
+        subprocess.run(
+            [str(start_exe or find_start_exe()), f"/box:{box}", "/terminate"],
+            check=False,
+            timeout=10,
+        )
+    except (OSError, SandboxieMissing, subprocess.TimeoutExpired):
+        # A failed kill must not stop the run bookkeeping: the wrapper
+        # still reports its exit code; a hung box is a VM problem.
+        pass
+
+
+def list_box_pids(
+    box: str, start_exe: Path | None = None, sample_only: bool = False
+) -> list[int]:
+    """
+    List the process ids that are alive in a box right now.
+
+    Used by the launch-failure detector: when Start.exe could not start
+    the sample, no pid ever appears even though /wait returned.
+
+    With sample_only the list is filtered down to the sample's own
+    processes: Sandboxie's per-box services cluster (see SANDBOXIE_INFRA
+    _IMAGES) stays resident for the lifetime of the box, so an
+    unfiltered list can never read as empty and the "the run is over"
+    oracle would never fire. The mapping of pid to image comes from one
+    whole-host tasklist call per tick; pids the map does not know (the
+    process died in between) drop out of the sample list as well, which
+    also heals /listpids' own tendency to keep already-dead pids.
+
+    Args:
+        box (str): The box name whose processes must be listed.
+        start_exe (Path | None): Start.exe path; resolved when None.
+        sample_only (bool): True strips the Sandboxie infrastructure
+            and already-dead pids, leaving the sample's own tree.
+
+    Returns:
+        list[int]: Pids without the leading count line, [] on failure.
+    """
+    try:
+        completed = subprocess.run(
+            [str(start_exe or find_start_exe()), f"/box:{box}", "/listpids"],
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, SandboxieMissing, subprocess.TimeoutExpired):
+        return []
+    numbers = re.findall(r"\d+", completed.stdout.decode(errors="replace"))
+    if not numbers:
+        return []
+    # The output is "count, pid, pid, ...": dropping the first line
+    # trusts the documented format exactly.
+    pids = [int(value) for value in numbers[1:]]
+    if not sample_only or not pids:
+        return pids
+    images = _pid_images()
+    if images is None:
+        # No image evidence available: the unfiltered list is the only
+        # honest answer (a stuck box then reads stuck, never a false
+        # "finished").
+        return pids
+    filtered = []
+    for pid in pids:
+        image = images.get(pid)
+        if image is None:
+            # /listpids regularly lists pids that are already gone; a
+            # pid with no live image cannot be the sample either way.
+            continue
+        if any(marker in image for marker in SANDBOXIE_INFRA_IMAGES):
+            continue
+        filtered.append(pid)
+    return filtered
+
+
+def _pid_images() -> dict[int, str] | None:
+    """
+    Map every live pid on the host to its lowercased image name.
+
+    Args:
+        None.
+
+    Returns:
+        dict[int,str] | None: A pid keyed name map, or None when the
+            tasklist call could not answer - the caller must then show
+            the unfiltered pid list rather than guess.
+    """
+    try:
+        completed = subprocess.run(
+            _TASKLIST_HEADER,
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    text = completed.stdout.decode(errors="replace")
+    pairs = re.findall(r'"([^"]+)","(\d+)"', text)
+    if not pairs and text.strip():
+        # A csv the parser does not understand: without a parse we
+        # cannot truthfully claim "sample only".
+        return None
+    return {int(pid): name.lower() for name, pid in pairs}
+
+
+def delete_box_contents(box: str, start_exe: Path | None = None) -> None:
+    """
+    Delete the box copy folder - the Windows 'tmpfs home is thrown away'.
+
+    Called after each run whose policy home_mode is "tmpfs", so one
+    detonation never leaves ransomware droppings for the next run to
+    trip over, and the next sample starts from a virgin box like the
+    fresh tmpfs mount does on Linux.
+
+    Args:
+        box (str): The box name whose contents must go.
+        start_exe (Path | None): Start.exe path; resolved when None.
+    """
+    try:
+        subprocess.run(
+            [
+                str(start_exe or find_start_exe()),
+                f"/box:{box}",
+                "delete_sandbox_silent",
+            ],
+            check=False,
+            timeout=30,
+        )
+    except (OSError, SandboxieMissing, subprocess.TimeoutExpired):
+        pass
+
+
+def _locate_config() -> Path:
+    """
+    Resolve the Sandboxie.ini file inside the located config folder.
+
+    The folder search goes through find_config_folder (the seam tests
+    patch); the file is the first of INI_CANDIDATES present there.
+
+    Returns:
+        Path: The first existing INI_CANDIDATES file in the folder.
+
+    Raises:
+        SandboxieMissing: If no config file exists there.
+    """
+    folder = find_config_folder()
+    for name in INI_CANDIDATES:
+        candidate = folder / name
+        if candidate.is_file():
+            return candidate
+    raise SandboxieMissing(f"Sandboxie.ini not found in {folder}")
+
+
+def _has_section(text: str, name: str) -> bool:
+    """
+    Check whether a Sandboxie.ini text already carries a box section.
+
+    Args:
+        text (str): The ini text.
+        name (str): The section name without brackets.
+
+    Returns:
+        bool: True when "[name]" exists as its own line.
+    """
+    pattern = re.compile(rf"(?m)^\[{re.escape(name)}\]\s*$")
+    return pattern.search(text) is not None
+
+
+def _section_span(text: str, name: str) -> tuple[int, int] | None:
+    """
+    Find the character span of a section's body in the ini text.
+
+    Args:
+        text (str): The ini text.
+        name (str): The section name without brackets.
+
+    Returns:
+        tuple[int, int] | None: Start (right behind the header line) and
+            end (before the next "[..." line or the text end) offsets,
+            None when the section does not exist.
+    """
+    header = re.compile(rf"(?m)^\[{re.escape(name)}\][ \t]*$").search(text)
+    if header is None:
+        return None
+    following = re.compile(r"(?m)^\[").search(text, header.end())
+    end = following.start() if following else len(text)
+    return header.end(), end
+
+
+def _section_has_enabled(text: str, name: str) -> bool:
+    """
+    Check whether a box section carries any Enabled setting.
+
+    Args:
+        text (str): The ini text.
+        name (str): The section name without brackets.
+
+    Returns:
+        bool: True when an Enabled= line sits inside the section body.
+    """
+    span = _section_span(text, name)
+    if span is None:
+        return False
+    body = text[span[0] : span[1]]
+    return re.search(r"(?mi)^Enabled[ \t]*=", body) is not None
+
+
+def _insert_section_line(text: str, name: str, line: str) -> str:
+    """
+    Insert one raw setting line under a box section's header.
+
+    Order does not matter to Conf_Get, but first is the documented
+    convention and leaves the user's lines untouched beneath it.
+
+    Args:
+        text (str): The ini text.
+        name (str): The section name without brackets.
+        line (str): The complete setting line to insert.
+
+    Returns:
+        str: The ini text with the line added.
+    """
+    span = _section_span(text, name)
+    if span is None:
+        return text
+    return text[: span[0]] + f"\n{line}" + text[span[0] :]
+
+
+def _insert_enabled(text: str, name: str) -> str:
+    """
+    Insert Enabled=y as the first line under a box section's header.
+
+    Order does not matter to Conf_Get, but first is the documented
+    convention and leaves the user's lines untouched beneath it.
+
+    Args:
+        text (str): The ini text.
+        name (str): The section name without brackets.
+
+    Returns:
+        str: The ini text with the Enabled line added.
+    """
+    return _insert_section_line(text, name, "Enabled=y")
+
+
+def _section_has_line(text: str, name: str, setting: str) -> bool:
+    """
+    Check whether a box section carries any value of one setting.
+
+    Args:
+        text (str): The ini text.
+        name (str): The section name without brackets.
+        setting (str): The setting name to look for (case-insensitive).
+
+    Returns:
+        bool: True when a "setting=" line sits inside the section body.
+    """
+    span = _section_span(text, name)
+    if span is None:
+        return False
+    body = text[span[0] : span[1]]
+    pattern = re.compile(rf"(?mi)^{re.escape(setting)}[ \t]*=")
+    return pattern.search(body) is not None
+
+
+def _remove_section_line(text: str, name: str, setting: str) -> str:
+    """
+    Remove every value line of one setting from a box section.
+
+    Args:
+        text (str): The ini text.
+        name (str): The section name without brackets.
+        setting (str): The setting name whose lines must go.
+
+    Returns:
+        str: The ini text with the setting's lines dropped.
+    """
+    span = _section_span(text, name)
+    if span is None:
+        return text
+    body = text[span[0] : span[1]]
+    pattern = re.compile(rf"(?mi)^{re.escape(setting)}[ \t]*=[^\n]*\r?\n?")
+    return text[: span[0]] + pattern.sub("", body) + text[span[1] :]

@@ -9,6 +9,8 @@ uv run pyinstaller --noconfirm --onedir --name corebytes \
   --hidden-import=corebytes.config.constants \
   --hidden-import=corebytes.config.env \
   --hidden-import=corebytes.analysis.static.decoders.unicorn_decoder \
+  --hidden-import=corebytes.monitoring.linux \
+  --hidden-import=corebytes.monitoring.windows \
   --collect-all=unicorn \
   --collect-all=corebytes \
   src/corebytes/cli/main.py

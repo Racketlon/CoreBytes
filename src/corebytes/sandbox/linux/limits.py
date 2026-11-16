@@ -19,7 +19,6 @@ avoided for normal apps: they are cumulative or per-UID and would kill a
 browser or race with other programs on the machine.
 """
 
-import resource
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -27,6 +26,15 @@ from functools import lru_cache
 
 from corebytes.config.constants import MIB
 from corebytes.sandbox.linux.policy import Policy
+
+try:
+    import resource
+except ImportError:
+    # Windows has no POSIX resource module. The imported-in-any-case
+    # platform packages (the sandbox handler wires both) must stay
+    # import-safe everywhere, so the missing module is a None that
+    # only the never-called-on-Windows limit functions would touch.
+    resource = None
 
 
 def user_manager_available() -> bool:
@@ -122,7 +130,13 @@ def limit_preexec(policy: Policy, cgroup_used: bool) -> Callable[[], None]:
 
     Returns:
         Callable[[], None]: The function to pass as preexec_fn.
+
+    Raises:
+        RuntimeError: When the POSIX resource module is unavailable,
+            which cannot happen on Linux (see the guarded import).
     """
+    if resource is None:
+        raise RuntimeError("rlimits need the POSIX resource module (Linux)")
 
     def apply() -> None:
         _set_limit(resource.RLIMIT_CORE, 0)
@@ -146,5 +160,5 @@ def _set_limit(resource_id: int, value: int) -> None:
     """
     try:
         resource.setrlimit(resource_id, (value, value))
-    except ValueError, OSError:
+    except (ValueError, OSError):
         pass

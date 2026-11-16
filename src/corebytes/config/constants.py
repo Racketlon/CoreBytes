@@ -35,8 +35,11 @@ SCMP_ERRNO_MASK = 0x0000FFFF
 MIB = 1024 * 1024
 
 # The XDG runtime directory of the current user. Session sockets (Wayland,
-# PipeWire, PulseAudio, D-Bus) live under this path.
-RUNTIME_DIR = f"/run/user/{os.getuid()}"
+# PipeWire, PulseAudio, D-Bus) live under this path. The value only makes
+# sense where XDG exists: os.getuid() is a POSIX call, so the constant
+# becomes None on Windows (the Linux sandbox backends are the only
+# consumers and never run there).
+RUNTIME_DIR = f"/run/user/{os.getuid()}" if hasattr(os, "getuid") else None
 
 # Where CoreBytes keeps everything that is neither a config file nor a
 # cache: per-app sandbox home folders (persistent home_mode) and the
@@ -107,6 +110,66 @@ SANDBOX_LAUNCH_FAILURE_PATTERNS = (
     "New namespace failed",
 )
 
+# The Sysmon event channel is a provider path, not a setting: the name
+# follows from how sysmon64.exe registers its manifest, exactly like the
+# seccomp action encodings follow from the kernel ABI. It exists only
+# when Sysmon is installed, which the trace module reports as a fixed
+# condition ("Sysmon missing"), not a preference.
+SYSMON_CHANNEL = "Microsoft-Windows-Sysmon/Operational"
+
+# Sysmon event ids mapped to the pseudo-syscall name the trace line
+# gets. The ids are part of the Sysmon manifest, one release stable; the
+# names are the project's vocabulary and appear verbatim in config
+# tables and diagnostics. Events outside this map (clipboard, error,
+# heartbeats) exist only inside Sysmon and stay invisible on purpose:
+# every kept event is one more regex the tables would have to answer.
+SYSMON_EVENT_NAMES: dict[int, str] = {
+    1: "process_create",
+    3: "connect",
+    5: "process_terminate",
+    6: "driver_load",
+    8: "create_remote_thread",
+    9: "raw_access_read",
+    10: "process_access",
+    11: "file_create",
+    12: "registry_add",
+    13: "registry_set",
+    14: "registry_rename",
+    15: "file_create_stream_hash",
+    17: "pipe_create",
+    22: "dns_query",
+    23: "file_delete",
+    25: "process_tamper",
+    26: "file_delete_detected",
+    27: "file_block_executable",
+}
+
+# The event-data field names each Sysmon event uses to name the acting
+# process (most name Image, cross-process events name SourceImage).
+# Ancestry filtering keys on these, so they follow the manifest.
+SYSMON_IMAGE_FIELDS = ("Image", "SourceImage")
+
+# Sysmon bookkeeping fields every event carries (guids, render time,
+# rule names). They never belong into a trace line the user or a signal
+# row sees; ParentImage joins the render drops only after the ancestry
+# filter has steered with it.
+SYSMON_DROPPED_FIELDS = (
+    "ProcessGuid",
+    "ParentProcessGuid",
+    "UtcTime",
+    "RuleName",
+)
+SYSMON_RENDER_DROPPED_FIELDS = (*SYSMON_DROPPED_FIELDS, "ParentImage")
+
+# Fields the render lifts to the front of the line, right behind the
+# image. Process-create lines carry real system version strings
+# ("10.0.26100 (WinBuild.160101.0800)") whose parentheses would stop a
+# `[^)]*` scan cold: a row that anchors on command_line behind
+# file_version never reaches it. The command line - the field the
+# persistence and shadow-copy rows read - is the one that must always
+# be reachable, so it leads the data fields.
+SYSMON_RENDER_FIELD_PRIORITY = ("CommandLine",)
+
 # Human gate alphabet parts. The gate builds its challenge with one symbol
 # from each class, so a guesser cannot pass by repeating a single class.
 HUMAN_GATE_LOWER = string.ascii_lowercase
@@ -119,7 +182,45 @@ COREBYTES_USER_ENV = Path.home() / ".corebytes" / ".env"
 # Lifecycle statuses that are terminal and safe to clean up after a run ends.
 TERMINAL_STATUSES = frozenset({"completed", "failed", "stopped", "timedout", "lost"})
 
+# The exit code the sandbox reports whenever it throws the box out
+# from under the sample: Sandboxie's own /terminate returns this
+# DBG_TERMINATE_PROCESS code through Start.exe, so "the run did not
+# end on its own" shows the way the Linux kill path shows - a distinct
+# non-zero code that is not the sample's choice.
+SANDBOXIE_KILL_EXIT_CODE = 1073807364
+
+# The evidence stream the sandbox tail produces, named once from the
+# host OS: Windows has no strace, so the tail is the Sysmon event
+# stream; everywhere else it is the strace pipe. The prefix keeps a
+# --debug stream or a run.log readable - every trace line wears it, so
+# a reader can tell the evidence stream apart from the sample's own
+# printed output. Computed once at import; the host does not change
+# while CoreBytes runs.
+TRACE_TOOL = "sysmon" if os.name == "nt" else "strace"
+TRACE_PREFIX = f"[{TRACE_TOOL}] "
+
+# The box gets a project prefix so user boxes never collide with it.
+# The DRIVER's ini parser allows only A-Z a-z 0-9 _ in section names
+# (Box_IsValidName, core/drv/box.c): a hyphen anywhere in a section
+# makes the whole Sandboxie.ini fail to parse (SBIE1405) and every
+# launch by that box name then fails with "Invalid box name parameter".
+# The name stays short because Sandboxie caps box names below 64
+# characters.
+BOX_PREFIX = "corebytes_"
+BOX_NAME_MAX = 32
+
+# Private dispatch variable for the detached worker, used only by the
+# frozen POSIX build: _spawn_background starts a second copy of corebytes
+# with this variable set. It is not a CLI argument - arguments.py stays
+# untouched, a user never types it, and a sample argument cannot collide
+# with it. bwrap clears the environment inside the sandbox, so the value
+# never reaches the detonated program.
+WORKER_ENV = "COREBYTES_WORKER"
+
 # Mapping from integer signal numbers used in exit codes to labels.
+# Windows's signal module only carries the handful of POSIX names the
+# subprocess module defines equivalents for (SIGTERM, SIGINT, ...), so
+# names it does not know are skipped instead of crashing the import.
 SIGNAL_NAME = {
     int(getattr(signal, name)): name.removeprefix("SIG")
     for name in (
@@ -136,4 +237,5 @@ SIGNAL_NAME = {
         "SIGTERM",
         "SIGSYS",
     )
+    if hasattr(signal, name)
 }

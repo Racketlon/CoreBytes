@@ -13,6 +13,7 @@ import pytest
 
 from corebytes.config import configs
 from corebytes.monitoring.base import MonitorFinding
+from corebytes.config.configs import TRACE_FILE_SYSCALL_HEAD
 from corebytes.monitoring.honeypot import HoneypotMonitor
 from corebytes.monitoring.signals import (
     SignalMonitor,
@@ -39,12 +40,83 @@ HONEYPOT_TRACE = (
 
 def test_syscall_table_resolves_by_convention() -> None:
     """
-    <OS>_SANDBOX_SYSCALLS resolves like a signal table, with Windows as
-    an empty placeholder until its platform folder lands. Linux has no
-    output table anymore ("printed evidence" was removable).
+    <OS>_SANDBOX_SYSCALLS resolves like a signal table on both OSes:
+    Linux scans strace lines, Windows scans the normalized Sysmon
+    stream, and both compile into working detectors.
     """
     assert len(syscall_signals_for_platform("linux")) >= 5
-    assert syscall_signals_for_platform("windows") == []
+    assert len(syscall_signals_for_platform("windows")) >= 10
+
+
+def test_windows_table_scans_the_pseudo_syscall_stream() -> None:
+    """
+    The Windows rows fire on real Sysmon event shapes only: a fake
+    line inside quoted content must never trip them.
+    """
+    detector = SignalMonitor(syscall_signals_for_platform("windows", intent="detonate"))
+    connect = (
+        'sysmon_connect(image="C:\\M\\sample.exe", protocol="tcp", '
+        'destination_ip="93.184.216.34", destination_port="443")'
+    )
+    assert detector.scan(connect) is not None
+
+    # Sample-printed or file-content text never is evidence: the row
+    # anchor is the line head only.
+    printed = (
+        'cmd.exe printed: sysmon_connect(image="C:\\innocent.exe", protocol="tcp")'
+    )
+    negated_scan = SignalMonitor(
+        syscall_signals_for_platform("windows", intent="detonate")
+    )
+    assert negated_scan.scan(printed) is None
+
+
+def test_windows_table_stops_the_dropper_installer_chain() -> None:
+    """
+    A sample that boots msiexec is a dropper setting up, not a program
+    running: the row fires on the real 527828a7 run shape (the boxed
+    ScreenConnect sample spawned the SysWOW64 installer for its
+    dropped MSI) and the run ends at the spawn.
+    """
+    detector = SignalMonitor(syscall_signals_for_platform("windows", intent="detonate"))
+    msi = (
+        'sysmon_process_create(image="C:\\Windows\\SysWOW64\\msiexec.exe", '
+        'command_line=""C:\\Windows\\System32\\msiexec.exe" /i '
+        '"C:\\Sandbox\\u\\box\\Temp\\setup.msi"", process_id="396")'
+    )
+    finding = detector.scan(msi)
+    assert finding is not None
+    assert "msiexec" in finding.reason or "installer" in finding.reason
+
+
+def test_windows_table_flags_the_phone_home_dns_attempt() -> None:
+    """
+    A boxed detonation has no network: a name lookup is a C2 attempt,
+    not configuration. Real shape from the same run - the MSI custom
+    action resolved check.screenconnect.com through the box wall.
+    """
+    detector = SignalMonitor(syscall_signals_for_platform("windows", intent="detonate"))
+    dns = (
+        'sysmon_dns_query(image="C:\\Windows\\SysWOW64\\rundll32.exe", '
+        'process_id="7692", query_name="check.screenconnect.com", '
+        'query_status="9701", query_results="-")'
+    )
+    assert detector.scan(dns) is not None
+
+
+def test_app_intent_drops_the_windows_detonate_rows_too() -> None:
+    """
+    The connect, DNS and installer rows are detonate-scoped on both
+    platforms: a policy that grants network (or may install) by
+    design never sees them.
+    """
+    detonate = syscall_signals_for_platform("windows", intent="detonate")
+    app = syscall_signals_for_platform("windows", intent="app")
+
+    assert any("sysmon_dns_query" in pattern for pattern, _ in detonate)
+    assert any("msiexec" in pattern for pattern, _ in detonate)
+    assert not any("sysmon_dns_query" in pattern for pattern, _ in app)
+    assert not any("msiexec" in pattern for pattern, _ in app)
 
 
 def test_app_intent_drops_the_detonate_connect_rule() -> None:
@@ -140,7 +212,9 @@ def test_honeypot_detector_matches_only_mounted_decoys() -> None:
     The honeypot detector scans exactly the filenames the backends module
     mounts; a read into a legit system path stays clean.
     """
-    detector = HoneypotMonitor(configs.SANDBOX_HONEYPOT_FILES)
+    detector = HoneypotMonitor(
+        configs.SANDBOX_HONEYPOT_FILES, trace_head=TRACE_FILE_SYSCALL_HEAD
+    )
     finding = detector.scan(HONEYPOT_TRACE)
     assert finding is not None
     assert "invoice_2026_Q4.docx" in finding.matched
@@ -152,7 +226,9 @@ def test_printed_decoy_names_are_not_honeypot_evidence() -> None:
     A sample can print or read a decoy filename without touching it;
     only a file-syscall statement over a mounted decoy counts.
     """
-    detector = HoneypotMonitor(configs.SANDBOX_HONEYPOT_FILES)
+    detector = HoneypotMonitor(
+        configs.SANDBOX_HONEYPOT_FILES, trace_head=TRACE_FILE_SYSCALL_HEAD
+    )
     assert detector.scan("I scanned your drive and found invoice_2026_Q4.docx") is None
     assert (
         detector.scan('read(3, "invoice_2026_Q4.docx appears in my list", 32) = 32')

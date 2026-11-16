@@ -27,15 +27,27 @@ Discovery rules:
 Registry calls are cheap but happen per sandbox construction, so each step
 (availability list, detector list) is cached: detector construction has no
 state, and a platform folder only changes at install time.
+
+Frozen installs note: a PyInstaller bundle keeps the platform packages in
+the PYZ archive, where filesystem scanning finds nothing. There the
+registry validates the compiled-in platform list by importing it instead -
+drop-in folders remain a source-install feature.
 """
 
 import importlib
 import pkgutil
+import sys
 from functools import lru_cache
 
 import corebytes.monitoring as _package
 from corebytes.monitoring.base import Monitor
 from corebytes.monitoring.handler import MonitorHandler
+
+# Platform folders compiled into the product, used when filesystem
+# discovery comes up empty (frozen bundle). A name stays valid only if
+# the package imports and exposes detectors(); missing OS folders are
+# skipped, so an OS-less build never reports a phantom platform.
+_COMPILED_PLATFORMS = ("linux", "macos", "windows")
 
 
 @lru_cache(maxsize=1)
@@ -54,6 +66,22 @@ def available_platforms() -> list[str]:
         and not module_name.startswith("_")
         and module_name != "__pycache__"
     )
+    if getattr(sys, "frozen", False):
+        # Frozen bundle: platform packages live in the PYZ archive and
+        # discovery may miss them (older frozen finders do not report
+        # subpackages). Union in the compiled list, validating each name
+        # by import so an OS folder that was never bundled is skipped.
+        discovered = set(names)
+        for name in _COMPILED_PLATFORMS:
+            if name in discovered:
+                continue
+            try:
+                module = importlib.import_module(f"{_package.__name__}.{name}")
+            except ImportError:
+                continue
+            if hasattr(module, "detectors"):
+                discovered.add(name)
+        names = sorted(discovered)
     return names
 
 

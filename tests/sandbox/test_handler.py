@@ -13,6 +13,7 @@ import pytest
 from corebytes.config.configs import SANDBOX_CONFIG_FOLDER
 from corebytes.sandbox.handler import SandboxHandler
 from corebytes.sandbox.linux.sandbox import LinuxSandbox
+from corebytes.sandbox.windows.sandbox import WindowsSandbox
 
 HAS_BACKEND = bool(shutil.which("bwrap"))
 
@@ -32,13 +33,16 @@ class TestSandboxHandler:
         assert handler.sandbox.config_folder == SANDBOX_CONFIG_FOLDER
         assert handler.last_output == ""
 
-    def test_windows_is_not_supported(self):
+    def test_windows_bridges_to_the_box_sandbox(self):
         """
-        An OS without a platform branch returns the honest "not supported" code.
+        The Windows PE branch dispatches into the Sandboxie runner.
         """
         handler = SandboxHandler("Windows")
-        assert handler.sandbox is None
-        assert handler.run_sandbox(Path("/usr/bin/firefox")) == -2
+        assert isinstance(handler.sandbox, WindowsSandbox)
+        assert handler.sandbox.config_folder == SANDBOX_CONFIG_FOLDER
+        # The Linux box's answer stays -1 here because this Linux host
+        # has no Start.exe: the honest launch-failure bookkeeping.
+        assert handler.run_sandbox(Path("/usr/bin/firefox")) == -1
 
     def test_unknown_os_returns_error_code(self):
         """

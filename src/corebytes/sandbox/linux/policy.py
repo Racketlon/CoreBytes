@@ -1,11 +1,16 @@
 """
-Sandbox Policy Module
+Linux Sandbox Policy Module
 
 A policy describes everything one program may do inside the sandbox:
 which files it can read and change, whether it gets network or a GUI
 session and how much CPU, memory and time it may use.
 
 A policy is plain data, never code, so the CLI can show and edit it. The engine translates it into kernel features.
+
+The shared policy core (corebytes.sandbox.policy) owns the vocabulary,
+the TOML skeleton and the load/save plumbing; this module adds only
+what the Linux backends actually enforce: the path grants, the session
+plumbing (gui/audio/dbus), the syscall filter and the resource caps.
 
 A policy knows three program classes, called an intent:
 
@@ -15,11 +20,9 @@ A policy knows three program classes, called an intent:
 """
 
 from pathlib import Path
-import tomllib
 from dataclasses import dataclass, field, replace
 
 from corebytes.config.configs import (
-    SANDBOX_CONFIG_FOLDER,
     POLICY_APP_CPU_PERCENT,
     POLICY_APP_MEMORY_MB,
     POLICY_APP_PIDS_MAX,
@@ -34,14 +37,28 @@ from corebytes.config.configs import (
     POLICY_DETONATE_TIMEOUT,
 )
 
-INTENTS = ("detonate", "app", "browser")
+from corebytes.sandbox.policy import (
+    INTENTS,
+    LINUX_POLICY_KEYS,
+    PolicyBase,
+    PolicyError,
+    _toml_string,
+    companion_policy_path,
+    read_policy_toml,
+    save_policy_staged,
+)
+
+# The network modes are the same words on both platforms ("none" and
+# "host"); only the mechanism behind the word differs (Linux: no
+# network namespace; Windows: the Sandboxie NetworkAccess wall). The
+# mode is validated per platform because each platform owns its
+# enforcement.
 NETWORK_MODES = ("none", "host")
 SECCOMP_MODES = ("off", "denylist", "allowlist")
-HOME_MODES = ("persistent", "tmpfs")
 
 
 @dataclass
-class Policy:
+class Policy(PolicyBase):
     """
     One permission sheet for one program.
 
@@ -71,33 +88,27 @@ class Policy:
         timeout: Wall-clock cap in seconds, 0 means no cap.
     """
 
-    name: str
-    intent: str = "detonate"
     network: str = "none"
     fs_read: list[str] = field(default_factory=list)
     fs_write: list[str] = field(default_factory=list)
-    home_mode: str = "tmpfs"
     gui: bool = False
     audio: bool = False
     dbus: bool = False
     dbus_talk: list[str] = field(default_factory=list)
     seccomp: str = "denylist"
-    trace: bool = False
     no_new_userns: bool = True
     memory_mb: int = 1024
     pids_max: int = 128
     cpu_percent: int = 200
-    timeout: int = 30
 
     def __post_init__(self) -> None:
         """
-        Validate the policy and raise PolicyError on a bad value.
+        Validate the platform fields, then the shared ones.
 
-        We validate here so a broken policy fails before the engine
-        starts a process, not somewhere in the middle of the run.
+        The network vocabulary and the syscall filter mode are Linux
+        concepts, so they are checked here before chaining into the
+        shared intent / home_mode / timeout validation.
         """
-        if self.intent not in INTENTS:
-            raise PolicyError(f"intent must be one of {INTENTS}, got {self.intent!r}")
         if self.network not in NETWORK_MODES:
             raise PolicyError(
                 f"network must be one of {NETWORK_MODES}, got {self.network!r}"
@@ -106,18 +117,14 @@ class Policy:
             raise PolicyError(
                 f"seccomp must be one of {SECCOMP_MODES}, got {self.seccomp!r}"
             )
-        if self.home_mode not in HOME_MODES:
-            raise PolicyError(
-                f"home_mode must be one of {HOME_MODES}, got {self.home_mode!r}"
-            )
         for label, value in (
             ("memory_mb", self.memory_mb),
             ("pids_max", self.pids_max),
             ("cpu_percent", self.cpu_percent),
-            ("timeout", self.timeout),
         ):
             if value < 0:
                 raise PolicyError(f"{label} must be >= 0 (0 = unlimited)")
+        super().__post_init__()
 
     def expand(self) -> "Policy":
         """
@@ -134,10 +141,6 @@ class Policy:
             fs_read=[str(Path(p).expanduser()) for p in self.fs_read],
             fs_write=[str(Path(p).expanduser()) for p in self.fs_write],
         )
-
-
-class PolicyError(ValueError):
-    """Raised when a policy is invalid or inconsistent."""
 
 
 def default_policy(intent: str = "detonate", name: str | None = None) -> Policy:
@@ -256,33 +259,7 @@ def load_policy(path: Path) -> Policy:
     Raises:
         PolicyError: If the file contains an unknown key or misses a name.
     """
-    with path.open("rb") as handle:
-        raw = tomllib.load(handle)
-
-    known = {
-        "name",
-        "intent",
-        "network",
-        "fs_read",
-        "fs_write",
-        "home_mode",
-        "gui",
-        "audio",
-        "dbus",
-        "dbus_talk",
-        "seccomp",
-        "trace",
-        "no_new_userns",
-        "memory_mb",
-        "pids_max",
-        "cpu_percent",
-        "timeout",
-    }
-    unknown = set(raw) - known
-    if unknown:
-        raise PolicyError(f"unknown keys in {path.name}: {sorted(unknown)}")
-    if "name" not in raw:
-        raise PolicyError(f"policy {path.name} is missing 'name'")
+    raw = read_policy_toml(path, LINUX_POLICY_KEYS)
 
     return Policy(
         name=str(raw["name"]),
@@ -333,9 +310,8 @@ def resolve_policy(file_path: Path, config_folder: Path | None = None) -> Policy
     Raises:
         PolicyError: If a companion TOML is invalid.
     """
-    folder = config_folder or SANDBOX_CONFIG_FOLDER
-    candidate = folder / f"{Path(file_path).stem}.toml"
-    if not candidate.exists():
+    candidate = companion_policy_path(file_path, config_folder)
+    if candidate is None:
         return detonate_policy(file_path)
 
     policy = load_policy(candidate)
@@ -397,19 +373,6 @@ def describe_policy(file_path: Path, intent: str = "detonate") -> dict[str, obje
         policy = default_policy(intent)
 
     return describe(policy)
-
-
-def _toml_string(value: str) -> str:
-    """
-    Render one string as a quoted TOML string literal.
-
-    Args:
-        value (str): The raw string.
-
-    Returns:
-        str: The value inside double quotes with escapes applied.
-    """
-    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def policy_to_toml(policy: Policy) -> str:
@@ -480,17 +443,6 @@ def save_policy(
         PolicyError: If the saved file does not load back identical.
         OSError: If the file cannot be written.
     """
-    folder = config_folder or SANDBOX_CONFIG_FOLDER
-    folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"{Path(file_name).stem}.toml"
-    staging = folder / f".{Path(file_name).stem}.toml.staging"
-    staging.write_text(policy_to_toml(policy))
-
-    try:
-        reloaded = load_policy(staging)
-        if reloaded != policy or policy_to_toml(reloaded) != policy_to_toml(policy):
-            raise PolicyError(f"policy {path.name} did not load back identical")
-    except PolicyError:
-        staging.unlink(missing_ok=True)
-        raise
-    return Path(staging.replace(path))
+    return save_policy_staged(
+        policy, file_name, config_folder, to_toml=policy_to_toml, load=load_policy
+    )

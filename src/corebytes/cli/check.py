@@ -27,7 +27,7 @@ from corebytes.config.constants import (
     APPS_DIR,
     LARGE_LOG_BYTES,
 )
-from corebytes.sandbox.background import exit_summary
+from corebytes.sandbox.background import app_folder, exit_summary
 
 
 def _tail_lines(path: Path, count: int = REPORT_TAIL_LINES) -> list[str]:
@@ -90,7 +90,11 @@ def _count_trace_events(path: Path) -> str:
         return "none"
     if path.stat().st_size > LARGE_LOG_BYTES:
         return f"many (log over {LARGE_LOG_BYTES // (1024*1024)} MB)"
-    events = sum(1 for line in path.open("rb") if line.startswith(b"[strace] "))
+    # The trace prefix follows the platform (sysmon on Windows,
+    # strace elsewhere); a log written on either OS counts.
+    events = sum(
+        1 for line in path.open("rb") if line.startswith((b"[strace] ", b"[sysmon] "))
+    )
     return str(events)
 
 
@@ -131,7 +135,10 @@ def _pick_instance(name: str | None) -> tuple[Path | None, dict | None]:
         matches.
     """
     if name:
-        folder = APPS_DIR / name
+        folder = app_folder(name, APPS_DIR)
+        if folder is None:
+            console.print(f"[red]Invalid background instance name '{name}'.[/]")
+            return None, None
         meta = _load_meta(folder / SANDBOX_INSTANCE_META_NAME)
         if meta is None:
             console.print(f"[red]No such background instance '{name}'.[/]")

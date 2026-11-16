@@ -97,6 +97,7 @@ def _sub_vars(line: str, vars_state: dict[str, str]) -> str:
     def replace_var(match):
         var_name = match.group(1) or match.group(2)
         return combined.get(var_name, match.group(0))
+
     return re.sub(r"\$\{(\w+)\}|\$(\w+)", replace_var, line)
 
 

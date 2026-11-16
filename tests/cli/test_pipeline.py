@@ -71,7 +71,7 @@ def wire(monkeypatch):
                 raise hash_error
 
         else:
-            _hash = lambda _path: hash_result  # noqa: E731
+            _hash = lambda _path: hash_result
         monkeypatch.setattr(pipeline, "hash_file", _hash)
         monkeypatch.setattr(pipeline, "collected_data", [])
 

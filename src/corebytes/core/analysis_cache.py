@@ -84,7 +84,7 @@ class AnalysisCache:
         """
         try:
             raw = json.loads(self.path.read_text("utf-8"))
-        except OSError, ValueError:
+        except (OSError, ValueError):
             return {}
         return raw if isinstance(raw, dict) else {}
 

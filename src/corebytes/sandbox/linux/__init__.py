@@ -17,7 +17,7 @@ from corebytes.sandbox.linux import seccomp
 
 # sandbox last: sandbox.py imports backends, limits and seccomp *through
 # this package*, so those attributes must exist when it runs.
-from corebytes.sandbox.linux import sandbox  # noqa: E402
+from corebytes.sandbox.linux import sandbox
 
 __all__ = [
     "backends",

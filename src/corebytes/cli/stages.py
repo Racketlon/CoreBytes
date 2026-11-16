@@ -33,9 +33,23 @@ from corebytes.config.configs import (
     SANDBOX_BACKGROUND_LOG_NAME,
     SANDBOX_RUN_LOG_NAME,
 )
+from corebytes.config.constants import (
+    SANDBOXIE_KILL_EXIT_CODE,
+    TRACE_PREFIX,
+    TRACE_TOOL,
+    WORKER_ENV,
+)
 from corebytes.sandbox.background import meta_path
 from corebytes.sandbox.linux.filesystem import sandbox_home
-from corebytes.sandbox.linux.policy import describe, resolve_policy
+from corebytes.sandbox.handler import policy_for_host
+from corebytes.sandbox.policy import PolicyError
+
+# The policy metadata printed before a run is resolved by the host
+# platform's policy module - the same module the sandbox resolves with,
+# so the shown policy is the policy the run actually gets.
+_host_policy = policy_for_host()
+describe = _host_policy.describe
+resolve_policy = _host_policy.resolve_policy
 
 
 def app_folder(path: Path) -> Path:
@@ -128,7 +142,6 @@ def _spawn_background(path: Path, argv: list[str]) -> str | None:
     if is_pyinstaller:
         command = [
             sys.executable,
-            "--worker",
             "--file",
             str(path.resolve()),
             "--log",
@@ -157,6 +170,13 @@ def _spawn_background(path: Path, argv: list[str]) -> str | None:
             *argv,
         ]
 
+    # The frozen build re-enters main.py instead of running a source
+    # module, so the internal worker dispatch travels as an environment
+    # variable. It never appears in argv and arguments.py knows nothing
+    # about it.
+    worker_env = os.environ.copy()
+    worker_env[WORKER_ENV] = "1"
+
     stderr_file = target.parent / "spawn.stderr"
     with open(stderr_file, "w", encoding="utf-8") as spawn_stderr:
         try:
@@ -166,6 +186,7 @@ def _spawn_background(path: Path, argv: list[str]) -> str | None:
                 stdout=spawn_stderr,
                 stderr=spawn_stderr,
                 start_new_session=True,
+                env=worker_env,
             )
         except OSError as error:
             console.print(
@@ -244,7 +265,7 @@ def run_osint(path: Path) -> list:
         for key, value in result[0].items():
             try:
                 counts[key] = int(value)
-            except TypeError, ValueError:
+            except (TypeError, ValueError):
                 pass
         flagged = counts.get("malicious", 0) + counts.get("suspicious", 0)
         total = sum(counts.values())
@@ -450,6 +471,64 @@ def _policy_name(path: Path) -> str:
         return "unknown"
 
 
+def _sandbox_result_text(
+    result: int | None,
+    stopped: bool = False,
+    timed_out: bool = False,
+) -> str:
+    """
+    Render the sandbox result code with its human meaning.
+
+    A bare 1073807364 means nothing to a reader; it is the Sandboxie
+    terminator's exit code after the policy hard-killed the run, so
+    the number gets its translation right next to it. When the full
+    result of the run was propagated up the chain, the note names the
+    ending exactly (monitor stop vs policy timeout); without it the
+    wording stays honest about both. Negative codes mean the launch
+    itself failed, anything else is the sample's own console exit
+    code.
+
+    Args:
+        result (int | None): The exit code the sandbox reports.
+        stopped (bool): True when the output monitor killed the run.
+        timed_out (bool): True when the policy timeout killed the run.
+
+    Returns:
+        str: The code plus a plain-language note where one applies.
+    """
+    if result is None:
+        return "n/a"
+    if result == SANDBOXIE_KILL_EXIT_CODE:
+        if stopped and not timed_out:
+            return f"{result} (monitor stopped the run)"
+        if timed_out and not stopped:
+            return f"{result} (policy timeout ended the run)"
+        return f"{result} (run ended by the policy timeout or monitor stop)"
+    if result < 0:
+        return f"{result} (run did not start)"
+    return str(result)
+
+
+def _sandbox_endings(engine) -> tuple[bool, bool]:
+    """
+    Read the monitor-stop/timeout flags of the last sandbox run.
+
+    The engine keeps the full SandboxResult beside the exit code; a
+    stand-in engine (tests, older callers) may not carry it, in which
+    case the result line falls back to the ambiguous-but-honest text.
+
+    Args:
+        engine: The analysis engine that ran the sandbox.
+
+    Returns:
+        tuple[bool, bool]: (stopped, timed_out), False when unknown.
+    """
+    result_info = getattr(engine, "sandbox_result", None)
+    if result_info is None:
+        return False, False
+    return bool(result_info.stopped), bool(result_info.timed_out)
+
+
 def sandbox_stage(
     path: Path,
     argv: list[str],
@@ -460,9 +539,13 @@ def sandbox_stage(
     """
     Ask the user, then detonate the sample in the sandbox.
 
-    The confirmation is the last human gate before detonation: a script
-    can drive every analysis stage, but it cannot answer a Rich prompt
-    without a real terminal.
+    The confirmation is the last human gate before detonation in the sense
+    that the user sees the resolved policy and chooses to run it. It is
+    deliberately not a script barrier: a piped "y" can answer this prompt,
+    and that is accepted for now (the Open Source community can decide on
+    a hard TTY requirement later). The symbol challenge in
+    security.human_gate is the script barrier, and it fires when a run
+    skips the network-facing stages (--no-vt/--no-ha).
 
     The syscall trace runs either way (the detonate policy turns it on);
     --debug, --log and --background only decide who receives it:
@@ -531,7 +614,7 @@ def sandbox_stage(
                     f"CoreBytes run log, analysis {datetime.now(UTC).isoformat()}",
                     f"file: {path.name}",
                     f"policy: {_policy_name(path)}",
-                    "trace: live syscall stream (strace)",
+                    f"trace: live event stream ({TRACE_TOOL})",
                     "",
                 ]
             )
@@ -544,15 +627,57 @@ def sandbox_stage(
 
         def emit_trace(line: str) -> None:
             if handle is not None:
-                # Same [strace] prefix as --debug, so a log reader can
-                # tell the syscall evidence apart from the sample's own
+                # Same trace prefix as --debug, so a log reader can
+                # tell the evidence stream apart from the sample's own
                 # printed output without opening the transcript twice.
-                handle.write(f"[strace] {line}\n")
+                handle.write(f"{TRACE_PREFIX}{line}\n")
                 handle.flush()
             elif debug:
-                console.print(f"[dim][strace] {line}[/]")
+                console.print(f"[dim]{TRACE_PREFIX}{line}[/]")
 
-        sandbox_result = engine.sandbox(path, argv, trace_consumer=emit_trace)
+        try:
+            sandbox_result = engine.sandbox(path, argv, trace_consumer=emit_trace)
+        except PolicyError as error:
+            # A companion policy file this platform cannot use (foreign
+            # keys from another platform, a hand-edit) must not crash
+            # the CLI with a traceback: the refusal is the panel, and
+            # the editor is named as the fix.
+            console.print(
+                Panel(
+                    Text(
+                        f"The sandbox policy for {path.name} is invalid, "
+                        f"so the run was refused:\n{error}\n\n"
+                        "Fix it with:  corebytes --policy <file>\n"
+                        "(or delete the <stem>.toml in the sandbox config "
+                        "folder to fall back to the detonate default)",
+                        style="red",
+                    ),
+                    title="Sandbox policy invalid",
+                    border_style="red",
+                )
+            )
+            return str(engine.last_sandbox_output)
+        if getattr(sandbox_result, "honeypots_planted", -1) == 0:
+            # A traced run with zero decoys has an armed detector with
+            # nothing to watch. Without this warning "no finding" would
+            # read like a clean bill of health when it only means "not
+            # observed" (failed plant on Windows, skipped ro-bind on Linux).
+            console.print(
+                Panel(
+                    Text(
+                        "The decoy files could not be planted for this run. "
+                        "The honeypot detector was inactive, so its silence "
+                        "is not evidence that the file is clean.",
+                        style="yellow",
+                    ),
+                    title="Honeypot inactive",
+                    border_style="yellow",
+                )
+            )
+        stopped, timed_out = _sandbox_endings(engine)
+        result_text = _sandbox_result_text(
+            sandbox_result, stopped=stopped, timed_out=timed_out
+        )
 
         if handle is not None:
             # Append the result after the live trace so the file reads
@@ -565,13 +690,13 @@ def sandbox_stage(
                             f"  {line}" if line else ""
                             for line in str(engine.last_sandbox_output).splitlines()
                         ),
-                        f"Sandbox result: {sandbox_result}",
+                        f"Sandbox result: {result_text}",
                     ]
                 )
                 + "\n"
             )
         else:
-            console.print(f"Sandbox result: {sandbox_result}")
+            console.print(f"Sandbox result: {result_text}")
         # ENOEXEC means the file targets another CPU architecture; the
         # sandbox did its part - the bytes simply cannot run on this host.
         if "ENOEXEC" in str(engine.last_sandbox_output):

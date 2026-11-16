@@ -18,7 +18,7 @@ from rich.text import Text
 from corebytes.cli.context import console
 from corebytes.config.configs import SANDBOX_INSTANCE_META_NAME
 from corebytes.config.constants import APPS_DIR
-from corebytes.sandbox.background import exit_summary, pid_alive
+from corebytes.sandbox.background import app_folder, exit_summary, pid_alive
 
 STATUS_STYLES = {
     "starting": "yellow",
@@ -45,7 +45,7 @@ def _load_meta(path: Path) -> dict | None:
     """
     try:
         return json.loads(path.read_text(encoding="utf-8"))
-    except OSError, json.JSONDecodeError:
+    except (OSError, json.JSONDecodeError):
         return None
 
 
@@ -107,7 +107,11 @@ def ps(app: str | None = None) -> int:
     entries: list[tuple[str, dict]] = []
     roots: list[Path] = []
     if app:
-        roots.append(APPS_DIR / app)
+        folder = app_folder(app, APPS_DIR)
+        if folder is None:
+            console.print(f"[red]Invalid background instance name '{app}'.[/]")
+            return 1
+        roots.append(folder)
     else:
         roots.append(APPS_DIR)
     for root in roots:

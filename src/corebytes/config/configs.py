@@ -14,6 +14,7 @@ Layout:
     - OSINT: API keys sourced from environment
 """
 
+import os
 from pathlib import Path
 
 from corebytes.config.env import Env
@@ -296,7 +297,7 @@ LINUX_SANDBOX_SYSCALLS: list[tuple[str, str, tuple[str, ...]]] = [
     (
         r"(?m:"
         + TRACE_LINE_HEAD
-        + r")\brename(?:at2?)?\(.+(?:CRYPT|locked|enc\b|LOCK)",
+        + r")\brename(?:at2?)?\(.+(?:CRYPT|locked|encrypted\b|enc\b|LOCK)",
         "renamed files to an encrypted-looking extension",
         ("always",),
     ),
@@ -352,11 +353,165 @@ LINUX_SANDBOX_SYSCALLS: list[tuple[str, str, tuple[str, ...]]] = [
     ),
 ]
 
-# Windows signal table, filled when the Windows runner lands. Kept as an
-# empty list from the start so the windows platform folder of the monitoring
-# package resolves without error; add (regex, reason) pairs the same way
-# the Linux trace tables above do.
-WINDOWS_SANDBOX_SYSCALLS: list[tuple[str, str]] = []
+# Windows signal table. The rows scan the normalized Sysmon stream of
+# sandbox.windows.sysmon: every event of the sample tree arrives as one
+# pseudo-syscall line 'sysmon_<event>(image="...", field="value", ...)'.
+#
+# The anchoring rule from the Linux table translates directly: every row
+# starts at the line head and names the captured event, so quoted file
+# content, command output or a txt-dropped blob looking like a trace
+# line cannot fake a finding - only a real Sysmon event of the sample
+# tree can.
+#
+# Coverage note: Sysmon is a kernel event log, not a syscall tracer, so
+# it records state changes (create/delete/registry/connect/access) but
+# not read-only opens. The Linux honeypot's "opened one of the planted
+# decoy files" therefore has no Windows read-open equivalent; the decoy
+# detector below watches the planted basenames on create/delete/stream
+# events instead, and the decoy-folder rows above cover the write side.
+WINDOWS_TRACE_FILE_HEAD = (
+    r"(?m:^[\t ]*)"
+    + r"(?:sysmon_file_(?:create|delete|delete_detected|create_stream_hash))\("
+)
+WINDOWS_SANDBOX_SYSCALLS: list[tuple[str, str, tuple[str, ...]]] = [
+    # Decoy user folders: as on Linux, their names in a write target are
+    # evidence on their own - normal programs do not drop files into
+    # Documents/Photos/Downloads unless a user asked for it.
+    (
+        r"(?m:^[\t ]*)sysmon_file_create(?:_stream_hash)?\("
+        r'[^)]*target_filename="[^"]*(?:\\|/)(?:Documents|Photos|Downloads)(?:\\|/)',
+        "wrote into one of the decoy user folders",
+        ("always",),
+    ),
+    (
+        r"(?m:^[\t ]*)sysmon_file_create\("
+        r'[^)]*target_filename="[^"]*\.(?:CRYPT|locked|locky|encrypted\b|enc\b|LOCK)',
+        "renamed files to an encrypted-looking extension",
+        ("always",),
+    ),
+    (
+        r"(?m:^[\t ]*)sysmon_file_delete(?:_detected)?\("
+        r'[^)]*target_filename="[^"]*(?:Documents|Photos|Downloads)',
+        "deleted user files inside the decoy folders",
+        ("always",),
+    ),
+    # The planted decoy basenames on state-change events are watched by
+    # the Windows honeypot detector (the shared monitoring/honeypot.py
+    # class, built with the Windows head in monitoring/windows), whose
+    # patterns anchor on WINDOWS_TRACE_FILE_HEAD like the Linux
+    # detector's do. The decoys themselves are planted into the box's
+    # copy folder by box.plant_honeypots before the run (read-only
+    # opens stay invisible to Sysmon - see the note above).
+    # The network row exists only where the sample got network: a walled
+    # box ("none") stops connects before they become Sysmon network
+    # events, and a policy that runs host-side by design (browser/app)
+    # must not trip this row (a walled detonate run leans on the DNS row
+    # below instead - see NETWORK_MODES for the fail-closed default).
+    (
+        r'(?m:^[\t ]*)sysmon_connect\([^)]*protocol="[^"]*tcp',
+        "tried to open an internet connection from a raw socket call",
+        ("detonate",),
+    ),
+    # Phone-home over DNS: a boxed detonation has no network by policy,
+    # so a name lookup is not configuration - it is a sample trying to
+    # reach its C2 infrastructure (the ScreenConnect-class droppers
+    # resolve check.screenconnect.com and friends the moment their MSI
+    # boots). Blocked resolution still surfaces: Sysmon event 22 logs
+    # the query with the blocked status (observed live, status 9701).
+    # Detonate-only: browser/app policies resolve names by design.
+    (
+        r"(?m:^[\t ]*)sysmon_dns_query\(",
+        "tried to resolve a remote host name (phone-home attempt)",
+        ("detonate",),
+    ),
+    # The installer chain: a sample that spawns msiexec is not a
+    # program that runs - it is a dropper that sets up. The MSI boot
+    # also pulls service installs and custom-action DLLs into the box,
+    # so the run stops at the spawn instead of watching the installer
+    # work (Sandboxie flags the boxed MSI by itself, but the verdict
+    # layer needs the row on its own terms). Detonate-only: an app
+    # policy may legitimately install.
+    (
+        r"(?m:^[\t ]*)sysmon_process_create\("
+        r'[^)]*image="[^"]*(?:\\|/)msiexec\.exe"',
+        "dropped an installer package and ran msiexec on it",
+        ("detonate",),
+    ),
+    # Persistence the registry way: the autostart locations every
+    # Windows malware family uses, plus the startup folder below.
+    (
+        r"(?m:^[\t ]*)sysmon_registry_(?:add|set|rename)\("
+        r'[^)]*target_object="[^"]*(?:'
+        r"CurrentVersion\\(?:Run(?:Once)?\b|Policies\\Explorer\\Run|ShellServiceObjects|StartupApproved)"
+        r"|Winlogon\\(?:Shell|Userinit|AppSetup)"
+        r"|Image File Execution Options\\|Session Manager\\(?:KnownDLLs|SubSystems)|AppInit_DLLs"
+        r"|SYSTEM\\CurrentControlSet\\Services\\[^\"\\\\]+\\(?:Parameters?|DLL WOW64|Disk7358))",
+        "installs itself so that it comes back after a reboot",
+        ("always",),
+    ),
+    (
+        r"(?m:^[\t ]*)sysmon_file_create\("
+        r'[^)]*target_filename="[^"]*Start Menu\\Programs\\Startup',
+        "installs itself so that it comes back after a reboot",
+        ("always",),
+    ),
+    (
+        r"(?m:^[\t ]*)sysmon_process_create\("
+        r'[^)]*command_line="[^"]*(?:'
+        r'schtasks(?:\.exe)?\s+[^"]*/create|sc(?:\.exe)?\s+(?:create|config)\b'
+        r"|netsh(?:\.exe)?\s+advfirewall|reg(?:\.exe)?\s+add\s+[^\" ]*CurrentVersion\\\\Run)",
+        "installs itself so that it comes back after a reboot",
+        ("always",),
+    ),
+    # Anti-recovery state is its own class of damage on Windows: once
+    # the sample deleted the shadow copies and killed recovery, the
+    # encrypted files are beyond the user's reach by design.
+    (
+        r"(?m:^[\t ]*)sysmon_process_create\("
+        r'[^)]*command_line="[^"]*(?:'
+        r"vssadmin(?:\.exe)?\s+(?:delete\s+)?shadows|wbadmin(?:\.exe)?\s+delete"
+        r"|wmic(?:\.exe)?\s+\S*\s*shadowcopy\s+delete"
+        r"|bcdedit(?:\.exe)?\s+/set\s+\S*\s+recoveryenabled\s+no)",
+        "deleted the system's backup state (shadow copies)",
+        ("always",),
+    ),
+    # Cross-process access: the classic dump/inject grants. Sysmon's
+    # GrantedAccess is the safest anchor - every image-to-image open
+    # would fire all day on helper chains - so only the memory-read
+    # /write/privilege masks count as wanting another program's mind.
+    # The row also demands a FOREIGN target: a parent opening the
+    # shell it just spawned carries the same full-access mask and is
+    # child management, not a dump (the trace annotates every
+    # cross-process line with target_in_tree for exactly this). The
+    # row sits AFTER the specific action rows on purpose: a run stops
+    # at its first match, and a sample that shells out through
+    # cmd.exe opens the child long before the shell got to do the
+    # thing the row-set also watches.
+    (
+        r"(?m:^[\t ]*)sysmon_process_access\("
+        r'target_in_tree="n"[^)]*granted_access="0x(?:1F0FFF|1FFFFF|1410|1A0F|0A2A|1438|143A|143F)',
+        "tried to read another process' memory",
+        ("always",),
+    ),
+    (
+        r"(?m:^[\t ]*)sysmon_create_remote_thread\(",
+        "injected a thread into another program",
+        ("always",),
+    ),
+    # Privilege escalation the Windows way: a kernel driver, a service
+    # binary registration or raw disk reads are exactly the root-ish
+    # moves the Linux table catches with setuid/init_module/dev-mem.
+    (
+        r"(?m:^[\t ]*)sysmon_driver_load\("
+        + "|"
+        + r"(?m:^[\t ]*)sysmon_raw_access_read\("
+        + "|"
+        + r"(?m:^[\t ]*)sysmon_registry_(?:add|set)\("
+        + r'[^)]*target_object="[^"]*SYSTEM\\CurrentControlSet\\Services\\[^"]*\\ImagePath',
+        "tried to get root or kernel access",
+        ("always",),
+    ),
+]
 
 # Syscalls the seccomp filter must allow *for the tracer* when the
 # strace wrapper is active: strace sits inside the jail and implements
@@ -399,75 +554,6 @@ IOC_CMD_PATTERNS_LINUX = [
     r"/dev/tcp/",
     r"/dev/udp/",
     r"-e\s+(/bin/)?(ba)?sh",
-]
-
-# Shellcode validation patterns (Windows)
-# Strings commonly found in decoded x86 Windows shellcode.
-# Used by MathDecoder to validate decryption candidates.
-MATH_SHELLCODE_PATTERNS_WINDOWS = [
-    b"http://",
-    b"https://",
-    b"www.",
-    b"cmd",
-    b"powershell",
-    b".exe",
-    b".dll",
-    b"LoadLibrary",
-    b"GetProcAddress",
-    b"CreateProcess",
-    b"WinExec",
-    b"VirtualAlloc",
-    b"VirtualProtect",
-    b"kernel32",
-    b"ntdll",
-    b"ws2_32",
-    b"wininet",
-    b"urlmon",
-    b"svchost",
-    b"explorer",
-    b"system32",
-    b"windows",
-    b"ReverseIoc",
-    b"Shell",
-    b"Recv",
-    b"Send",
-    b"Connect",
-    b"Listen",
-    b"Bind",
-    b"socket",
-    b"recv",
-    b"send",
-]
-
-# Shellcode validation patterns (Linux)
-# Strings commonly found in decoded x86 Linux shellcode.
-# Used by MathDecoder to validate decryption candidates.
-MATH_SHELLCODE_PATTERNS_LINUX = [
-    b"http://",
-    b"https://",
-    b"www.",
-    b"/bin/sh",
-    b"/bin/bash",
-    b"execve",
-    b"mmap",
-    b"mprotect",
-    b"setuid",
-    b"geteuid",
-    b"chmod",
-    b"chown",
-    b"sendfile",
-    b"fork",
-    b"kill",
-    b"dup2",
-    b"ptrace",
-    b".exe",
-    b"socket",
-    b"connect",
-    b"bind",
-    b"listen",
-    b"accept",
-    b"ReverseIoc",
-    b"Shell",
 ]
 
 # CLI
@@ -544,6 +630,74 @@ POLICY_BROWSER_TIMEOUT = 0
 # OS they were written for, and every platform sandbox is constructed
 # with this one folder.
 SANDBOX_CONFIG_FOLDER = Path().home() / ".corebytes" / "sandbox"
+
+# Root folder of the Windows sandbox backend: the Sandboxie-Plus (or
+# Classic) install. Start.exe, Sandboxie.ini and the box copy folders
+# live there. Overridable through the environment for portable or
+# non-drive-letter installs; on Linux this is a dead path that only
+# makes the candidate search a list of non-existing files.
+SANDBOXIE_FOLDER = Path(
+    os.environ.get("COREBYTES_SANDBOXIE_FOLDER", r"C:\Program Files\Sandboxie-Plus")
+)
+
+# Where Start.exe lives on the usual Sandboxie-Plus and Sandboxie
+# Classic installs. The configured root comes first, then the well-known
+# default paths; the order documents the search preference.
+START_EXE_CANDIDATES = (
+    SANDBOXIE_FOLDER / "Start.exe",
+    Path(r"C:\Program Files\Sandboxie-Plus\Start.exe"),
+    Path(r"C:\Program Files\Sandboxie\Start.exe"),
+    Path(r"C:\Program Files (x86)\Sandboxie-Plus\Start.exe"),
+    Path(r"C:\Program Files (x86)\Sandboxie\Start.exe"),
+)
+
+# Sandboxie configuration file names in the install folder. Plus writes
+# Sandboxie.ini (and Sandboxie-Plus.ini in portable mode), Classic
+# writes Sandboxie.ini at the same place; whichever exists is the
+# config a new box section has to live in.
+INI_CANDIDATES = ("Sandboxie.ini", "Sandboxie-Plus.ini")
+
+# Folders a Sandboxie.ini may live in: the configured install folder
+# covers portable and moved installs first, then the classic
+# installed-mode location directly under C:\Windows (which is where
+# the FLARE-VM bundled Plus keeps its config), then the ProgramData
+# folder newer Plus installers create. Every folder is probed for
+# both INI_CANDIDATES names.
+CONFIG_FOLDER_CANDIDATES = (
+    SANDBOXIE_FOLDER,
+    Path(r"C:\Windows"),
+    Path(r"C:\ProgramData\Sandboxie-Plus"),
+)
+
+# The Sandboxie copy-folder roots the decoy planter may write into:
+# the box's virtual disk lives under \Sandbox\<user>\<box>\, the
+# virtualized user profile maps to user\current\<profile path> (the
+# same tree whose Drive\<drive>\<path> spelling boxed_image_paths
+# derives for copied images). A relocated FileRootPath in Sandboxie.ini
+# is rare and unsupported by the planter - it stays best-effort by
+# contract: a miss means no decoys in the box, never a broken run.
+SANDBOXIE_COPY_ROOT_CANDIDATES = (
+    Path(r"C:\Sandbox"),
+    Path(r"D:\Sandbox"),
+)
+
+# Seconds a Windows run may keep an empty box before the sandbox calls
+# it a launch failure. A refused launch leaves no process and no trace
+# event in that time; the window stays generous because systems under
+# load spawn slowly. (/wait is not trusted on this platform, so the
+# launcher's own exit code is not the oracle here.)
+SANDBOXIE_LAUNCH_WINDOW_SECONDS = 3.0
+
+# How often the Sysmon tail asks the channel for new events, in
+# seconds. One poll stays far below the monitor's own 0.2 s scan
+# cadence; raising it trades detection latency for less wevtutil
+# chatter on the analysis VM.
+SYSMON_POLL_SECONDS = 0.4
+
+# Sysmon must be installed with installers/assets/sysmon-corebytes.xml.
+# A stock `sysmon -i` without config does not record DNS queries (22)
+# or file deletes (23/26), which the signal tables judge on. The
+# installer uses that asset directly; no duplicate XML lives here.
 
 # Names of the per-app artifacts inside an app folder under APPS_DIR:
 # run.log is the evidence stream a foreground --log run writes,

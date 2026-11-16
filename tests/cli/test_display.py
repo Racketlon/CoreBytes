@@ -96,9 +96,7 @@ class TestShowPolicy:
         (config / "python.toml").write_text(
             'name = "python-backend"\nintent = "app"\n' 'fs_read = ["/var/www/html"]\n'
         )
-        monkeypatch.setattr(
-            "corebytes.sandbox.linux.policy.SANDBOX_CONFIG_FOLDER", config
-        )
+        monkeypatch.setattr("corebytes.sandbox.policy.SANDBOX_CONFIG_FOLDER", config)
         buffer = capture(display)
         show(sample)
         shown = describe(resolve_policy(sample, config))

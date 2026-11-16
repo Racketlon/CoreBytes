@@ -1,50 +1,113 @@
-# CoreBytes Security Audit & Patch Log (Linux)
+# CoreBytes Security Audit & Patch Log
 
-This document records the vulnerabilities identified and patched during the pre-release security audit of CoreBytes. All items marked as **PATCHED** have been verified through source audit and PoC detonation on the Linux VM.
+Findings are grouped by platform and area. Every entry states the vulnerability,
+the patch and the current status. Anything not marked **PATCHED** must be fixed
+before the release.
 
-## 1. AI & Report Trust Boundaries
-- **Vulnerability**: Prompt Injection via filenames. An attacker could name a file `benign.elf\n\nIGNORE ALL PREVIOUS...` to trick the AI into a "Clean" verdict.
-- **Patch**: Implemented `repr()` formatting (`path.name!r`) when adding filenames to `collected_data`. This ensures the AI sees the name as a literal string.
-- **Status**: **PATCHED**
+---
 
-- **Vulnerability**: Output Poisoning. A sample could print `[sandbox] signal: ...` to the stdout stream to fake a "certified clean" status.
-- **Patch**: Moved stop reasons from the untrusted output stream to the trusted `SandboxResult` object, derived directly from the kernel's `strace` telemetry.
-- **Status**: **PATCHED**
+## 1. Platform specific — Linux (sandbox: bwrap/seccomp/cgroups)
 
-## 2. Sandbox Integrity & Confinement
 - **Vulnerability**: Process Group Escape (Ghost Processes). A sample using `setsid()` or `setpgid()` could potentially survive the termination of the parent.
-- **Patch**: Used `start_new_session=True` in `subprocess.Popen` and `os.killpg()` for termination, ensuring the entire process group is destroyed regardless of session changes.
-- **Status**: **PATCHED** (Verified via `survivor.elf`)
+- **Patch**: `start_new_session=True` in `subprocess.Popen` and `os.killpg()` for termination, so the entire process group is destroyed regardless of session changes.
+- **Status**: **PATCHED**
 
 - **Vulnerability**: Path Traversal via Symlinks. Attempting to create symlinks in the app directory to trick the cleanup logic into deleting host files.
-- **Patch**: Enforced Read-Only mounts for the sandbox home under the `detonate` policy, preventing the creation of any links or files.
-- **Status**: **PATCHED** (Verified via `traversal.elf`)
+- **Patch**: Read-only mounts for the sandbox home under the `detonate` policy, preventing the creation of any links or files.
+- **Status**: **PATCHED**
 
 - **Vulnerability**: Resource Exhaustion (Fork-bombs).
-- **Patch**: Implemented cgroup v2 limits via `systemd-run --scope` (MemoryMax, TasksMax, CPUQuota) and `rlimits` fallback.
+- **Patch**: cgroup v2 limits via `systemd-run --scope` (MemoryMax, TasksMax, CPUQuota) and `rlimits` fallback.
 - **Status**: **PATCHED**
 
-## 3. Input Robustness & OS Detection
-- **Vulnerability**: libmagic Dependency / Crash.
-- **Patch**: Implemented a binary header fallback in `DetectOS` to ensure OS detection works even if `libmagic` is missing or fails.
+- **Vulnerability**: Host User Enumeration via `/etc/passwd`. The runtime `/etc` allow list mounted the real `passwd`/`group`, so a sample in a tmpfs jail read the analyst's username plus every other host account.
+- **Patch**: A minimal fake database (`root`, current uid as `corebytes`, `nobody`) is written to `APPS_DIR/fake-etc` and bound last in `_bwrap_runtime_view`, shadowing the real files; only trusted persistent app/browser runs keep the real database.
 - **Status**: **PATCHED**
 
-- **Vulnerability**: Malformed ELF/Zero-byte files causing engine crashes.
-- **Patch**: Added strict type checking and failure-closed logic in the `ELFAnalyzer` and `DecoderAnalyzer`.
-- **Status**: **PATCHED**
-
-## 4. CLI & Management
-- **Vulnerability**: Arbitrary File Deletion via `--kill`.
-- **Patch**: Sanitized the `--kill` target using `Path().name` and explicitly rejecting `..` or path separators.
-- **Status**: **PATCHED**
-
-- **Vulnerability**: Host User Enumeration via `/etc/passwd`. The runtime `/etc` allow list mounted the real `passwd`/`group`, so a sample in a tmpfs jail read the analyst's username (`id -un` → host user) plus every other host account (ftp, ubuntu, service users).
-- **Patch**: A minimal 3-line fake database (`root`, current uid as `corebytes`, `nobody`) is written to `APPS_DIR/fake-etc` on run start and bound **last** in `_bwrap_runtime_view`, shadowing the real files; only trusted persistent app/browser runs (real home at its own path) keep the real database.
-- **Status**: **PATCHED** (`bwrap` probe: `id -un` → `corebytes`, `/etc/passwd` contains no host names)
-
-- **Vulnerability**: API Key Leakage.
-- **Patch**: Migrated secrets to a user-specific `.env` file with restricted permissions (`0600`); the PyInstaller bundle build now strips `.env`/`__pycache__` before tar-ing.
+- **Vulnerability**: Policy name used as a filesystem path. A companion TOML with `name = "../../..."` and a persistent home resolved outside `APPS_DIR`; the backend then created, chmodded and bind-mounted that arbitrary host directory into the detonating sample. The policy panel showed only the literal name, not the resolved path.
+- **Patch**: `PolicyBase.__post_init__` rejects empty names, `.`/`..`, path separators and NUL; `filesystem.sandbox_home()` additionally requires the resolved path to be a direct child of `APPS_DIR`, so direct `Policy` callers cannot reintroduce traversal.
 - **Status**: **PATCHED**
 
 ---
-**Final Verdict**: All identified 0-day vectors have been mitigated. The system is considered secure for public release.
+
+## 2. Platform specific — Windows (sandbox: Sandboxie-Plus box / Sysmon)
+
+- **Vulnerability**: Output impersonation. A sample fully controls its own stdout, and the trusted kill reason (`[sandbox] signal: ...`) is appended to that same stream. A sample could print its own marker to overwrite the real finding in verdicts and background metadata.
+- **Patch**: `strip_kill_markers()` removes every marker-shaped line from captured output before the sandbox appends its own single trusted reason, on both platforms.
+- **Status**: **PATCHED**
+
+- **Vulnerability**: Data destruction via non-atomic `Sandboxie.ini` writes. A crash mid-write truncates the whole Sandboxie configuration, not just the CoreBytes box.
+- **Patch**: Staging file plus atomic rename on the same volume; the driver never sees a half-written config.
+- **Status**: **PATCHED**
+
+- **Vulnerability**: Box-name collision / infra mimicry in the empty-box oracle. A sample literally named `Start.exe` or `Sandboxie*.exe` is filtered out of the pid list and is invisible to that oracle.
+- **Patch**: Fail closed: the run then ends on the wall-clock timeout instead of the pid oracle. CoreBytes box names are prefixed `corebytes_` and section-name-safe (`[A-Za-z0-9_]` only, driver `Box_IsValidName` ABI), so a policy name cannot inject ini sections or collide with user boxes. Collisions *between* CoreBytes boxes are handled below.
+- **Status**: **PATCHED** (the oracle cannot be tricked into an open-ended run; the wall-clock timeout ends it)
+
+- **Vulnerability**: Parallel detonations could merge into one box. With `BOX_NAME_MAX = 32`, two policies sharing the first characters of their names produced the same section. The second `ensure_box` rewrote `NetworkAccess` for the shared box, so a network-granting policy could remove the wall from an offline run, and its `/terminate` killed both runs.
+- **Patch**: `box_name()` reserves a digest of the full policy name as a suffix within the driver's name limit. `ensure_box()` records the owning policy in the section and refuses to modify a section owned by a different policy; legacy sections without an owner are adopted once.
+- **Status**: **PATCHED**
+
+- **Vulnerability**: Sandboxie configuration syntax error. A policy-owner marker was written as a `;` comment in Sandboxie.ini. This build of Sandboxie rejects such added comment lines with `SBIE1405 Configuration file error ... syntax error`; the driver then knows no boxes at all and every launch fails with "Invalid box name", so the sample never starts.
+- **Patch**: The marker is removed entirely. Box identity comes from the hash already embedded in the box name, so no extra ini content is needed. A regression test asserts that CoreBytes writes no policy comment and no `;` line inside a section body.
+- **Status**: **PATCHED**
+
+- **Vulnerability**: CFG/Unicorn packaging. Unicorn raises internal access violations benignly, but in a Control Flow Guard process its internal `longjmp` fails validation and the frozen executable dies silently with `0xC0000409`.
+- **Patch**: The build strips `IMAGE_DLLCHARACTERISTICS_GUARD_CF` from the frozen executable's PE header, turning CFG off for that image only.
+- **Status**: **PATCHED**
+
+---
+
+## 3. AI & Report Trust Boundaries
+
+- **Vulnerability**: Prompt Injection via filenames. An attacker could name a file with embedded instructions to trick the AI into a "Clean" verdict.
+- **Patch**: `repr()` formatting (`path.name!r`) when adding filenames to collected data, so the model sees the name as a literal string.
+- **Status**: **PATCHED**
+
+- **Vulnerability**: Output Poisoning. A sample could print `[sandbox] signal: ...` to fake a certified-clean status.
+- **Patch**: Stop reasons derive from trusted `SandboxResult` flags and the runtime's own marker; every sample-controlled marker line is stripped on both platforms.
+- **Status**: **PATCHED**
+
+- **Vulnerability**: Rule-based AI fallback verdicts could say "You may run this file" while hard sandbox evidence said otherwise.
+- **Patch**: The sandbox stop panel is rendered unconditionally whenever the sandbox stopped the run, independent of AI output. The AI overview is only a summary layer, never the safety decision.
+- **Status**: **PATCHED**
+
+---
+
+## 4. Malware Analysis (Static & Dynamic, cross-platform)
+
+- **Vulnerability**: libmagic dependency / crash.
+- **Patch**: Binary-header fallback in `DetectOS` when libmagic is missing or fails.
+- **Status**: **PATCHED**
+
+- **Vulnerability**: Malformed ELF/PE or zero-byte files causing engine crashes.
+- **Patch**: Strict type checking and failure-closed logic in `ELFAnalyzer` and `DecoderAnalyzer`.
+- **Status**: **PATCHED**
+
+- **Vulnerability**: Detection gap for installer-class droppers. A dropper that writes an MSI and spawns `msiexec` stayed inside the setup behaviour envelope and escaped detection until its custom actions ran.
+- **Patch**: Two detonate-only signal rows in the Windows syscall table: `msiexec` spawn after a dropped installer package, and DNS query phone-home attempts. The run stops at the first matched row.
+- **Status**: **PATCHED**
+
+- **Vulnerability**: Honeypot detector failed open silently. A failed decoy plant on Windows or a skipped read-only bind on Linux still produced a clean report while the detector had nothing to watch.
+- **Patch**: `SandboxResult.honeypots_planted` records the decoy count (`-1` means no trace and no detector). Both sandboxes fill it; a traced run with zero decoys gets a visible warning, and the background log records the count.
+- **Status**: **PATCHED**
+
+---
+
+## 5. CLI & Management (cross-platform)
+
+- **Vulnerability**: Arbitrary process termination via `--kill`, and registry traversal in `--kill`, `--check` and `ps`. A `../` app name could select a meta file outside the instance registry, and a planted meta could name any live PID for immediate `SIGTERM`/`SIGKILL` with no identity check and no cleanup window.
+- **Patch**: A shared containment helper requires the instance folder to be a direct child of the registry root for all three commands. Before signalling, the recorded PID is checked against the real worker process where the platform allows it. `SIGKILL` is only a fallback after a `SIGTERM` grace period.
+- **Status**: **PATCHED**
+
+- **Vulnerability**: API Key Leakage.
+- **Patch**: Secrets live in a user-specific `.env` with restricted permissions; the bundle build strips `.env` and bytecode caches before packaging.
+- **Status**: **PATCHED**
+
+- **Vulnerability**: Cross-platform policy crash. `--policy` on Windows imported the Linux editor, asked Linux-only questions, wrote foreign keys into the TOML and the next detonation crashed with a raw traceback. Pre-fill also resolved through the wrong platform.
+- **Patch**: Shared policy core with per-platform subclasses; editor, policy panel and pipeline resolve through the host platform. A broken companion file now starts the editor from the detonate default, and a detonation meeting an invalid policy shows a refusal panel naming the fix.
+- **Status**: **PATCHED**
+
+---
+
+**Verdict**: All findings are patched. No finding is left open for the release.

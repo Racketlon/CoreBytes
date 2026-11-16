@@ -32,47 +32,20 @@ from pathlib import Path
 from corebytes.config.constants import SANDBOX_LAUNCH_FAILURE_PATTERNS
 
 from corebytes.config.configs import SANDBOX_CONFIG_FOLDER, SANDBOX_TRACE_SYSCALLS
-from corebytes.monitoring import handler_for_platform
-from corebytes.sandbox.linux import backends, limits, seccomp
+from corebytes.monitoring import MonitorHandler, handler_for_platform
+from corebytes.sandbox.linux import backends, filesystem, limits, seccomp
 from corebytes.sandbox.linux.policy import Policy, resolve_policy
+from corebytes.sandbox.result import (
+    SandboxLaunchError,
+    SandboxResult,
+    strip_kill_markers,
+)
 
-
-@dataclass
-class SandboxResult:
-    """
-    Outcome of one sandboxed execution.
-
-    Attributes:
-        exit_code: The exit code, or None if the process did not report one.
-        timed_out: True when the wall-clock timeout killed the program.
-        stopped: True when the output monitor killed the program because it
-            showed malicious behaviour before it could run to completion.
-        duration_seconds: Wall-clock runtime of the execution.
-        backend (str): The backend that ran the program ("bwrap").
-        limits: The resource mechanism used ("cgroup2", "rlimits", "none").
-        seccomp: The seccomp mode that was applied ("denylist", "off", ...).
-        output: stdout and stderr of the sample itself. Syscall trace
-            data is deliberately kept out of this stream (the desktop
-            user should see program behaviour, not an strace flood);
-            it lives in `trace` instead.
-        trace (str): The last strace bytes the engine saw, for debugging.
-            No matter the consumer, the whole flow of the trace waited
-            here so tests and callers can judge it without printing.
-    """
-
-    exit_code: int | None
-    timed_out: bool
-    duration_seconds: float
-    backend: str
-    limits: str = "none"
-    seccomp: str = "off"
-    stopped: bool = False
-    output: str = ""
-    trace: str = ""
-
-
-class SandboxLaunchError(RuntimeError):
-    """The sandbox backend failed to start; the target never ran."""
+# Re-exported under the historic names: tests and the background runner
+# import both classes from the Linux module; the shared definitions in
+# platform-neutral sandbox.result keep the same names so no import site
+# has to move.
+__all__ = ["SandboxResult", "LinuxSandbox", "DbusProxy"]
 
 
 class LinuxSandbox:
@@ -98,6 +71,10 @@ class LinuxSandbox:
         self.config_folder = config_folder
         self.backend = "unset"
         self.last_output = ""
+        # The full result of the last run, kept next to the exit code so
+        # a caller can tell a monitor stop from a policy timeout without
+        # re-deriving it from the bare code. None until a run completes.
+        self.last_result: SandboxResult | None = None
         # Detection lives in the monitoring package, killing here: the
         # handler reports, the loop in _spawn decides. A caller-injected
         # monitor is respected as-is (tests, custom detector chains);
@@ -149,10 +126,12 @@ class LinuxSandbox:
         except (SandboxLaunchError, RuntimeError) as error:
             print(f"[sandbox] {error}")
             self.last_output = ""
+            self.last_result = None
             return -1
 
         self.backend = result.backend
         self.last_output = result.output
+        self.last_result = result
         if result.output:
             print(result.output, end="" if result.output.endswith("\n") else "\n")
         print(
@@ -260,6 +239,15 @@ class LinuxSandbox:
                     str(seccomp_fd) if arg == "@SECCOMP_FD@" else arg for arg in command
                 ]
 
+            # The decoy detector is only meaningful when the decoys exist.
+            # --ro-bind-try silently skips a missing file, so count what is
+            # actually on disk and let the caller warn on zero (fail-open
+            # silence here would turn "not observed" into "clean").
+            honeypots = (
+                sum(1 for path in filesystem.honeypot_paths() if path.is_file())
+                if policy.trace
+                else -1
+            )
             # Layer 4: resource caps.
             command, limit_mechanism = limits.wrap_with_limits(command, policy)
             return self._spawn(
@@ -272,6 +260,7 @@ class LinuxSandbox:
                 trace_r_fd,
                 trace_w_fd,
                 trace_consumer,
+                honeypots_planted=honeypots,
             )
         finally:
             if seccomp_fd >= 0:
@@ -292,6 +281,7 @@ class LinuxSandbox:
         trace_r_fd: int = -1,
         trace_w_fd: int = -1,
         trace_consumer: Callable[[str], None] | None = None,
+        honeypots_planted: int = -1,
     ) -> SandboxResult:
         """
         Spawn the prepared command and watch its whole process group.
@@ -310,6 +300,8 @@ class LinuxSandbox:
                 detection tables apply, or None when the trace stays
                 internal. --debug prints its lines, --log streams them
                 into run.log; both hands get the same picture.
+            honeypots_planted (int): Decoys available for this run, -1 when
+                the run has no trace and therefore no decoy detector.
 
         Returns:
             SandboxResult: The exit code, timing and captured output.
@@ -328,6 +320,10 @@ class LinuxSandbox:
         code: int | None = None
         timed_out = False
         stopped = False
+        # The monitor's kill reason, kept on the side (never inside the
+        # sample-controlled stream) until the assembly below appends it
+        # as the one trusted marker line.
+        stop_reason: str | None = None
 
         start = time.monotonic()
         try:
@@ -408,18 +404,15 @@ class LinuxSandbox:
                         )
                         if finding is not None:
                             stopped = True
-                            # The kill reason is noted in the visible
-                            # output stream itself: a chatty strace run
-                            # scrolls evidence out of the stored tail,
-                            # and the verdict layer reads this very
-                            # text - without the marker a stop would
-                            # look like a mystery kill and the model
-                            # could still call the file clean.
-                            chunks.append(
-                                f"\n[sandbox] signal: {finding.reason}\n".encode(
-                                    "utf-8"
-                                )
-                            )
+                            # The reason is kept on the side, not in the
+                            # captured stream: the sample controls that
+                            # stream, so the real marker is appended
+                            # AFTER every sample-controlled byte was
+                            # sanitized (see the assembly below) - a
+                            # sample that prints its own "[sandbox]
+                            # signal:" line cannot impersonate the
+                            # runtime any more.
+                            stop_reason = finding.reason
                             _kill_process_group(process)
                             break
                 if stopped:
@@ -435,6 +428,20 @@ class LinuxSandbox:
                 output = (b"".join(chunks) + leftover).decode("utf-8", errors="replace")
             else:
                 output = b"".join(chunks).decode("utf-8", errors="replace") + leftover
+            # Every captured byte up to here is sample-controlled, so a
+            # printed "[sandbox] signal:" line would impersonate the
+            # runtime; the strip removes every such line and the real
+            # reason - known only to the sandbox itself - is appended
+            # as the single trusted marker the verdict layer reads.
+            output = strip_kill_markers(output)
+            if stop_reason is not None:
+                # The kill reason is noted in the visible output stream
+                # itself: a chatty strace run scrolls evidence out of
+                # the stored tail, and the verdict layer reads this very
+                # text - without the marker a stop would look like a
+                # mystery kill and the model could still call the file
+                # clean.
+                output += f"\n[sandbox] signal: {stop_reason}\n"
             # Drain the trace stream the same way: after the process dies
             # the tracer stops writing, so the reader reaches EOF quickly.
             while trace_r_fd >= 0 and select.select([trace_r_fd], [], [], 0.1)[0]:
@@ -486,6 +493,7 @@ class LinuxSandbox:
             trace=trace_chunks
             and b"".join(trace_chunks)[-8000:].decode("utf-8", errors="replace")
             or "",
+            honeypots_planted=honeypots_planted,
         )
 
 
@@ -637,7 +645,7 @@ class DbusProxy:
         try:
             self.process.terminate()
             self.process.wait(timeout=3)
-        except OSError, subprocess.TimeoutExpired:
+        except (OSError, subprocess.TimeoutExpired):
             pass
         self.folder.cleanup()
 

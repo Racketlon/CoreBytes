@@ -1,0 +1,573 @@
+"""
+Windows Sandbox Module
+
+Checks if the sandbox folder exists for Windows, resolves the policy
+for the given file and executes untrusted code in the Sandboxie box.
+
+The engine turns a Policy into Sandboxie box settings and a Sysmon
+tail, runs the program, and returns its exit code and captured output.
+It never raises for a non-zero program exit; it only raises
+(SandboxLaunchError) when the box itself could not start, so a caller
+never mistakes "sandbox broken" for "attack caught".
+
+The watch loop mirrors the Linux _spawn semantics step by step, with
+one structural difference: Windows has no select() over pipes, so the
+loop runs on a fixed cadence and the Sysmon stream arrives from a tail
+thread through a queue instead of an fd read.
+"""
+
+import shutil
+import subprocess
+import tempfile
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from corebytes.config.configs import (
+    SANDBOX_CONFIG_FOLDER,
+    SANDBOXIE_LAUNCH_WINDOW_SECONDS,
+)
+from corebytes.config.constants import SANDBOXIE_KILL_EXIT_CODE
+from corebytes.monitoring import MonitorHandler, handler_for_platform
+from corebytes.sandbox.result import (
+    SandboxLaunchError,
+    SandboxResult,
+    strip_kill_markers,
+)
+from corebytes.sandbox.windows import box
+from corebytes.sandbox.windows.policy import Policy, resolve_policy
+from corebytes.sandbox.windows.sysmon import SysmonTrace
+
+
+def _build_tail(sample_path: str, box_name: str) -> SysmonTrace:
+    """
+    Create the Sysmon tail for one run.
+
+    A module-level factory keeps the Windows plumbing out of tests: a
+    stub tail with the same poll_lines/stop surface is slotted in here,
+    so the watch loop's semantics are exercised without Sysmon.
+
+    Args:
+        sample_path (str): Absolute path of the binary about to run - it
+            anchors the tail's ancestry filter.
+        box_name (str): The box the sample runs in - supplies the
+            Sandboxie copy-path spelling the boxed image is reported
+            under (see box.boxed_image_paths).
+
+    Returns:
+        SysmonTrace: A fresh, not-yet-started tail.
+    """
+    return SysmonTrace(
+        sample_path=sample_path,
+        extra_seeds=box.boxed_image_paths(sample_path, box_name),
+    )
+
+
+def _safe_decode(data: bytes) -> str:
+    """
+    Decode a captured output chunk without ever raising.
+
+    Windows console output is not UTF-8 by default (mbcs code pages) and
+    may be anything the sample wrote; the evidence stream just needs to
+    survive parsing, not to be byte-perfect.
+
+    Args:
+        data (bytes): Raw bytes from a pipe or redirect file.
+
+    Returns:
+        str: Decoded text, replacement characters for broken bytes.
+    """
+    for encoding in ("utf-8", "mbcs", "latin-1"):
+        try:
+            return data.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return data.decode("utf-8", errors="replace")
+
+
+class WindowsSandbox:
+    """
+    A sandbox for running Windows executables inside a Sandboxie box.
+    """
+
+    def __init__(
+        self,
+        config_folder: Path = SANDBOX_CONFIG_FOLDER,
+        monitor: MonitorHandler | None = None,
+    ):
+        """
+        Initializes the WindowsSandbox with the specified configuration folder.
+
+        Args:
+            config_folder (Path): Folder for saved policies.
+            monitor (MonitorHandler | None): The monitor handler resolved
+                from the DetectOS platform by the sandbox handler. Tests
+                may pass their own; None keeps this direct construction
+                runnable with the platform's own handler.
+        """
+        self.config_folder = config_folder
+        self.backend = "unset"
+        self.last_output = ""
+        # The full result of the last run, kept next to the exit code so
+        # a caller can tell a monitor stop from a policy timeout without
+        # re-deriving it from the bare code. None until a run completes.
+        self.last_result: SandboxResult | None = None
+        # Same contract as the Linux box: a caller-injected monitor is
+        # respected as-is (tests, custom detector chains); when the
+        # sandbox builds its own, run() rebuilds it per policy intent,
+        # because the signal rows are policy-aware.
+        self._monitor_injected = monitor is not None
+        self.monitor = (
+            monitor if monitor is not None else handler_for_platform("windows")
+        )
+
+    def check_folder_exists(self) -> None:
+        """
+        Checks if the configuration folder exists, creating it if it does not.
+        """
+        if not self.config_folder.exists():
+            self.config_folder.mkdir(parents=True)
+
+    def run_sandbox(
+        self,
+        file_path: Path,
+        argv: list[str] | None = None,
+        policy: Policy | None = None,
+        trace_consumer: Callable[[str], None] | None = None,
+    ) -> int:
+        """
+        Runs the sandbox for the specified file path, returning the exit code.
+
+        Args:
+            file_path (Path): The sample to execute.
+            argv (list[str] | None): Arguments for the sample itself.
+            policy (Policy | None): The platform policy to apply, or None
+                for the platform's resolved default for this file.
+            trace_consumer (Callable[[str], None] | None): Called with every
+                complete event trace line as it is observed, or None when
+                the trace stays an internal evidence stream
+                (--debug/--log wire their own consumer).
+
+        Returns:
+            int: The exit code of the sandboxed program, or -1 when the
+                sandbox could not be started.
+        """
+        if not file_path.exists():
+            raise FileNotFoundError(f"Executable {file_path} not found")
+
+        print(
+            f"Running sandbox for {Path(file_path).resolve()} {' '.join(argv or [])}".rstrip()
+        )
+
+        if policy is None:
+            policy = resolve_policy(file_path, self.config_folder)
+
+        try:
+            result = self.run(file_path, argv, policy, trace_consumer=trace_consumer)
+        except (SandboxLaunchError, RuntimeError) as error:
+            print(f"[sandbox] {error}")
+            self.last_output = ""
+            self.last_result = None
+            return -1
+
+        self.backend = result.backend
+        self.last_output = result.output
+        self.last_result = result
+        if result.output:
+            print(result.output, end="" if result.output.endswith("\n") else "\n")
+        print(
+            f"[sandbox] backend={result.backend} limits={result.limits} "
+            f"seccomp={result.seccomp} stopped={result.stopped} "
+            f"timed_out={result.timed_out} duration={result.duration_seconds}s"
+        )
+        return result.exit_code if result.exit_code is not None else -1
+
+    def run(
+        self,
+        file_path: Path,
+        argv: list[str] | None = None,
+        policy: Policy | None = None,
+        trace_consumer: Callable[[str], None] | None = None,
+    ) -> SandboxResult:
+        """
+        Run a program under a policy and return the full result.
+
+        Args:
+            file_path (Path): The program to run.
+            argv (list[str] | None): Arguments for the program.
+            policy (Policy | None): The policy to apply. When None, the
+                per-file policy is resolved: a companion TOML named
+                after the file stem if one exists, else the detonate
+                default. The policy decides whether the Sysmon tail
+                exists at all (trace flag); the consumer decides who
+                receives the trace lines.
+            trace_consumer (Callable[[str], None] | None): Called with
+                every complete trace line as it is observed, or None
+                when the trace stays an internal evidence stream.
+
+        Returns:
+            SandboxResult: The exit code, timing and captured output.
+
+        Raises:
+            FileNotFoundError: If the program does not exist.
+            SandboxLaunchError: If the sandbox could not start.
+        """
+        if not file_path.exists():
+            raise FileNotFoundError(f"Executable {file_path} not found")
+
+        file_path = Path(file_path).resolve()
+        argv = list(argv or [])
+        if policy is None:
+            policy = resolve_policy(file_path, self.config_folder)
+        policy = policy.expand()
+        if not self._monitor_injected:
+            # The signal rows are scoped by intent, exactly like on
+            # Linux: the detector chain is rebuilt here, once per run,
+            # resolved from the same policy that confines the run.
+            self.monitor = handler_for_platform("windows", intent=policy.intent)
+
+        start_exe = box.find_start_exe()
+        name = box.box_name(policy.name)
+        box.ensure_box(
+            name=name,
+            # "none" is the blocking mode (see NETWORK_MODES): the box
+            # gets the NetworkAccess wall; only a "host" policy leaves
+            # the box open.
+            offline=policy.network != "host",
+            auto_delete=policy.home_mode == "tmpfs",
+            start_exe=start_exe,
+        )
+        honeypots = -1
+        if policy.trace:
+            # The decoys live in the box's copy folder and must exist
+            # before the sample (and the Sysmon bookmark) start: the
+            # planter is CoreBytes itself, whose events the tree filter
+            # ignores, so the decoy detector can only ever fire on the
+            # sample's own file statements. A failed plant is best-effort
+            # for the run but must be reported, not silently "clean".
+            honeypots = len(box.plant_honeypots(name))
+
+        # The Sysmon tail takes its bookmark before the sample starts so
+        # the stream holds only what this run produced; without the
+        # trace flag no stream exists and nothing is judged (the box
+        # alone confines the run, like a Linux run without strace).
+        tail: SysmonTrace | None = None
+        if policy.trace:
+            # Constructed through the module factory so tests can slip
+            # a stub tail in without ever touching Windows plumbing.
+            tail = _build_tail(str(file_path), name)
+        try:
+            if tail is not None:
+                tail.start()
+            return self._run_watched(
+                start_exe,
+                name,
+                file_path,
+                argv,
+                policy,
+                tail,
+                trace_consumer,
+                honeypots_planted=honeypots,
+            )
+        finally:
+            if tail is not None:
+                tail.stop()
+
+    def _run_watched(
+        self,
+        start_exe: Path,
+        box_name: str,
+        file_path: Path,
+        argv: list[str],
+        policy: Policy,
+        tail: SysmonTrace | None,
+        trace_consumer: Callable[[str], None] | None,
+        honeypots_planted: int = -1,
+    ) -> SandboxResult:
+        """
+        Spawn the sample in the box and watch the two evidence streams.
+
+        Args:
+            start_exe (Path): The resolved Start.exe.
+            box_name (str): The prepared box.
+            file_path (Path): The absolute sample path.
+            argv (list[str]): The sample arguments.
+            policy (Policy): The applied policy.
+            tail (SysmonTrace | None): The started Sysmon tail, or None
+                without the trace flag.
+            trace_consumer (Callable[[str], None] | None): The --debug/
+                --log stream receiver, or None (internal stream only).
+            honeypots_planted (int): Decoys planted before the run, -1
+                when there is no trace and no decoy detector.
+
+        Returns:
+            SandboxResult: The exit code, timing and captured streams.
+
+        Raises:
+            SandboxLaunchError: When the sample never appeared in the
+                box (Sandboxie refused the launch).
+        """
+        # Sample output is never judged, so a redirect file instead of
+        # live pipes costs the detection loop nothing (box.build_start_
+        # command holds the why of the direct launch); it is read once
+        # after the run ends, like the Linux box assembles its output
+        # stream. A manual temp folder with an ignore_errors rmtree
+        # beats TemporaryDirectory: a boxed child that outlives /wait
+        # can still hold output.txt open, and a locked file must not
+        # turn the run bookkeeping into a PermissionError.
+        folder = tempfile.mkdtemp(prefix="corebytes-sandbox-")
+        try:
+            out_file = Path(folder) / "output.txt"
+            command = box.build_start_command(start_exe, box_name, str(file_path), argv)
+            start = time.monotonic()
+            try:
+                # The redirect handle replaces the old cmd `> file`
+                # wrapper, which deadlocked the sandboxed console
+                # plumbing; the write side belongs to this process, so
+                # the handle lives exactly as long as the launch.
+                with out_file.open("wb") as output_stream:
+                    process = subprocess.Popen(
+                        command,
+                        stdout=output_stream,
+                        stderr=subprocess.STDOUT,
+                    )
+            except OSError as error:
+                raise SandboxLaunchError(
+                    f"sandboxie failed to exec: {error}"
+                ) from error
+
+            trace_chunks: list[bytes] = []
+            output_chunks: list[bytes] = []
+            signal_reason: str | None = None
+            timed_out = False
+            launch_failed = False
+            saw_start = False
+            deadline = start + policy.timeout if policy.timeout else None
+
+            # The wrapper exits as soon as the spawn request left its
+            # hands; the run itself is over when Start.exe /listpids
+            # shows an empty box. /wait is never trusted on this
+            # platform: its completion signal wedges for any launch
+            # after the first one (5.74.0 on Windows 26200 consumers,
+            # restart-proof), so the pid probe is the one wait oracle
+            # that came back correct in every restart/box-repeat test.
+            # The pid list and the trace stream are joint oracles: any
+            # pid or any process-create line is proof the sample runs,
+            # then an empty box ends the run; an eventless empty box
+            # inside SANDBOXIE_LAUNCH_WINDOW_SECONDS could still be a
+            # spawn that has not surfaced yet, and only the window
+            # expiry without either oracle is the launch refusal.
+            while True:
+                prior_chunks = len(trace_chunks)
+                signal_reason = self._drain_trace(tail, trace_chunks, trace_consumer)
+                if signal_reason is not None:
+                    break
+                # The trace stream is launch proof too: a boxed process
+                # that died within one 0.3 s poll still left its own
+                # Sysmon process-create line on the stream, and the
+                # launch window must not misread that as a refusal.
+                if len(trace_chunks) > prior_chunks:
+                    saw_start = True
+                if deadline is not None and time.monotonic() >= deadline:
+                    timed_out = True
+                    box.terminate_box(box_name, start_exe)
+                    break
+                # sample_only: the box's services cluster stays resident
+                # for the whole box lifetime (see box.list_box_pids), an
+                # unfiltered list can never read empty and the run
+                # would never end.
+                pids = box.list_box_pids(box_name, start_exe, sample_only=True)
+                if pids:
+                    saw_start = True
+                elif saw_start:
+                    # Had a process, has none: the sample fell over or
+                    # exited on its own - the run is over.
+                    break
+                elif time.monotonic() - start > SANDBOXIE_LAUNCH_WINDOW_SECONDS:
+                    # Nothing surfaced within the launch window: no
+                    # process, no trace event - Sandboxie refused the
+                    # launch. The first output line carries Start.exe's
+                    # own complaint for the log.
+                    launch_failed = True
+                    break
+                # /listpids is itself a subprocess call with real cost;
+                # a 0.3 s tick keeps the detection latency in the same
+                # order as the Linux select loop's 0.2 s ticks without
+                # turning the box query into a syscall storm.
+                time.sleep(0.3)
+
+            if signal_reason is not None or timed_out:
+                # One kill for every stop path: the monitor finding and
+                # the wall-clock go through the same /terminate turn.
+                box.terminate_box(box_name, start_exe)
+
+            # The bounded catch-up keeps the trace complete (the Linux
+            # box flushes its pipe after exit the same way); the final
+            # tick sweeps whatever the catch-up left queued.
+            signal_reason = signal_reason or self._settle_trace(
+                tail, trace_chunks, trace_consumer
+            )
+            if signal_reason is None:
+                signal_reason = self._drain_trace(
+                    tail, trace_chunks, trace_consumer, final=True
+                )
+            if not launch_failed:
+                # Racing pids can appear between the decision and here;
+                # one last terminate sweep is cheap and safe either way.
+                if box.list_box_pids(box_name, start_exe, sample_only=True):
+                    box.terminate_box(box_name, start_exe)
+            process.wait(timeout=30)
+
+            # The stream tail came in as complete lines; the loop over
+            # the bytes list keeps the same tail-8000 evidence view as
+            # the Linux sandbox stores in SandboxResult.trace.
+            try:
+                captured = out_file.read_bytes()
+            except OSError:
+                captured = b""
+            raw_output = _safe_decode(captured)
+            if signal_reason is not None:
+                # The kill reason is noted in the visible output stream
+                # itself: the verdict layer reads this very text, and
+                # without the marker a stop would look like a mystery
+                # exit (comment in the Linux _spawn carries over). The
+                # captured stream is sample-controlled, so every line
+                # that already wears the trusted marker shape is an
+                # impersonation attempt and goes first (see
+                # result.strip_kill_markers).
+                raw_output = strip_kill_markers(raw_output)
+                raw_output += f"\n[sandbox] signal: {signal_reason}\n"
+            output_chunks.append(raw_output.encode("utf-8", errors="replace"))
+
+            if launch_failed:
+                first_line = next(
+                    (line for line in raw_output.splitlines() if line.strip()),
+                    "no output captured",
+                )
+                raise SandboxLaunchError(
+                    f"sandboxie failed to start the sample: {first_line}"
+                )
+
+            if policy.home_mode == "tmpfs":
+                # Throw the box contents away: one detonation leaves no
+                # ransomware droppings behind for the next run to trip
+                # over - the tmpfs home is thrown away like on Linux.
+                box.delete_box_contents(box_name, start_exe)
+
+            # The sample's own console exit code is not observable in
+            # the pid-wait scheme (Start.exe only carries it back under
+            # /wait, whose signal wedges the launcher); the sandbox
+            # reports how the run ended: 0 for the own-exit path, the
+            # hard-kill code for every path where the box was thrown
+            # out from under the sample.
+            watched_rc = process.returncode or 0
+            final_rc = (
+                SANDBOXIE_KILL_EXIT_CODE
+                if (signal_reason is not None or timed_out)
+                else watched_rc
+            )
+            return SandboxResult(
+                exit_code=final_rc,
+                timed_out=timed_out,
+                duration_seconds=round(time.monotonic() - start, 3),
+                backend="sandboxie",
+                limits="none",
+                seccomp="off",
+                stopped=signal_reason is not None,
+                # b"".join is one string here; kept zero-slice because
+                # the output already carries its own tail marking below.
+                output=raw_output[-8000:],
+                trace=_safe_decode(b"".join(trace_chunks)[-8000:]),
+                honeypots_planted=honeypots_planted,
+            )
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def _drain_trace(
+        self,
+        tail: SysmonTrace | None,
+        trace_chunks: list[bytes],
+        trace_consumer: Callable[[str], None] | None,
+        final: bool = False,
+    ) -> str | None:
+        """
+        Read new trace lines, feed the consumer and scan the tail stream.
+
+        The visible output is never judged (the sample fully controls
+        what it prints - same honesty rule as the Linux box); only the
+        Sysmon stream feeds the signal tables and the decoy detector.
+
+        Args:
+            tail (SysmonTrace | None): The Sysmon tail, or None.
+            trace_chunks (list[bytes]): Accumulated trace bytes.
+            trace_consumer (Callable[[str], None] | None): The consumer,
+                or None to keep the stream internal.
+            final (bool): True after the process died, when the lines
+                already fetched must all be scanned (Linux flushes its
+                partial stream buffer the same way).
+
+        Returns:
+            str | None: The finding reason when the monitor chain
+                demands a kill, otherwise None.
+        """
+        if tail is None:
+            return None
+        lines = tail.poll_lines()
+        if not lines and not final:
+            return None
+        chunk = ("\n".join(lines) + "\n").encode("utf-8", errors="replace")
+        trace_chunks.append(chunk)
+        for line in lines:
+            if trace_consumer is not None:
+                trace_consumer(line)
+        # The new events are judged before the evidence window: a
+        # runaway batch (event storms are real: meterpreter-class
+        # samples) can push its own early lines past the last-8000
+        # view before any scan runs, so the batch is scanned alone
+        # first and the tail view stays the fallback.
+        finding = self.monitor.scan(_safe_decode(chunk))
+        if finding is None:
+            stream_tail = _safe_decode(b"".join(trace_chunks))[-8000:]
+            finding = self.monitor.scan(stream_tail)
+        return finding.reason if finding is not None else None
+
+    def _settle_trace(
+        self,
+        tail: SysmonTrace,
+        trace_chunks: list[bytes],
+        trace_consumer: Callable[[str], None] | None,
+    ) -> str | None:
+        """
+        Catch up on events that were still in flight when the run ended.
+
+        The boxed program dies in under a second, faster than the
+        wevtutil poller's cadence: /wait returning does not mean the
+        channel drained. A short bounded wait polls until two
+        consecutive empty cycles (the same graceful tail a Linux pipe
+        reader gets from its flush) and scans whatever arrives, so
+        short-lived malicious work is judged too.
+
+        Args:
+            tail (SysmonTrace): The running trace tail.
+            trace_chunks (list[bytes]): Accumulated trace bytes.
+            trace_consumer (Callable[[str], None] | None): The
+                downstream trace receiver, or None.
+
+        Returns:
+            str | None: The finding reason, or None.
+        """
+        if tail is None:
+            return None
+        deadline = time.monotonic() + 2.0
+        empty_rounds = 0
+        while empty_rounds < 2 and time.monotonic() < deadline:
+            grew = len(b"".join(trace_chunks))
+            time.sleep(tail.poll_seconds)
+            reason = self._drain_trace(tail, trace_chunks, trace_consumer)
+            if reason is not None:
+                return reason
+            if len(b"".join(trace_chunks)) == grew:
+                empty_rounds += 1
+            else:
+                empty_rounds = 0
+        return None

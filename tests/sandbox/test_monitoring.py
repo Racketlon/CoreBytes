@@ -37,9 +37,9 @@ class NeverHits(Monitor):
 
 
 def test_trace_table_resolves_by_naming_convention() -> None:
-    """Windows keeps a ready (empty) trace table until its runner lands."""
+    """The windows table resolves like any other platform's table now."""
     table = syscall_signals_for_platform("windows")
-    assert not table
+    assert len(table) >= 10
 
 
 def test_trace_table_rejects_a_missing_table() -> None:
@@ -108,15 +108,29 @@ def test_registry_discovers_existing_platform_folders() -> None:
 
 def test_platform_detectors_tolerate_a_silent_feed() -> None:
     linux_detectors = detectors_for_platform("linux")
+    windows_detectors = detectors_for_platform("windows")
     # linux carries two trace-stream detectors: the syscall trace
-    # monitor and the honeypot; the windows folder is empty until its
-    # ETW/event-log integration lands.
+    # monitor and the honeypot; the windows folder mirrors it with the
+    # Sysmon signal table and its own decoy head.
     assert len(linux_detectors) >= 2
-    assert not detectors_for_platform("windows")
-    for detector in linux_detectors:
+    assert len(windows_detectors) >= 2
+    for detector in (*linux_detectors, *windows_detectors):
         # Every detector tolerates a silent feed: none must crash on a
         # tail that has nothing for it.
         assert detector.scan("harmless output") is None
+
+
+def test_windows_detectors_scan_the_pseudo_syscall_stream() -> None:
+    """The chain reacts to Sysmon-pseudo lines, to plain output nothing."""
+    handler = handler_for_platform("windows")
+    hit = handler.scan(
+        'sysmon_registry_set(image="C:\\M\\s.exe", target_object='
+        '"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\Evil"'
+        ")"
+    )
+    assert hit is not None
+    assert hit.reason == "installs itself so that it comes back after a reboot"
+    assert handler.scan("harmless sample output") is None
 
 
 def test_handler_for_platform_includes_shared_detector() -> None:

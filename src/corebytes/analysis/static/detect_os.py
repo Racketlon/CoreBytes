@@ -1,4 +1,3 @@
-
 """
 OS Detection Module
 

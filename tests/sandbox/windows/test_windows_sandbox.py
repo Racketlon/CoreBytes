@@ -1,0 +1,300 @@
+"""
+Tests for the Windows sandbox runner.
+
+The loop is exercised with a faked Popen and a faked Sysmon tail, so
+the semantics (run to exit, monitor kill, timeout, launch failure, box
+cleanup) are judged without Sandboxie or Sysmon on the host - the same
+injection points the Linux sandbox tests use.
+"""
+
+import subprocess as std_subprocess
+from pathlib import Path
+
+import pytest
+
+from corebytes.monitoring.base import MonitorFinding
+from corebytes.sandbox.windows import box, sandbox as sandbox_module
+from corebytes.sandbox.windows.sandbox import SandboxLaunchError, WindowsSandbox
+from corebytes.sandbox.windows.policy import Policy
+
+
+class FakeProcess:
+    """The parts of Popen the watch loop touches."""
+
+    def __init__(self, exit_after: int = 1, code: int | None = 0):
+        self.returncode = None
+        self.code = code
+        self._polls = 0
+        self._exit_after = exit_after
+
+    def poll(self):
+        self._polls += 1
+        if self._polls > self._exit_after:
+            self.returncode = self.code
+            return self.returncode
+        return None
+
+    def wait(self, timeout=None):
+        self.returncode = self.code if self._polls > self._exit_after else self.code
+        return self.returncode
+
+
+class FakeTail:
+    """The parts of SysmonTrace the watch loop touches."""
+
+    def __init__(self, lines=None):
+        self.poll_seconds = 0.01
+        self._lines = list(lines or [])
+        self.stopped = False
+
+    def start(self):
+        return 0
+
+    def poll_lines(self):
+        if self._lines:
+            drained, self._lines = self._lines, []
+            return drained
+        return []
+
+    def stop(self):
+        self.stopped = True
+
+
+class FakeMonitor:
+    """Scan-only monitor: a finding for the trigger line, none otherwise."""
+
+    def __init__(self, reason: str | None = None, trigger: str | None = None):
+        self.reason = reason
+        self.trigger = trigger
+        self.scans: list[str] = []
+
+    def scan(self, tail: str):
+        self.scans.append(tail)
+        if self.reason is None or self.trigger is None or self.trigger not in tail:
+            return None
+        return MonitorFinding(reason=self.reason, matched=self.trigger)
+
+
+@pytest.fixture()
+def wiring(monkeypatch, tmp_path):
+    """Faked box plumbing: Popen, box calls and reinstallations."""
+    monkeypatch.setattr(
+        sandbox_module.box,
+        "find_start_exe",
+        lambda candidates=None: tmp_path / "Start.exe",
+    )
+    calls: dict[str, list[str]] = {"terminate": [], "delete": [], "pids": []}
+    monkeypatch.setattr(
+        sandbox_module.box,
+        "ensure_box",
+        lambda *args, **kwargs: False,
+    )
+
+    def fake_terminate(name, start_exe=None):
+        calls["terminate"].append(name)
+
+    def fake_delete(name, start_exe=None):
+        calls["delete"].append(name)
+
+    def fake_pids(name, start_exe=None, sample_only=False):
+        calls["pid_calls"].append((name, sample_only))
+        # Static mode: one list returned every tick.
+        static = calls.get("pids_result")
+        if static is not None:
+            return static
+        # Sequence mode: one list per tick, the last one repeats - the
+        # pid oracle decides "run finished" by an appearing-then-empty
+        # transition, so tests drive exactly that.
+        results = calls.get("pids_results")
+        if results:
+            return results.pop(0)
+        return calls.get("pids_final", [])
+
+    calls["pid_calls"] = []
+    monkeypatch.setattr(sandbox_module.box, "terminate_box", fake_terminate)
+    monkeypatch.setattr(sandbox_module.box, "delete_box_contents", fake_delete)
+    monkeypatch.setattr(sandbox_module.box, "list_box_pids", fake_pids)
+    holder: dict[str, FakeProcess] = {}
+
+    def set_process(process: FakeProcess):
+        holder["process"] = process
+
+        def popen(command, *args, **kwargs):
+            return process
+
+        monkeypatch.setattr(std_subprocess, "Popen", popen)
+
+    return {"calls": calls, "set_process": set_process}
+
+
+def _sample(tmp_path: Path) -> Path:
+    sample = tmp_path / "sample.exe"
+    sample.write_bytes(b"MZ")
+    return sample
+
+
+class TestRunLoop:
+    def test_clean_exit_produces_the_result(self, wiring, tmp_path):
+        sandbox = WindowsSandbox(monitor=FakeMonitor())
+        wiring["set_process"](FakeProcess(exit_after=1, code=0))
+        wiring["calls"]["pids_results"] = [[4242], []]
+        result = sandbox.run(
+            _sample(tmp_path),
+            policy=Policy(name="x", trace=False),
+            argv=["--flag"],
+        )
+        assert result.exit_code == 0
+        assert result.stopped is False
+        assert result.backend == "sandboxie"
+        assert result.limits == "none"
+        # A run without the trace flag keeps its raw output empty and
+        # does not even try to read a Sysmon stream.
+        assert result.trace == ""
+        # The default home_mode is tmpfs, so the box contents are deleted.
+        assert wiring["calls"]["delete"] == [box.box_name("x")]
+
+    def test_monitor_finding_stops_and_marks_the_output(
+        self, wiring, tmp_path, monkeypatch
+    ):
+        reason = "wrote into one of the decoy user folders"
+        monitor = FakeMonitor(reason, trigger="target_filename=")
+        sandbox = WindowsSandbox(monitor=monitor)
+        wiring["set_process"](FakeProcess(exit_after=999, code=None))
+        tail = FakeTail(
+            [
+                'sysmon_file_create(image="a", target_filename="C:\\Users\\vb\\Documents\\x")'
+            ]
+        )
+        monkeypatch.setattr(sandbox_module, "_build_tail", lambda _path, _box: tail)
+        result = sandbox.run(
+            _sample(tmp_path), policy=Policy(name="y", trace=True), argv=[]
+        )
+        # The box was told to die, the result marks the stop and the
+        # verdict layer finds its signal in the visible output.
+        assert result.stopped is True
+        assert "[sandbox] signal: " + reason in result.output
+        assert wiring["calls"]["terminate"].count(sandbox_module.box.box_name("y")) >= 1
+        # The trace stream carries the matched pseudo-line, the reason
+        # travels in the visible output (where the verdict reads it).
+        assert "target_filename=" in result.trace
+        assert tail.stopped is True
+
+    def test_launch_failure_when_the_box_stayed_empty(
+        self, wiring, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(sandbox_module, "SANDBOXIE_LAUNCH_WINDOW_SECONDS", 0.2)
+        sandbox = WindowsSandbox(monitor=FakeMonitor())
+        wiring["set_process"](FakeProcess(exit_after=1, code=2))
+        wiring["calls"]["pids_result"] = []
+        monkeypatch.setattr(
+            sandbox_module, "_build_tail", lambda _path, _box: FakeTail()
+        )
+        with pytest.raises(SandboxLaunchError):
+            sandbox.run(_sample(tmp_path), policy=Policy(name="z", trace=False))
+
+    def test_launch_failure_window_needs_an_empty_box(self, wiring, tmp_path):
+        """A pid that appears and goes is the program's own exit path."""
+        sandbox = WindowsSandbox(monitor=FakeMonitor())
+        wiring["set_process"](FakeProcess(exit_after=1, code=2))
+        wiring["calls"]["pids_results"] = [[4242], []]
+        result = sandbox.run(_sample(tmp_path), policy=Policy(name="w", trace=False))
+        # The wrapper's exit code rides along on the clean end path;
+        # the sandbox never turns a program exit into an error.
+        assert result.exit_code == 2
+        assert result.stopped is False
+
+    def test_disposable_box_contents_are_deleted_after_the_run(self, wiring, tmp_path):
+        sandbox = WindowsSandbox(monitor=FakeMonitor())
+        wiring["set_process"](FakeProcess(exit_after=1, code=0))
+        wiring["calls"]["pids_results"] = [[4242], []]
+        result = sandbox.run(
+            _sample(tmp_path),
+            policy=Policy(name="v", trace=False, home_mode="tmpfs"),
+            argv=[],
+        )
+        assert result.exit_code == 0
+        # Box name derives from the policy name, prefixed/sanitized by
+        # box.box_name (with its collision-resistant digest).
+        assert wiring["calls"]["delete"] == [box.box_name("v")]
+
+    def test_trace_consumer_sees_every_line(self, wiring, tmp_path, monkeypatch):
+        sandbox = WindowsSandbox(monitor=FakeMonitor())
+        wiring["set_process"](FakeProcess(exit_after=1, code=0))
+        wiring["calls"]["pids_results"] = [[4242], []]
+        seen: list[str] = []
+        tail = FakeTail(['sysmon_process_create(image="C:\\Malware\\sample.exe")'])
+        monkeypatch.setattr(sandbox_module, "_build_tail", lambda _path, _box: tail)
+        result = sandbox.run(
+            _sample(tmp_path),
+            policy=Policy(name="c", trace=True),
+            argv=[],
+            trace_consumer=seen.append,
+        )
+        # --debug/--log receive the same complete lines the tables judge.
+        assert seen == ['sysmon_process_create(image="C:\\Malware\\sample.exe")']
+        assert "sysmon_process_create" in result.trace
+
+    def test_failed_plant_is_reported_instead_of_looking_clean(
+        self, wiring, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(sandbox_module.box, "plant_honeypots", lambda name: [])
+        monkeypatch.setattr(sandbox_module, "_build_tail", lambda *_: FakeTail())
+        wiring["set_process"](FakeProcess(exit_after=1, code=0))
+        wiring["calls"]["pids_results"] = [[4242], []]
+        result = WindowsSandbox(monitor=FakeMonitor()).run(
+            _sample(tmp_path), policy=Policy(name="h", trace=True), argv=[]
+        )
+        assert result.honeypots_planted == 0
+
+    def test_successful_plant_count_reaches_the_result(
+        self, wiring, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr(
+            sandbox_module.box,
+            "plant_honeypots",
+            lambda name: [tmp_path / "a", tmp_path / "b"],
+        )
+        monkeypatch.setattr(sandbox_module, "_build_tail", lambda *_: FakeTail())
+        wiring["set_process"](FakeProcess(exit_after=1, code=0))
+        wiring["calls"]["pids_results"] = [[4242], []]
+        result = WindowsSandbox(monitor=FakeMonitor()).run(
+            _sample(tmp_path), policy=Policy(name="h2", trace=True), argv=[]
+        )
+        assert result.honeypots_planted == 2
+
+    def test_no_monitor_activity_when_trace_is_off(self, wiring, tmp_path):
+        monitor = FakeMonitor()
+        sandbox = WindowsSandbox(monitor=monitor)
+        wiring["set_process"](FakeProcess(exit_after=1, code=0))
+        wiring["calls"]["pids_results"] = [[4242], []]
+        sandbox.run(_sample(tmp_path), policy=Policy(name="n", trace=False))
+        assert monitor.scans == []
+
+    def test_pid_oracle_reads_the_sample_tree_only(self, wiring, tmp_path):
+        # The /listpids view of a running box never empties on this
+        # Sandboxie build (the services cluster is resident for the box
+        # lifetime); the run loop must ask for the filtered list.
+        sandbox = WindowsSandbox(monitor=FakeMonitor())
+        wiring["set_process"](FakeProcess(exit_after=1, code=0))
+        wiring["calls"]["pids_results"] = [[4242], []]
+        sandbox.run(_sample(tmp_path), policy=Policy(name="p", trace=False))
+        assert wiring["calls"]["pid_calls"]
+        assert all(sample for _name, sample in wiring["calls"]["pid_calls"])
+
+    def test_a_trace_line_counts_as_launch_proof(self, wiring, tmp_path, monkeypatch):
+        # A boxed process can die within one 0.3 s poll: no pid ever
+        # surfaces, but the Sysmon stream carries the process-create
+        # line. The launch window must not misread that as a refusal.
+        monkeypatch.setattr(sandbox_module, "SANDBOXIE_LAUNCH_WINDOW_SECONDS", 0.4)
+        sandbox = WindowsSandbox(monitor=FakeMonitor())
+        wiring["set_process"](FakeProcess(exit_after=1, code=0))
+        wiring["calls"]["pids_result"] = []
+        tail = FakeTail(['sysmon_process_create(image="C:\\\\Malware\\\\sample.exe")'])
+        monkeypatch.setattr(sandbox_module, "_build_tail", lambda _path, _box: tail)
+        result = sandbox.run(
+            _sample(tmp_path),
+            policy=Policy(name="t", trace=True),
+            argv=[],
+        )
+        assert result.exit_code == 0
+        assert result.stopped is False

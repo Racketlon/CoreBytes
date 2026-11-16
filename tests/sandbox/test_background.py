@@ -9,12 +9,15 @@ real sandbox.
 """
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from corebytes.config.configs import SANDBOX_INSTANCE_META_NAME
 from corebytes.sandbox.background import (
+    app_folder,
     build_worker_parser,
+    is_corebytes_worker,
     exit_summary,
     meta_path,
     status_of,
@@ -22,6 +25,34 @@ from corebytes.sandbox.background import (
     write_meta,
 )
 from corebytes.sandbox.linux.sandbox import SandboxResult
+
+
+class TestInstanceRegistryGuards:
+    """CLI-supplied names and PIDs must not become arbitrary targets."""
+
+    def test_app_folder_stays_inside_the_registry(self, tmp_path):
+        assert app_folder("sample.elf", tmp_path) == tmp_path / "sample.elf"
+        for name in ("../evil", "../../etc", "..", "/tmp/evil", "a/b"):
+            assert app_folder(name, tmp_path) is None
+
+    def test_worker_identity_is_checked(self, monkeypatch):
+        monkeypatch.setattr(
+            "corebytes.sandbox.background.os.name", "posix", raising=False
+        )
+
+        def fake_path(_path):
+            return SimpleNamespace(read_bytes=lambda: b"/usr/bin/evil\x00")
+
+        monkeypatch.setattr("corebytes.sandbox.background.Path", fake_path)
+        assert is_corebytes_worker(4242) is False
+
+        def fake_worker_path(_path):
+            return SimpleNamespace(
+                read_bytes=lambda: b"python -m corebytes.sandbox.background\x00"
+            )
+
+        monkeypatch.setattr("corebytes.sandbox.background.Path", fake_worker_path)
+        assert is_corebytes_worker(4242) is True
 
 
 class TestMetaRegistry:

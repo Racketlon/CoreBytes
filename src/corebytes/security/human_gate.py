@@ -185,7 +185,7 @@ def _is_tty(stream: TextIO) -> bool:
     """
     try:
         return bool(stream.isatty())
-    except AttributeError, OSError, ValueError:
+    except (AttributeError, OSError, ValueError):
         return False
 
 

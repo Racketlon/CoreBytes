@@ -6,13 +6,22 @@ banner, a general error panel and the sandbox policy summary shown before
 a sample is executed.
 """
 
+import os
 from pathlib import Path
 
 from rich.panel import Panel
 from rich.text import Text
 
 from corebytes.cli.context import console
-from corebytes.sandbox.linux.policy import describe, resolve_policy
+from corebytes.sandbox.handler import policy_for_host
+
+# The policy the panel shows is the one the sandbox of THIS host
+# resolves: on Linux the bwrap/strace policy, on Windows the
+# Sandboxie/Sysmon policy. Dispatched once at import, the same way the
+# sandbox handler dispatches on the file's OS.
+_platform = policy_for_host()
+describe = _platform.describe
+resolve_policy = _platform.resolve_policy
 
 
 def welcome() -> None:
@@ -77,16 +86,33 @@ def show_policy(path: Path, config_folder: Path | None = None) -> None:
                         f"intent: {data['intent']}",
                         f"network: {data['network']}",
                         f"readable: {data['fs_read']}",
-                        f"writable: {data['fs_write']}",
-                        f"home: {data['home']}",
-                        f"gui: {data['gui']}",
-                        f"audio: {data['audio']}",
-                        f"dbus: {data['dbus']}",
-                        f"dbus_talk: {data['dbus_talk']}",
-                        f"seccomp: {data['seccomp']}",
-                        f"trace: {data['trace']}",
-                        f"user namespaces: {data['userns']}",
-                        f"limits: {data['memory_mb']} MB, {data['pids_max']} processes, {data['timeout']} s",
+                        *(
+                            [
+                                # The policy is a Linux abstraction; on
+                                # Windows the Sandboxie box is what
+                                # actually confines the run, so the
+                                # panel names the real mechanism and
+                                # hides rows the backend cannot honour.
+                                "writable: none (box contents discarded)",
+                                "home: Sandboxie box",
+                                "trace: Sysmon event stream",
+                                "seccomp: off (Windows uses the box)",
+                                f"limits: {data['timeout']} s timeout",
+                            ]
+                            if os.name == "nt"
+                            else [
+                                f"writable: {data['fs_write']}",
+                                f"home: {data['home']}",
+                                f"gui: {data['gui']}",
+                                f"audio: {data['audio']}",
+                                f"dbus: {data['dbus']}",
+                                f"dbus_talk: {data['dbus_talk']}",
+                                f"seccomp: {data['seccomp']}",
+                                f"trace: {data['trace']}",
+                                f"user namespaces: {data['userns']}",
+                                f"limits: {data['memory_mb']} MB, {data['pids_max']} processes, {data['timeout']} s",
+                            ]
+                        ),
                     ]
                 )
             ),

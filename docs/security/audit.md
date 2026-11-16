@@ -7,13 +7,13 @@ CoreBytes takes a proactive approach to security. Before any release, the codeba
 The audit follows a "Red Team" methodology:
 1. **Source Analysis**: Deep-dive review of all input-handling and sandbox-orchestration code.
 2. **Attack Surface Mapping**: Identifying all points where untrusted data (filenames, sample output, API responses) reaches sensitive sinks (AI prompts, filesystem writes, shell commands).
-3. **PoC Development**: Creating targeted exploits to attempt sandbox escapes, prompt injections, or denial-of-service attacks.
-4. **Verification**: Detonating these exploits on a dedicated Linux VM to confirm if the vulnerability is exploitable.
-5. **Remediation**: Patching the flaw and re-testing the PoC until it fails.
+3. **Exploit checks**: Targeted runs that attempt sandbox escapes, prompt injections, or denial-of-service attacks.
+4. **Verification**: Confirming on the analysis machines whether the issue is reachable.
+5. **Remediation**: Patching the flaw and checking that the same path no longer works.
 
 ## The Patch Log
 
-For a detailed list of every vulnerability discovered and the specific technical fix applied, see [PATCHED.md](../../PATCHED.md).
+For a categorized list of every vulnerability, its patch and its status, see [PATCHED.md](../../PATCHED.md).
 
 ## Core Security Guarantees
 
@@ -22,4 +22,4 @@ CoreBytes maintains several fundamental security invariants:
 - **Default-Deny Sandbox**: The `detonate` policy starts with zero network and zero write access.
 - **Process Group Isolation**: Every run is isolated in its own session and process group to prevent "ghost" processes.
 - **No Host Identity Leaks**: A detonated sample resolves itself as `corebytes` (fake `/etc/passwd` + `/etc/group`); the analyst's real username and all other host accounts never cross the fence.
-- **Input Sanitization**: All user and sample-provided strings are sanitized or escaped before being used in filesystem paths or AI prompts.
+- **Input Sanitization**: Untrusted strings are escaped before entering AI prompts, and policy names are rejected when they contain path separators or relative-path components; every filesystem path derived from a name is additionally checked to stay under its registry root (see `PATCHED.md`).

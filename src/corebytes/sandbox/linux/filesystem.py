@@ -30,6 +30,7 @@ from corebytes.config.configs import (
     SANDBOX_RUNTIME_ROOTS,
 )
 from corebytes.config.constants import APPS_DIR
+from corebytes.sandbox.policy import PolicyError
 from corebytes.sandbox.linux.policy import Policy
 
 
@@ -58,8 +59,20 @@ def sandbox_home(name: str) -> Path:
 
     Returns:
         Path: The per-app home directory under APPS_DIR.
+
+    Raises:
+        PolicyError: If the name would escape APPS_DIR. The policy loader
+            already rejects separators, but callers can construct a Policy
+            directly, so the containment check lives at the path builder
+            too: a name like "../../.ssh" must never become a bind source.
     """
-    return APPS_DIR / name
+    root = Path(APPS_DIR).resolve()
+    candidate = (root / name).resolve()
+    if candidate.parent != root:
+        raise PolicyError(
+            f"policy name {name!r} resolves outside the sandbox app folder"
+        )
+    return candidate
 
 
 def resolve_home(policy: Policy) -> Path:
@@ -129,6 +142,20 @@ def honeypot_folder() -> Path:
         path.touch()
         path.write_text(configs.SANDBOX_HONEYPOT_CONTENT)
     return folder
+
+
+def honeypot_paths() -> list[Path]:
+    """
+    Return the host paths of the decoy files a traced run should see.
+
+    Args:
+        None.
+
+    Returns:
+        list[Path]: Expected decoy files under the shared honeypot folder.
+    """
+    folder = APPS_DIR / "honeypot"
+    return [folder / Path(relative) for relative in configs.SANDBOX_HONEYPOT_FILES]
 
 
 def honeypot_arguments() -> list[str]:

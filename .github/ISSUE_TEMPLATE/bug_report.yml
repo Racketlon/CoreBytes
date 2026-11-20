@@ -1,0 +1,43 @@
+name: Bug report
+description: Report a reproducible CoreBytes bug (not a security issue)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. **Do not file security vulnerabilities here** —
+        follow SECURITY.md instead. Never attach a live malware sample.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options: [Linux, Windows, Both]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: CoreBytes version
+      placeholder: "v1.0.0"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: "1. ...\n2. ...\n3. ..."
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Relevant log tail
+      description: GUI: tail of ~/.corebytes/gui-actions.log. Redact API keys.
+      render: text

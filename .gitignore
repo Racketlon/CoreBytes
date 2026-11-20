@@ -28,3 +28,13 @@ installers/assets/*.zip
 dist/corebytes-installer-windows.zip
 buildpy/
 .venv-build/
+
+# Tooling caches
+.ruff_cache/
+
+# Real malware samples and VM artifacts must never be published
+Malwares/
+~/
+
+# Literal Windows-style path created by tests on Linux
+C:*/

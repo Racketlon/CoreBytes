@@ -1,120 +1,171 @@
-# CoreBytes
+<div align="center">
 
-Interactive malware analysis tool that detects and decodes hidden shellcode in PE and ELF binaries. Multi-stage pipeline: entropy scanning, YARA rule matching, a 3-decoder pipeline (math brute-force, text format, Unicorn emulation), IOC extraction, a **local sandbox detonation** (bubblewrap + seccomp + cgroup limits, watched by a runtime monitor), optional Hybrid Analysis submission, and AI-powered threat assessment via Ollama — all verdicts explained, nothing runs without your confirmation.
+<img src="Logo/CoreBytes.png" alt="CoreBytes" width="520">
 
-## Prerequisites
+**Interactive malware analysis — static decoding, local sandbox detonation and grounded AI verdicts.**
 
-- Python 3.14 for a source checkout (runtime build target; the shipped
-  executable bundles its own Python, `pyproject.toml` requires `>=3.11`)
-- [UV package manager](https://docs.astral.sh/uv/getting-started/installation/)
-  (source builds only)
-- [bubblewrap](https://github.com/containers/bubblewrap) + `strace` for the
-  local sandbox
-- [Ollama](https://ollama.com/) (optional, for AI verdicts)
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
+[![Version](https://img.shields.io/badge/version-v1.0.0-brightgreen.svg)](https://github.com/Racketlon/CoreBytes/releases)
+[![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
+[![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20Windows-lightgrey.svg)](#install)
+[![Tests](https://img.shields.io/badge/tests-497%20passed-brightgreen.svg)](docs/testing.md)
 
-See [docs/Prerequisites.md](docs/Prerequisites.md) for detailed install instructions.
+[Analysis Guide](docs/CoreBytes-Analysis-Guide.md) ·
+[Documentation](docs/architecture.md) ·
+[GUI](docs/gui/gui.md) ·
+[Security](SECURITY.md) ·
+[Contributing](CONTRIBUTING.md)
 
-## Installation
+</div>
 
-### Linux release (recommended)
+---
 
-Grab **only** `corebytes-installer.tar.gz` from the Releases page — it
-already contains the `README.md`, `install_corebytes.sh` and the bundled
-binary:
+## What CoreBytes does
+
+CoreBytes analyses PE and ELF binaries for hidden shellcode, then runs the
+sample in a real sandbox — under **bubblewrap + seccomp + cgroups** on Linux or
+a **Sandboxie-Plus box watched by Sysmon** on Windows — and lets a local AI
+explain the facts. The decision to run or refuse is made by a rule layer over
+the collected evidence; the model never changes a verdict and nothing is
+detonated without your confirmation.
+
+The desktop app and the CLI are two views over the same services. Policies,
+profiles, the analysis cache and background runs created in one interface are
+immediately visible in the other through `~/.corebytes`.
+
+> **This is a malware-analysis tool, not a toy.** Run samples only in the
+> provided sandbox and only on a machine you are willing to reimage.
+
+---
+
+## Highlights
+
+| | Feature | What it gives you |
+|---|---|---|
+| 🧪 | **Static engine** | OS detection, entropy scoring, YARA rules, a three-decoder pipeline and IOC extraction (IPs, URLs, domains, ports, socket structures, DLLs, APIs, paths, commands) |
+| 🌐 | **Reputation** | VirusTotal hash lookup and optional Hybrid Analysis submission |
+| 🛡️ | **Local sandbox** | Namespaces, read-only view, fake identity, seccomp denylist, cgroup caps and a syscall monitor that stops the sample the moment it misbehaves |
+| 🎣 | **Behaviour evidence** | Honeypot decoys and signal tables; printed output is shown but never trusted as evidence |
+| 🤖 | **Grounded AI** | Ollama (`gemma3:1b`) writes a short verdict or a full report; Investigation answers from a compact evidence digest, not from the file name |
+| 🖥️ | **Desktop GUI** | Tray, drag & drop, notifications, read-only tables, report with false-positive toggle, AI chat, light/dark/system themes |
+| ⌨️ | **CLI parity** | `--background`, `--ps`, `--check`, `--kill`, `--cleanup`, `--profiles`, `--policies`, `--cached` and more |
+| 💾 | **Content-hash cache** | Identical bytes are not re-scanned; stale flags are re-derived from stored evidence |
+
+---
+
+## Install
+
+### Recommended — one installer, your choice
+
+Download **`corebytes-installer-all.tar.gz`** (Linux) or **`CoreBytes.msi`**
+(Windows) from the [latest release](https://github.com/Racketlon/CoreBytes/releases).
+
+**Linux**
 
 ```bash
 mkdir corebytes && cd corebytes
-# download corebytes-installer.tar.gz here
-tar -xzf corebytes-installer.tar.gz
-chmod +x install_corebytes.sh
-./install_corebytes.sh
+tar -xzf corebytes-installer-all.tar.gz
+chmod +x install_corebytes_all.sh
+./install_corebytes_all.sh        # asks: CLI / GUI / both
 ```
 
-The installer copies the bundled binary into `~/.local/lib/corebytes`,
-symlinks it into `~/.local/bin/corebytes`, installs `strace` (and
-optionally Ollama + the `gemma3:1b` model), and runs `corebytes --setup` to
-store your VirusTotal / Hybrid Analysis keys. Then open a new shell and run
-`corebytes`.
+For scripted installs: `COREKBYTES_INSTALL_MODE=cli|gui|both ./install_corebytes_all.sh`.
 
-### Desktop GUI
+**Windows**
 
-A separate `corebytes-gui-installer.tar.gz` gives you the PySide6 desktop
-app. Unpack it beside its `install_corebytes_gui.sh` and run that script;
-it installs the bundled GUI into `~/.local/lib/corebytes/corebytes-gui`,
-symlinks `corebytes-gui` into `~/.local/bin`, and adds a desktop entry.
+Run `CoreBytes.msi`. It installs the GUI, a `corebytes` command on your PATH,
+Sandboxie-Plus, Sysmon with the CoreBytes config, Ollama and `gemma3:1b`.
+Open a new terminal and run `corebytes --help`.
 
-**`corebytes-installer-all.tar.gz`** contains both bundles and one installer
-that asks whether to install the CLI, the GUI or both (recommended). For
-scripted installs set `COREKBYTES_INSTALL_MODE=cli|gui|both`; the mode is
-validated and the same shared state is used either way.
+Separate archives (`corebytes-installer.tar.gz`, `corebytes-gui-installer.tar.gz`,
+`corebytes-installer-windows.zip`) are available if you only want one interface.
+See [docs/Prerequisites.md](docs/Prerequisites.md) for platform details.
 
-On Windows the **MSI** installs both the GUI (`main.exe`, with Start Menu and
-Desktop shortcuts) and the terminal CLI (`corebytes.exe` + a `corebytes.cmd`
-shim on your PATH), plus the runtime bootstrap: Sandboxie-Plus, Sysmon with
-the CoreBytes config, Ollama and the `gemma3:1b` model. See
-[docs/gui/gui.md](docs/gui/gui.md) and
-[docs/workflows/full-trip-windows.md](docs/workflows/full-trip-windows.md).
-
-Both UIs are views over the same services: policies, profiles, the analysis
-cache and the background-instance registry are shared through `~/.corebytes`,
-so a run or a policy created in the CLI is visible in the GUI and vice versa.
-
-### From source (developers)
+### From source
 
 ```bash
 git clone https://github.com/Racketlon/CoreBytes.git
 cd CoreBytes
 uv venv
-uv pip install -e ".[analysis]"
+uv pip install -e ".[cli,analysis,gui,dev]"
+uv run corebytes --help
+uv run python -m corebytes.gui.main   # or: uv run corebytes-gui
 ```
 
-## Usage
+---
+
+## Usage at a glance
 
 ```bash
-# Interactive mode (prompts for file path)
-uv run corebytes
-
-# Or pass file path as argument
-uv run corebytes /path/to/malware.elf
-
-# Arguments after "--" are handed to the sample itself
-uv run corebytes sample.elf -- -v
+uv run corebytes sample.elf                     # analyse a file
+uv run corebytes --background chrome            # detached sandbox run
+uv run corebytes --ps                           # list instances
+uv run corebytes --check chrome                 # status and evidence
+uv run corebytes --policies                     # per-app policies
+uv run corebytes --cached                       # shared analysis cache
+uv run corebytes --setup                        # API keys
 ```
 
-Useful flags: `--no-vt` / `--skip-osint` (skip VirusTotal), `--no-ha` / `--skip-dynamic` (skip Hybrid Analysis), `--no-cache`, `--long-ai` / `--verbose-ai`, `--policy` / `--show-policy` (companion-policy editor), `--debug` (live syscall trace), `--log` (write the run transcript), `--background` / `-b` (detached run), `--ps` (list background instances), `--check` (instance status/evidence report), `--kill` (terminate instance), `--cleanup` (remove finished instances), and `--setup` (configure API keys).
+There is deliberately **no auto-yes flag**: every detonation shows the resolved
+policy and waits for a human decision. See the
+[Analysis Guide](docs/CoreBytes-Analysis-Guide.md) for the full walkthrough.
 
-Profile and policy management: `--profiles` lists built-in and custom
-profiles, `--profile NAME` creates or edits a reusable profile, `--policies`
-lists per-app companion policies, `--delete-profile NAME` and
-`--delete-policy NAME` remove them, and `--cached` prints the shared analysis
-cache (file, SHA-256, stages, blocked flag) as a table. A **profile** is a
-reusable template; a **policy** is keyed to one app/file name (the `.trusted`
-marker distinguishes them). See [docs/sandbox/policy.md](docs/sandbox/policy.md).
+---
 
-There is no automatic "yes" flag: the detonation always asks for confirmation,
-so a script cannot answer on its own. See the [Analysis Guide](docs/CoreBytes-Analysis-Guide.md) for the full how-to.
+## Architecture
 
-## Analysis Pipeline
+```mermaid
+flowchart LR
+  A[CLI] --> S[Shared services<br/>analysis / policy / registry]
+  B[GUI] --> S
+  S --> C[(Analysis cache)]
+  S --> P[(Policies & profiles)]
+  S --> R[(Instance registry)]
+  S --> M[Monitor<br/>strace / Sysmon]
+  S --> X[Sandbox<br/>bwrap / Sandboxie]
+  S --> AI[Ollama<br/>gemma3:1b]
+```
 
-1. **OS check** — host OS vs file target OS compatibility
-2. **OSINT** — VirusTotal hash lookup (skips the rest if known-malicious)
-3. **Static analysis** — PE/ELF entropy → YARA → 3 decoders → IOC extraction
-4. **Local sandbox** — the file's OS decides the backend; the sample detonates in a bubblewrap jail with seccomp filter, cgroup limits and a runtime monitor that stops the process the moment it misbehaves (human gate before every run)
-5. **Dynamic analysis** — Hybrid Analysis cloud submission (optional, if suspicious)
-6. **Verdict** — rule layer over every stage's evidence, then Ollama turns it into a natural-language report
+The GUI never reimplements sandbox or verdict logic — it is a view over the
+same services the CLI uses. Adding an OS means one folder under `monitoring/`
+plus one under `sandbox/`; see
+[docs/monitoring/monitoring.md](docs/monitoring/monitoring.md).
 
-## Available Decoders
-
-| Decoder | Purpose | Method |
-|---|---|---|
-| MathDecoder | Single-byte math encoding | Brute-force XOR, ADD, SUB, ROL, ROR (255 keys each) |
-| FormatDecoder | Text-level encoding | Base64, hex, UTF-16-LE detection + decode |
-| UnicornDecoder | Self-modifying shellcode | Unicorn2 CPU emulation (32/64-bit x86) |
-
-## Adding an operating system
-
-CoreBytes is built for contributors who port it: the runtime monitors are resolved **dynamically by OS name** (`monitoring/<os>/` + one configs constant `<OS>_SANDBOX_SYSCALLS` for your platform's recorded event stream; printed sample output is presented, never judged), and a new sandbox platform is its folder under `sandbox/` plus two dispatch lines in `sandbox/handler.py`; policies share the same `SANDBOX_CONFIG_FOLDER` on every OS. See [docs/monitoring/monitoring.md](docs/monitoring/monitoring.md) and [docs/sandbox/sandbox.md](docs/sandbox/sandbox.md).
+---
 
 ## Documentation
 
-The docs live in [`docs/`](docs/), one file per package — start with the [package map](docs/architecture.md), the [Analysis Guide](docs/CoreBytes-Analysis-Guide.md) and the [test setup](docs/testing.md).
+- [Package map](docs/architecture.md)
+- [Analysis Guide](docs/CoreBytes-Analysis-Guide.md)
+- [GUI guide](docs/gui/gui.md)
+- [Policy & profiles](docs/sandbox/policy.md)
+- [Verdict rules](docs/cli/verdict.md)
+- [Testing](docs/testing.md)
+- [Workflows](docs/workflows/workflows-and-pipelines.md)
+
+---
+
+## Security
+
+CoreBytes handles untrusted code. Please read
+[SECURITY.md](SECURITY.md) before reporting a vulnerability, and
+[PATCHED.md](PATCHED.md) for the audit findings already fixed. Do not open
+malware samples outside the sandbox.
+
+---
+
+## Contributing
+
+Contributions are welcome — start with [CONTRIBUTING.md](CONTRIBUTING.md) and
+the [Code of Conduct](CODE_OF_CONDUCT.md). Run the test suite before opening a
+pull request:
+
+```bash
+uv run pytest tests/sandbox tests/cli tests/core tests/security tests/gui -q
+```
+
+---
+
+## License
+
+CoreBytes is licensed under the [GNU GPL v3.0](LICENSE).

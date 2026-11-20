@@ -1,0 +1,26 @@
+name: Feature request
+description: Suggest an improvement to CoreBytes
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Proposed solution
+    validations:
+      required: true
+  - type: checkboxes
+    id: boundaries
+    attributes:
+      label: Safety check
+      options:
+        - label: This does not weaken the sandbox, the human confirmation or the verdict rules.
+          required: true
+        - label: I understand the same feature must work in both the CLI and the GUI.
+          required: false

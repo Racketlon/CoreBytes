@@ -39,5 +39,5 @@ body:
     id: log
     attributes:
       label: Relevant log tail
-      description: GUI: tail of ~/.corebytes/gui-actions.log. Redact API keys.
+      description: "GUI: tail of ~/.corebytes/gui-actions.log. Redact API keys."
       render: text

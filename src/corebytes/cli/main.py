@@ -44,14 +44,14 @@ from corebytes.cli.stages import check_os
 import json
 import os
 import signal
-import shutil
 import time
 from pathlib import Path
 from corebytes.config.env import Env
 from corebytes.config.configs import SANDBOX_INSTANCE_META_NAME
-from corebytes.config.constants import APPS_DIR, TERMINAL_STATUSES, WORKER_ENV
+from corebytes.config.constants import APPS_DIR, WORKER_ENV
 from corebytes.sandbox.background import (
     app_folder,
+    cleanup_instances as backend_cleanup_instances,
     is_corebytes_worker,
     pid_alive,
     write_meta,
@@ -69,6 +69,7 @@ def kill_instance(target: str) -> int:
     Returns:
         int: 0 when the instance is successfully terminated or marked as
         stopped, 1 on error.
+
     """
     pid: int | None = None
     meta_path: Path | None = None
@@ -112,7 +113,9 @@ def kill_instance(target: str) -> int:
         # The registry file is writable by the same user, so a planted
         # meta.json can name any live PID. Refuse to signal a process whose
         # /proc identity is readable and is not a CoreBytes worker.
-        if not is_corebytes_worker(pid):
+        # GUI-detonated runs are tagged in the shared registry and are
+        # stopped by the same helper; the CLI accepts those too.
+        if not is_corebytes_worker(pid) and data.get("source") != "gui":
             console.print(
                 f"[red]PID {pid} does not belong to a CoreBytes worker; "
                 "refusing to kill it.[/]"
@@ -160,25 +163,15 @@ def cleanup_instances() -> int:
     Returns:
         int: 0 when cleanup succeeded, 1 if a folder could not be
         removed.
+
     """
-    terminal = TERMINAL_STATUSES
-    errors = False
-    for app_dir in APPS_DIR.iterdir():
-        meta_file = app_dir / SANDBOX_INSTANCE_META_NAME
-        if not meta_file.is_file():
-            continue
-        try:
-            meta = json.loads(meta_file.read_text())
-        except Exception:
-            continue
-        if meta.get("status") in terminal:
-            try:
-                shutil.rmtree(app_dir)
-                console.print(f"[green]Removed finished instance '{app_dir.name}'.[/]")
-            except Exception as e:
-                console.print(f"[red]Failed to remove {app_dir}: {e}[/]")
-                errors = True
-    return 1 if errors else 0
+    # The GUI Cleanup button calls the same shared helper.
+    removed, failed = backend_cleanup_instances()
+    for name in removed:
+        console.print(f"[green]Removed finished instance '{name}'.[/]")
+    for name in failed:
+        console.print(f"[red]Failed to remove {name}.[/]")
+    return 1 if failed else 0
 
 
 def setup_keys() -> int:
@@ -187,6 +180,7 @@ def setup_keys() -> int:
 
     Returns:
         int: 0 after keys are processed.
+
     """
     console.print("""
 [bold]CoreBytes setup[/]
@@ -233,6 +227,7 @@ def main() -> None:
 
     `corebytes ps` is a short-circuit command: it skips the analysis
     pipeline entirely and prints the background instance overview.
+
     """
 
     if os.environ.get(WORKER_ENV) == "1":
@@ -241,6 +236,33 @@ def main() -> None:
         sys.exit(run_worker(sys.argv[1:]))
 
     args = parse_args()
+    if getattr(args, "profiles", False):
+        from corebytes.cli.profiles import list_profiles
+
+        sys.exit(list_profiles())
+    if getattr(args, "policies", False):
+        from corebytes.cli.profiles import list_policies
+
+        sys.exit(list_policies())
+    if getattr(args, "cached", False):
+        from corebytes.cli.cache_list import list_cached
+
+        sys.exit(list_cached())
+    delete_profile = getattr(args, "delete_profile", None)
+    if delete_profile is not None:
+        from corebytes.cli.profiles import remove_profile
+
+        sys.exit(remove_profile(delete_profile))
+    delete_policy = getattr(args, "delete_policy", None)
+    if delete_policy is not None:
+        from corebytes.cli.profiles import remove_policy
+
+        sys.exit(remove_policy(delete_policy))
+    profile_name = getattr(args, "profile", None)
+    if profile_name is not None:
+        from corebytes.cli.profiles import edit_profile
+
+        sys.exit(edit_profile(profile_name))
     # Handle top‑level management commands before any analysis.
     ps_val = getattr(args, "ps", False)
     if ps_val is not False:

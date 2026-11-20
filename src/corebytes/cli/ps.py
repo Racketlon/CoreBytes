@@ -18,7 +18,13 @@ from rich.text import Text
 from corebytes.cli.context import console
 from corebytes.config.configs import SANDBOX_INSTANCE_META_NAME
 from corebytes.config.constants import APPS_DIR
-from corebytes.sandbox.background import app_folder, exit_summary, pid_alive
+from corebytes.sandbox.background import (
+    app_folder,
+    effective_status,
+    elapsed_text,
+    pid_alive,
+    reason_text,
+)
 
 STATUS_STYLES = {
     "starting": "yellow",
@@ -42,6 +48,7 @@ def _load_meta(path: Path) -> dict | None:
         dict | None: The parsed meta, or None when it is unreadable (a
         worker that died between create and first write, or a broken
         file, must not take the whole ps down).
+
     """
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -51,7 +58,7 @@ def _load_meta(path: Path) -> dict | None:
 
 def _refresh(status: str, pid: int | None) -> str:
     """
-    Re-check a non-final state against the worker process.
+    Re-check a non-final state against the worker process (shared helper).
 
     The worker writes its own final states; a "running" entry whose pid
     is gone means the worker died before its last update, and ps says
@@ -63,6 +70,7 @@ def _refresh(status: str, pid: int | None) -> str:
 
     Returns:
         str: The state to display.
+
     """
     if status in ("starting", "running"):
         return status if pid_alive(pid) else "lost"
@@ -78,6 +86,7 @@ def _elapsed(meta: dict) -> str:
 
     Returns:
         str: Seconds for finished runs, a dashes placeholder otherwise.
+
     """
     duration = meta.get("duration")
     if duration is not None:
@@ -103,6 +112,7 @@ def ps(app: str | None = None) -> int:
 
     Returns:
         int: 0 when at least one instance was listed, 1 otherwise.
+
     """
     entries: list[tuple[str, dict]] = []
     roots: list[Path] = []
@@ -142,17 +152,10 @@ def ps(app: str | None = None) -> int:
     table.add_column("started")
     table.add_column("duration", justify="right")
     for name, meta in entries:
-        status = _refresh(str(meta.get("status", "lost")), meta.get("pid"))
-        exit_text = "..."
-        reason = meta.get("reason")
-        exit_code = meta.get("exit_code")
-        if reason:
-            # The monitor's verdict, or the signal text exit_summary built.
-            exit_text = str(reason)
-        elif exit_code is not None:
-            exit_text = exit_summary(exit_code) or str(exit_code)
-        elif status == "timedout":
-            exit_text = "killed by policy timeout"
+        # Same shared helpers the GUI Processes tab uses: status, reason and
+        # duration are computed in one place for both UIs.
+        status = effective_status(meta, alive=pid_alive)
+        exit_text = reason_text(meta)
         table.add_row(
             name,
             Text(status, style=STATUS_STYLES.get(status, "default")),
@@ -160,7 +163,7 @@ def ps(app: str | None = None) -> int:
             exit_text,
             str(meta.get("policy") or "-"),
             str(meta.get("started_at") or "-"),
-            _elapsed(meta),
+            elapsed_text(meta),
         )
     console.print(table)
     console.print(

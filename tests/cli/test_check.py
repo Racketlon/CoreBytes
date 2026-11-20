@@ -1,6 +1,5 @@
 """
 Tests for the corebytes --check evidence report.
-
 check (+ the ps registry) reads the meta.json state file a background
 worker maintains and tails the background.log the worker streams into.
 The report must survive broken registries, huge logs and missing files,
@@ -49,21 +48,29 @@ def _instance(folder, **meta_overrides):
 
 
 class TestTail:
-    """The backward tail must not load whole multi-MB strace logs."""
+    """
+    The backward tail must not load whole multi-MB strace logs.
+    """
 
     def test_missing_file_yields_no_lines(self, tmp_path):
-        """A failed run may never have written its log."""
+        """
+        A failed run may never have written its log.
+        """
         assert _tail_lines(tmp_path / "background.log") == []
 
     def test_returns_the_final_lines_in_order(self, tmp_path):
-        """The tail is the log's end, not its middle."""
+        """
+        The tail is the log's end, not its middle.
+        """
         log = tmp_path / "log"
         log.write_text("\n".join(f"line{i}" for i in range(50)) + "\n")
         tail = _tail_lines(log, count=5)
         assert tail == ["line45", "line46", "line47", "line48", "line49"]
 
     def test_lines_survive_torn_multibyte_writes(self, tmp_path):
-        """A broken utf-8 byte degrades to replacement chars, never a crash."""
+        """
+        A broken utf-8 byte degrades to replacement chars, never a crash.
+        """
         log = tmp_path / "log"
         log.write_bytes(b"ok line 1\n\xff\xfe torn line 2\nfinal line 3\n")
         tail = _tail_lines(log, count=2)
@@ -72,11 +79,15 @@ class TestTail:
 
 
 class TestCheckReport:
-    """The report renders one instance's state plus its evidence tail."""
+    """
+    The report renders one instance's state plus its evidence tail.
+    """
 
     @pytest.fixture(autouse=True)
     def isolated_apps_dir(self, tmp_path, monkeypatch):
-        """Point check at an empty apps dir per test, wide output rows."""
+        """
+        Point check at an empty apps dir per test, wide output rows.
+        """
         monkeypatch.setattr(check_module, "APPS_DIR", tmp_path)
         monkeypatch.setattr(ps_module, "APPS_DIR", tmp_path)
         from corebytes.cli.context import console
@@ -85,19 +96,25 @@ class TestCheckReport:
         return tmp_path
 
     def test_no_instances_prints_a_hint(self, isolated_apps_dir, capsys):
-        """An empty registry is a yellow hint, not an empty crash."""
+        """
+        An empty registry is a yellow hint, not an empty crash.
+        """
         assert check() == 1
         assert "No background sandbox instances" in capsys.readouterr().out
 
     def test_unknown_name_reports_and_fails(self, isolated_apps_dir, capsys):
-        """A named check for a non-existing folder is a clean error."""
+        """
+        A named check for a non-existing folder is a clean error.
+        """
         assert check("ghost.elf") == 1
         assert "No such background instance 'ghost.elf'" in capsys.readouterr().out
 
     def test_report_shows_status_reason_and_tail(
         self, isolated_apps_dir, capsys, monkeypatch
     ):
-        """A named instance renders its fields and the log's last lines."""
+        """
+        A named instance renders its fields and the log's last lines.
+        """
         log = _instance(
             isolated_apps_dir / "sample.elf",
             status="stopped",
@@ -114,7 +131,9 @@ class TestCheckReport:
         assert str(log) in out
 
     def test_without_name_the_newest_instance_wins(self, isolated_apps_dir, capsys):
-        """A name-less check reports the most recently started instance."""
+        """
+        A name-less check reports the most recently started instance.
+        """
         _instance(isolated_apps_dir / "old.elf", started_at="2026-11-01T10:00:00+00:00")
         _instance(isolated_apps_dir / "new.elf", started_at="2026-11-03T10:00:00+00:00")
         assert check() == 0
@@ -123,7 +142,9 @@ class TestCheckReport:
         assert "old.elf" not in out
 
     def test_malformed_meta_folder_is_not_a_crash(self, isolated_apps_dir, capsys):
-        """A worker that died mid-write must not take the check down."""
+        """
+        A worker that died mid-write must not take the check down.
+        """
         broken = isolated_apps_dir / "broken.elf"
         broken.mkdir()
         (broken / "meta.json").write_text('{"status": "run')
@@ -133,7 +154,9 @@ class TestCheckReport:
     def test_huge_log_skips_the_event_count(
         self, isolated_apps_dir, capsys, monkeypatch
     ):
-        """A log over the cap is described, not scanned line by line."""
+        """
+        A log over the cap is described, not scanned line by line.
+        """
         monkeypatch.setattr(check_module, "LARGE_LOG_BYTES", 10)
         _instance(isolated_apps_dir / "big.elf")
         assert check("big.elf") == 0

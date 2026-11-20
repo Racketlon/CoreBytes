@@ -1,6 +1,5 @@
 """
 Tests for the Windows Sysmon trace module.
-
 The normalizer and the ancestry filter are fed with hand-built
 RenderedXml batches (the exact shape wevtutil returns), so the tests
 never depend on a Sysmon install - the same way the Linux trace tests
@@ -209,7 +208,9 @@ class TestPoller:
         trace.stop()
 
     def test_missing_channel_raises_from_the_bookmark(self, monkeypatch, tmp_path):
-        """A channel that does not exist is the Sysmon-not-installed case."""
+        """
+        A channel that does not exist is the Sysmon-not-installed case.
+        """
         trace = _spawn("x")
 
         def fail_query(*args, **kwargs):
@@ -231,7 +232,9 @@ class TestPoller:
             trace._latest_record_id()
 
     def test_event_table_covers_the_signal_rows(self):
-        """The rows in configs anchor on these names; renaming breaks them."""
+        """
+        The rows in configs anchor on these names; renaming breaks them.
+        """
         needed = {
             "process_create",
             "connect",

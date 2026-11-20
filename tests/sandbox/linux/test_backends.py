@@ -1,6 +1,5 @@
 """
 Tests for the Sandbox Backends module.
-
 We test that the bubblewrap command carries the isolation flags, the
 private filesystem view, the network and seccomp switches.
 """
@@ -48,12 +47,18 @@ class TestBwrapCommand:
         )
         assert "--share-net" not in command
 
-    def test_browser_policy_shares_network(self):
+    def test_browser_policy_shares_network(self, tmp_path):
         """
         A network = host policy shares the host network.
         """
+        # The browser default grants ~/Downloads; point it at the test
+        # folder so the backend never creates a path in the real home.
+        from dataclasses import replace
+
         command = backends.build_bwrap_command(
-            default_policy("browser"), "/bin/echo", []
+            replace(default_policy("browser"), fs_write=[str(tmp_path / "Downloads")]),
+            "/bin/echo",
+            [],
         )
         assert "--share-net" in command
 
@@ -66,12 +71,16 @@ class TestBwrapCommand:
         )
         assert "--disable-userns" in command
 
-    def test_browser_allows_nested_userns(self):
+    def test_browser_allows_nested_userns(self, tmp_path):
         """
         The browser policy keeps nested user namespaces available.
         """
+        from dataclasses import replace
+
         command = backends.build_bwrap_command(
-            default_policy("browser"), "/bin/echo", []
+            replace(default_policy("browser"), fs_write=[str(tmp_path / "Downloads")]),
+            "/bin/echo",
+            [],
         )
         assert "--disable-userns" not in command
 
@@ -97,10 +106,32 @@ class TestBwrapCommand:
         assert "--dir" in command
         assert not (tmp_path / "h1").exists()
 
+    def test_gui_xauthority_stays_inside_the_sandbox_home(self, monkeypatch, tmp_path):
+        """
+        The X cookie must not create /home/<real-user> in the tmpfs home.
+        """
+        auth = tmp_path / ".Xauthority"
+        auth.write_text("cookie")
+        monkeypatch.setenv("DISPLAY", ":0.0")
+        monkeypatch.setenv("XAUTHORITY", str(auth))
+        from dataclasses import replace
+
+        policy = replace(
+            default_policy("detonate", name="gui-home"), gui=True, trace=False
+        )
+        command = backends.build_bwrap_command(policy, "/bin/echo", [])
+        # The cookie's bind destination is the in-sandbox home, so bwrap
+        # never materialises /home/<real-user> inside the tmpfs /home.
+        assert "/home/corebytes/.Xauthority" in command
+        source = str(auth)
+        assert command[command.index(source) + 1] == "/home/corebytes/.Xauthority"
+        assert str(Path.home()) not in command
+        xa = command.index("XAUTHORITY")
+        assert command[xa + 1] == "/home/corebytes/.Xauthority"
+
     def test_persistent_app_home_is_the_real_user_home(self):
         """
         A persistent app home is the user's real home, bound at its own path.
-
         Trusted programs (app/browser) keep their state in ~/.config, so
         the persistent home must be the actual home folder - and it must
         keep its host path inside the sandbox, otherwise apps would hunt
@@ -116,7 +147,6 @@ class TestBwrapCommand:
     def test_persistent_detonate_home_stays_private(self, monkeypatch, tmp_path):
         """
         An untrusted persistent home is never the user's real home.
-
         The detonate intent keeps a private per-policy folder under
         APPS_DIR appearing as /home/corebytes - the blank-life property
         behaviour analysis depends on survives even a hand-edited TOML
@@ -133,7 +163,6 @@ class TestBwrapCommand:
     def test_detonate_shadows_the_identity_files(self, monkeypatch, tmp_path):
         """
         An untrusted run reads fake /etc/passwd and /etc/group, not the host's.
-
         The sample must believe it is user corebytes in /home/corebytes;
         the real user database would name the analyst and every other
         host account. The fake bind mounts last on purpose, so it wins
@@ -156,7 +185,6 @@ class TestBwrapCommand:
     def test_persistent_app_keeps_the_real_identity_files(self, monkeypatch, tmp_path):
         """
         A trusted persistent app still reads the host's user database.
-
         The real home is bound at its own path, so the real /etc/passwd
         matches what GUI programs expect; no fake bind may shadow it.
         """

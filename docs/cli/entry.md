@@ -27,7 +27,13 @@ After the handover `main()` never touches the file again.
 | `--no-ha` / `--skip-dynamic` | skip Hybrid Analysis (raises the human gate) |
 | `--no-cache` | ignore cached results, analyse again |
 | `--long-ai` / `--verbose-ai` | full analyst report instead of the short verdict |
-| `--policy` | open the sandbox-policy editor for the file |
+| `--policy` | open the companion-policy editor for the file (writes the `.trusted` marker) |
+| `--profiles` | list built-in and custom reusable profiles |
+| `--profile NAME` | create or edit a reusable profile (no `.trusted` marker) |
+| `--policies` | list per-app companion policies (TOML + `.trusted`) |
+| `--delete-profile NAME` | delete a custom reusable profile |
+| `--delete-policy NAME` | delete a companion policy and its trusted marker |
+| `--cached` | list the shared analysis cache (file, SHA-256, size, stages, blocked) |
 | `--show-policy` | print the resolved policy, nothing runs |
 | `--debug` | show the syscall trace stream live while the sandbox runs |
 | `--log` | append the sandbox run transcript to the policy's app folder (`run.log`) |
@@ -61,3 +67,18 @@ to the sample.
 - `display.py`: banner, error boxes, the `--show-policy` panel;
 - `access.py`: CLI wrapper of the human gate → red "Access denied" panel +
   `sys.exit(2)`.
+- `cache_list.py`: `--cached` table reader over `core.analysis_cache.AnalysisCache`
+  (no GUI import, so it works in the CLI bundle).
+- `profiles.py`: list/edit/delete commands for profiles and companion policies.
+
+## Shared profile helpers
+
+`sandbox/profiles.py` is the GUI-free home of the profile/policy helpers
+(`builtin_profiles`, `custom_profiles`, `app_policies`, `list_profiles`,
+`policy_by_name`, `build_profile`, `save_profile`, `rename_profile`,
+`delete_profile`, `delete_app_policy`, `validate_profile_name`). It has no
+`corebytes.gui` import so the frozen CLI can use it; the GUI re-exports
+thin wrappers that pass its injectable `SANDBOX_CONFIG_FOLDER`. A companion
+policy is identified by a `.trusted` marker next to its TOML — the friendly
+`name` field (`Firefox`) may differ from the app-key file stem
+(`firefox-esr`), which is what resolves the policy at run time.

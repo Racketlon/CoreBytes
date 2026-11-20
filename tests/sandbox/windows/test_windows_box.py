@@ -1,6 +1,5 @@
 """
 Tests for the Windows Sandboxie box module.
-
 The box command construction and the ini bookkeeping are tested as pure
 operations; every subprocess call is faked, so the tests never touch a
 real Sandboxie install (the same policy the bwrap backend tests follow).
@@ -138,6 +137,25 @@ class TestIni:
         assert "CoreBytes policy" not in text
         assert ";" not in text.split("[corebytes-new-box]", 1)[1]
 
+    def test_detonate_box_closes_profile_paths(self, monkeypatch, tmp_path):
+        ini, _runs = self._fake_config(monkeypatch, tmp_path, "[DefaultBox]\n")
+        ensure_box(
+            "corebytes-det",
+            offline=True,
+            auto_delete=True,
+            intent="detonate",
+            sample_path=tmp_path / "sample.exe",
+        )
+        text = ini.read_text(encoding="utf-8")
+        assert "ClosedFilePath=" in text
+        assert "Documents" in text
+        assert f"OpenFilePath={tmp_path}" in text
+
+    def test_app_box_keeps_the_normal_view(self, monkeypatch, tmp_path):
+        ini, _runs = self._fake_config(monkeypatch, tmp_path, "[DefaultBox]\n")
+        ensure_box("corebytes-app", offline=False, auto_delete=False, intent="app")
+        assert "ClosedFilePath=" not in ini.read_text(encoding="utf-8")
+
     def test_existing_section_is_left_untouched(self, monkeypatch, tmp_path):
         original = (
             "[DefaultBox]\n\n[corebytes-sample-x]\nEnabled=y\n"
@@ -248,7 +266,9 @@ class TestIni:
 
 
 class TestHoneypotPlanting:
-    """The decoys must exist in the box view or the detector is dead."""
+    """
+    The decoys must exist in the box view or the detector is dead.
+    """
 
     def test_decoys_land_in_the_box_profile_view(self, tmp_path):
         planted = plant_honeypots(

@@ -18,6 +18,7 @@ class Network:
     Engine and OSINT stages call check_internet() before making
     API requests so they can return early ("No Internet") instead
     of hanging on a timeout.
+
     """
 
     def __init__(self) -> None:
@@ -35,6 +36,7 @@ class Network:
 
         Returns:
             True if the probe succeeded, False on any OSError.
+
         """
         if timeout is None:
             timeout = NETWORK_CONNECTIVITY_TIMEOUT

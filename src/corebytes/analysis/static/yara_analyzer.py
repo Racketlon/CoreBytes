@@ -25,6 +25,7 @@ class YaraAnalyzer:
 
     Each .yar file in the yara/ folder becomes a rule.
     Drop new .yar files to extend detection without code changes.
+
     """
 
     def __init__(self) -> None:
@@ -33,22 +34,29 @@ class YaraAnalyzer:
 
         Discovers all .yar files in the yara/ folder next to this
         module and compiles them into a single rule set.
+
         """
         self.rules_dir = Path(__file__).resolve().parent / "yara"
         self._ensure_rules_dir()
         self.rules = self._compile_rules()
 
     def _ensure_rules_dir(self) -> None:
-        """Create yara/ folder if it doesn't exist."""
+        """
+        Create yara/ folder if it doesn't exist.
+        """
         if not self.rules_dir.exists():
             self.rules_dir.mkdir(parents=True)
 
     def _get_rules_map(self) -> dict[str, Path]:
-        """Get mapping of rule names to file paths."""
+        """
+        Get mapping of rule names to file paths.
+        """
         return {p.stem: p for p in self.rules_dir.glob("*.yar*")}
 
     def _compile_rules(self) -> yara.Rules:
-        """Compile all YARA rules from the yara/ folder."""
+        """
+        Compile all YARA rules from the yara/ folder.
+        """
         rules_map = self._get_rules_map()
         if not rules_map:
             raise ValueError("No YARA rules found in yara/ directory")
@@ -57,7 +65,9 @@ class YaraAnalyzer:
         )
 
     def list_rules(self) -> list[str]:
-        """List all available YARA rules."""
+        """
+        List all available YARA rules.
+        """
         return list(self._get_rules_map().keys())
 
     def scan(self, file_path: Path) -> dict[str, list[str]]:
@@ -69,6 +79,7 @@ class YaraAnalyzer:
 
         Returns:
             Dict mapping rule names to matched string patterns
+
         """
         matches = self.rules.match(str(file_path))
         if not matches:
@@ -76,7 +87,9 @@ class YaraAnalyzer:
         return {match.rule: [str(s) for s in match.strings] for match in matches}
 
     def get_matched_rules(self, file_path: Path) -> list[str]:
-        """Get names of rules that matched."""
+        """
+        Get names of rules that matched.
+        """
         return list(self.scan(file_path).keys())
 
     def analyze(self, file_path: Path) -> dict:
@@ -85,6 +98,7 @@ class YaraAnalyzer:
 
         Returns:
             Dict with threat_level, matched_rules, total_matches
+
         """
         matches = self.scan(file_path)
         matched_count = sum(len(strs) for strs in matches.values())

@@ -47,6 +47,7 @@ class SandboxResult:
             detector; 0 with trace on means the detector was armed but had
             nothing to watch, and callers must warn instead of claiming a
             behaviour-free run.
+
     """
 
     exit_code: int | None
@@ -59,17 +60,22 @@ class SandboxResult:
     output: str = ""
     trace: str = ""
     honeypots_planted: int = -1
+    # Process id of the launched sample (when the backend can report it),
+    # so UIs can show a live PID in the shared instance registry.
+    pid: int | None = None
 
 
 class SandboxLaunchError(RuntimeError):
-    """The sandbox backend failed to start; the target never ran."""
+    """
+    The sandbox backend failed to start; the target never ran.
+    """
 
 
 # The one trusted line shape in the captured output: the sandbox itself
 # appends it when the monitor kills the run. A sample fully controls
 # its own stdout, so anything matching this shape that arrives BEFORE
 # the sandbox's own marker is an impersonation attempt.
-KILL_MARKER = "[sandbox] signal: "
+KILL_MARKER = "[sandbox] signal:"
 
 
 def strip_kill_markers(output: str) -> str:
@@ -91,11 +97,16 @@ def strip_kill_markers(output: str) -> str:
     Returns:
         str: The output with every kill-marker line stripped; unchanged
             text (byte for byte) when no marker line is present.
+
     """
-    if not any(line.startswith(KILL_MARKER) for line in output.splitlines()):
+    if not any(line.lstrip().startswith(KILL_MARKER) for line in output.splitlines()):
         # Fast path: the common case (no impersonation attempt) must
         # not reflow the sample's bytes - splitlines/join would drop
         # the trailing newline and \r\n spellings.
         return output
-    kept = [line for line in output.splitlines() if not line.startswith(KILL_MARKER)]
+    kept = [
+        line
+        for line in output.splitlines()
+        if not line.lstrip().startswith(KILL_MARKER)
+    ]
     return "\n".join(kept)

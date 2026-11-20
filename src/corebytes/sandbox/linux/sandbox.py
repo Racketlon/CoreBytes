@@ -51,6 +51,7 @@ __all__ = ["SandboxResult", "LinuxSandbox", "DbusProxy"]
 class LinuxSandbox:
     """
     A sandbox for running Linux executables with bubblewrap.
+
     """
 
     def __init__(
@@ -67,6 +68,7 @@ class LinuxSandbox:
                 from the DetectOS platform by the sandbox handler. Tests
                 may pass their own; None keeps this direct construction
                 runnable with the platform's own handler.
+
         """
         self.config_folder = config_folder
         self.backend = "unset"
@@ -86,6 +88,7 @@ class LinuxSandbox:
     def check_folder_exists(self) -> None:
         """
         Checks if the configuration folder exists, creating it if it does not.
+
         """
         if not self.config_folder.exists():
             self.config_folder.mkdir(parents=True)
@@ -96,6 +99,7 @@ class LinuxSandbox:
         argv: list[str] | None = None,
         policy: Policy | None = None,
         trace_consumer: Callable[[str], None] | None = None,
+        pid_consumer: Callable[[int], None] | None = None,
     ) -> int:
         """
         Runs the sandbox for the specified file path, returning the exit code.
@@ -110,6 +114,7 @@ class LinuxSandbox:
         Returns:
             int: The exit code of the sandboxed program, or -1 when the
                 sandbox could not be started.
+
         """
         if not file_path.exists():
             raise FileNotFoundError(f"Executable {file_path} not found")
@@ -122,7 +127,13 @@ class LinuxSandbox:
             policy = resolve_policy(file_path, self.config_folder)
 
         try:
-            result = self.run(file_path, argv, policy, trace_consumer=trace_consumer)
+            result = self.run(
+                file_path,
+                argv,
+                policy,
+                trace_consumer=trace_consumer,
+                pid_consumer=pid_consumer,
+            )
         except (SandboxLaunchError, RuntimeError) as error:
             print(f"[sandbox] {error}")
             self.last_output = ""
@@ -147,6 +158,7 @@ class LinuxSandbox:
         argv: list[str] | None = None,
         policy: Policy | None = None,
         trace_consumer: Callable[[str], None] | None = None,
+        pid_consumer: Callable[[int], None] | None = None,
     ) -> SandboxResult:
         """
         Run a program under a policy and return the full result.
@@ -175,6 +187,7 @@ class LinuxSandbox:
         Raises:
             FileNotFoundError: If the program does not exist.
             SandboxLaunchError: If the sandbox backend could not start.
+
         """
         if not file_path.exists():
             raise FileNotFoundError(f"Executable {file_path} not found")
@@ -261,6 +274,7 @@ class LinuxSandbox:
                 trace_w_fd,
                 trace_consumer,
                 honeypots_planted=honeypots,
+                pid_consumer=pid_consumer,
             )
         finally:
             if seccomp_fd >= 0:
@@ -282,6 +296,7 @@ class LinuxSandbox:
         trace_w_fd: int = -1,
         trace_consumer: Callable[[str], None] | None = None,
         honeypots_planted: int = -1,
+        pid_consumer: Callable[[int], None] | None = None,
     ) -> SandboxResult:
         """
         Spawn the prepared command and watch its whole process group.
@@ -308,11 +323,13 @@ class LinuxSandbox:
 
         Raises:
             SandboxLaunchError: If the backend could not be executed.
+
         """
         cgroup_used = limit_mechanism == "cgroup2"
         pass_descriptors = (seccomp_fd,) if seccomp_fd >= 0 else ()
         chunks: list[bytes] = []
         trace_chunks: list[bytes] = []
+        trace_lost = False
         # Trace chunks can end mid-line; the buffer holds the tail of the
         # last chunk so the consumer always sees complete lines.
         trace_partial: str = ""
@@ -346,6 +363,9 @@ class LinuxSandbox:
                     f"{backend} failed to exec: {error}"
                 ) from error
 
+            if pid_consumer is not None:
+                pid_consumer(process.pid)
+
             # The parent holds its own copy of the trace pipe's write
             # end; it must be dropped before the reader can ever see
             # EOF, otherwise a finished child would still look writable.
@@ -376,6 +396,12 @@ class LinuxSandbox:
                     chunk = os.read(source, 8192)
                     if not chunk:
                         # EOF: this stream gave everything it had.
+                        if source == trace_r_fd:
+                            # The tracer died before the run finished. From
+                            # here on no syscall is observed, so a "clean"
+                            # verdict would be indistinguishable from no
+                            # monitoring at all.
+                            trace_lost = True
                         watched.remove(source)
                         continue
                     if source == descriptor:
@@ -434,6 +460,15 @@ class LinuxSandbox:
             # reason - known only to the sandbox itself - is appended
             # as the single trusted marker the verdict layer reads.
             output = strip_kill_markers(output)
+            if trace_lost or (
+                policy.trace and not trace_chunks and code not in (0, None)
+            ):
+                # Trusted runtime event: the sample must never turn a lost
+                # tracer into a clean verdict.
+                output += (
+                    "\n[sandbox] signal: monitoring lost before sample exit; "
+                    "verdict is inconclusive\n"
+                )
             if stop_reason is not None:
                 # The kill reason is noted in the visible output stream
                 # itself: a chatty strace run scrolls evidence out of
@@ -482,6 +517,7 @@ class LinuxSandbox:
             )
 
         return SandboxResult(
+            pid=process.pid,
             exit_code=code,
             timed_out=timed_out,
             duration_seconds=round(duration, 3),
@@ -525,6 +561,7 @@ def _emit_trace_chunk(
 
     Returns:
         str: The still-incomplete tail the next chunk will complete.
+
     """
     if trace_consumer is None:
         return trace_partial
@@ -555,6 +592,7 @@ def _build_command(
 
     Returns:
         list[str]: The complete command ready to spawn.
+
     """
     return backends.build_bwrap_command(
         policy,
@@ -577,6 +615,7 @@ def _resolve_backend() -> str:
 
     Raises:
         RuntimeError: If bubblewrap is not installed.
+
     """
     if shutil.which("bwrap"):
         return "bwrap"
@@ -589,6 +628,7 @@ def _remove_file(path: str) -> None:
 
     Args:
         path (str): The file to remove.
+
     """
     try:
         os.unlink(path)
@@ -606,6 +646,7 @@ def _kill_process_group(process: subprocess.Popen) -> None:
 
     Args:
         process (subprocess.Popen): The process whose group to kill.
+
     """
     for signal_id in (signal.SIGTERM, signal.SIGKILL):
         try:
@@ -632,6 +673,7 @@ class DbusProxy:
         process: The running xdg-dbus-proxy process.
         socket: Path of the filtered socket inside the temp folder.
         folder: The temporary folder holding the socket.
+
     """
 
     process: subprocess.Popen
@@ -641,6 +683,7 @@ class DbusProxy:
     def stop(self) -> None:
         """
         Stop the proxy and remove its temporary folder.
+
         """
         try:
             self.process.terminate()
@@ -659,6 +702,7 @@ def _start_dbus_proxy(policy: Policy) -> DbusProxy | None:
 
     Returns:
         DbusProxy | None: The running proxy, or None when it cannot start.
+
     """
     proxy = shutil.which("xdg-dbus-proxy")
     bus_address = os.environ.get("DBUS_SESSION_BUS_ADDRESS")

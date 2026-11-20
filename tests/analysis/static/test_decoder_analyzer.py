@@ -1,6 +1,5 @@
 """
 Tests for Decoder Analyzer
-
 We test that DecoderAnalyzer runs all 3 decoders and returns a dict
 of results. UnicornDecoder should only run when triggered by flags
 or sufficient length.
@@ -10,7 +9,9 @@ from corebytes.analysis.static.decoder_analyzer import DecoderAnalyzer
 
 
 class TestDecoderAnalyzer:
-    """Tests for the DecoderAnalyzer decode method."""
+    """
+    Tests for the DecoderAnalyzer decode method.
+    """
 
     def test_decode_math_only(self):
         """

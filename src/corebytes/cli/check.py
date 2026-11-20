@@ -47,6 +47,7 @@ def _tail_lines(path: Path, count: int = REPORT_TAIL_LINES) -> list[str]:
         list[str]: The up-to-``count`` final lines, decoded with
         replacement characters so a torn multi-byte write cannot crash
         the report; an empty list when the file is missing or empty.
+
     """
     if not path.is_file():
         return []
@@ -85,6 +86,7 @@ def _count_trace_events(path: Path) -> str:
         str: A compact human text - a plain count, "many (log >32 MB)"
         for oversized logs the report refuses to scan, or "none" when
         the log holds no strace stream (e.g. a launch failure).
+
     """
     if not path.is_file():
         return "none"
@@ -108,6 +110,7 @@ def _stop_reason(meta: dict) -> str:
     Returns:
         str: The monitor's verdict, the signal summary for a crash, or
         a dashes placeholder while the run is still going.
+
     """
     reason = meta.get("reason")
     if reason:
@@ -133,6 +136,7 @@ def _pick_instance(name: str | None) -> tuple[Path | None, dict | None]:
         tuple[Path | None, dict | None]: The instance's app folder and
         its loaded registry entry, or (None, None) when no instance
         matches.
+
     """
     if name:
         folder = app_folder(name, APPS_DIR)
@@ -170,6 +174,7 @@ def _last_update(path: Path) -> str:
 
     Returns:
         str: A seconds- or minutes-scale age, or "-" for a missing log.
+
     """
     if not path.is_file():
         return "-"
@@ -193,6 +198,7 @@ def check(app: str | None = None) -> int:
     Returns:
         int: 0 when a report was rendered, 1 when no instance (or no
         meta entry) matched.
+
     """
     folder, meta = _pick_instance(app)
     if folder is None or meta is None:

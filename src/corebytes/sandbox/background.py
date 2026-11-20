@@ -28,10 +28,14 @@ the log header.
 """
 
 import argparse
+import csv
 import json
 import os
+import shutil
+import signal
 import subprocess
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -39,7 +43,8 @@ from corebytes.config.configs import (
     SANDBOX_CONFIG_FOLDER,
     SANDBOX_INSTANCE_META_NAME,
 )
-from corebytes.config.constants import APPS_DIR, SIGNAL_NAME
+from corebytes.config.constants import APPS_DIR, SIGNAL_NAME, TERMINAL_STATUSES
+from corebytes.sandbox.windows.hidden import hidden_kwargs
 from corebytes.sandbox.linux.filesystem import sandbox_home
 from corebytes.sandbox.linux.policy import describe, resolve_policy
 from corebytes.sandbox.linux.sandbox import (
@@ -58,6 +63,7 @@ def meta_path(sample_name: str) -> Path:
 
     Returns:
         Path: <apps>/<sample_name>/meta.json.
+
     """
     return sandbox_home(sample_name) / SANDBOX_INSTANCE_META_NAME
 
@@ -79,6 +85,7 @@ def app_folder(name: str, root: Path | None = None) -> Path | None:
 
     Returns:
         Path | None: The contained folder, or None when the name escapes.
+
     """
     base = Path(root or APPS_DIR).resolve()
     candidate = (base / name).resolve()
@@ -104,6 +111,7 @@ def is_corebytes_worker(pid: int) -> bool:
     Returns:
         bool: False only when the process identity is readable and is not
             a CoreBytes worker.
+
     """
     if os.name != "posix":
         return True
@@ -122,6 +130,7 @@ def write_meta(path: Path, data: dict) -> None:
     A plain write_text invites `corebytes ps` to read a half-written
     file; tmp plus replace keeps the registry consistent even when the
     worker dies mid-update.
+
     """
     tmp = path.with_suffix(".json.tmp")
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -138,18 +147,38 @@ def pid_alive(pid: int | None) -> bool:
 
     Returns:
         bool: True when the process id is live.
+
     """
     if not pid:
         return False
     if os.name == "nt":
-        return (
-            subprocess.run(
-                ["tasklist", "/FI", f"PID eq {pid}"],
+        # tasklist exits 0 even when /FI matched nothing ("INFO: No
+        # tasks are running..."), so the return code cannot decide
+        # liveness. Ask for CSV without a header and look for a row
+        # whose PID column equals the requested pid.
+        try:
+            completed = subprocess.run(
+                [
+                    "tasklist",
+                    "/FI",
+                    f"PID eq {pid}",
+                    "/FO",
+                    "CSV",
+                    "/NH",
+                ],
                 capture_output=True,
                 text=True,
-            ).returncode
-            == 0
-        )
+                **hidden_kwargs(),
+            )
+        except OSError:
+            return False
+        if completed.returncode != 0:
+            return False
+        for line in completed.stdout.splitlines():
+            columns = next(csv.reader([line]))
+            if len(columns) >= 2 and columns[1].strip() == str(pid):
+                return True
+        return False
     try:
         os.kill(pid, 0)
         return True
@@ -168,6 +197,7 @@ def status_of(result: SandboxResult) -> str:
 
     Returns:
         str: "stopped", "timedout", "completed" or "failed".
+
     """
     if result.stopped:
         return "stopped"
@@ -189,6 +219,7 @@ def stop_reason(result: SandboxResult) -> str | None:
 
     Returns:
         str | None: The monitor reason, or None for a normal run.
+
     """
     for line in result.output.splitlines():
         if line.startswith("[sandbox] signal: "):
@@ -211,6 +242,7 @@ def exit_summary(exit_code: int | None) -> str | None:
 
     Returns:
         str | None: The human text for a signal death, else None.
+
     """
     if exit_code is None:
         return None
@@ -224,6 +256,213 @@ def exit_summary(exit_code: int | None) -> str | None:
     return f"{action} by signal {abs(number)} ({name})"
 
 
+def load_instances(root: Path | None = None) -> list[tuple[str, dict]]:
+    """
+    Read every registry entry shared by the CLI `ps` table and the GUI tab.
+
+    Args:
+        root (Path | None): Registry root; defaults to ``APPS_DIR``.
+
+    Returns:
+        list[tuple[str, dict]]: (app folder name, meta) pairs, newest first.
+
+    """
+    base = Path(root or APPS_DIR)
+    entries: list[tuple[str, dict]] = []
+    if not base.exists():
+        return entries
+    for folder in base.iterdir():
+        if not folder.is_dir():
+            continue
+        try:
+            meta = json.loads((folder / SANDBOX_INSTANCE_META_NAME).read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(meta, dict):
+            entries.append((folder.name, meta))
+    entries.sort(key=lambda item: str(item[1].get("started_at", "")), reverse=True)
+    return entries
+
+
+def effective_status(meta: dict, alive=None) -> str:
+    """
+    Reconcile a stored status with the liveness of its recorded PID.
+
+    Args:
+        meta (dict): One registry entry.
+        alive (Callable | None): Optional liveness probe (tests inject one).
+
+    Returns:
+        str: The state both UIs show ("lost" for a dead running worker).
+
+    """
+    status = str(meta.get("status", "lost"))
+    if status in ("starting", "running"):
+        return status if (alive or pid_alive)(meta.get("pid")) else "lost"
+    return status
+
+
+def reason_text(meta: dict) -> str:
+    """
+    Build the exit / stop reason line shown by both UIs.
+
+    Args:
+        meta (dict): One registry entry.
+
+    Returns:
+        str: Monitor verdict, signal summary, or a dashes placeholder.
+
+    """
+    reason = meta.get("reason")
+    if reason:
+        return str(reason)
+    exit_code = meta.get("exit_code")
+    if exit_code is not None:
+        return exit_summary(exit_code) or str(exit_code)
+    if meta.get("status") == "timedout":
+        return "killed by policy timeout"
+    return "-"
+
+
+def elapsed_text(meta: dict) -> str:
+    """
+    Render a registry entry's duration the same way in both UIs.
+
+    Args:
+        meta (dict): One registry entry.
+
+    Returns:
+        str: Seconds for finished runs, "(running)" for live ones.
+
+    """
+    duration = meta.get("duration")
+    if duration is not None:
+        return f"{duration:.1f}s"
+    started = meta.get("started_at")
+    if not started:
+        return "-"
+    try:
+        seconds = max(
+            0, (datetime.now(UTC) - datetime.fromisoformat(started)).total_seconds()
+        )
+    except ValueError:
+        return "-"
+    return f"{seconds:.0f}s (running)"
+
+
+def terminate_instance(
+    name: str,
+    *,
+    allow_gui: bool = False,
+    root: Path | None = None,
+    alive=None,
+    worker_check=None,
+) -> int:
+    """
+    Stop one registry instance by app name (shared CLI/GUI action).
+
+    A stored PID is only signalled after its identity is checked; a planted
+    meta.json must never let a user kill an unrelated process. GUI-detonated
+    runs are explicitly tagged and may opt in with ``allow_gui``.
+
+    Args:
+        name (str): App folder name from `ps` / Processes.
+        allow_gui (bool): Accept entries whose source is "gui".
+
+    Returns:
+        int: 0 on success, 1 on failure.
+
+    """
+    folder = app_folder(name, Path(root or APPS_DIR))
+    is_alive = alive or pid_alive
+    is_worker = worker_check or is_corebytes_worker
+    if folder is None:
+        return 1
+    meta = _read_meta(folder)
+    if not meta:
+        return 1  # no registered instance to act on
+    pid = meta.get("pid")
+    if is_alive(pid):
+        # Only signal a process whose identity we verified; a planted meta
+        # must never let a user kill an unrelated live process.
+        if not is_worker(pid) and not (allow_gui and meta.get("source") == "gui"):
+            return 1
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            return 1
+        for _ in range(10):
+            if not is_alive(pid):
+                break
+            time.sleep(0.05)
+        if is_alive(pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                return 1
+    # Even when the PID is already gone (the app was closed normally), the
+    # bookkeeping must still reach a terminal state or cleanup keeps the
+    # folder forever.
+    meta["status"] = "stopped"
+    meta["reason"] = "stopped by user"
+    try:
+        write_meta(folder / SANDBOX_INSTANCE_META_NAME, meta)
+    except OSError:
+        return 1
+    return 0
+
+
+def _read_meta(folder: Path) -> dict:
+    """
+    Return one folder's registry entry, or an empty dict when unreadable.
+    """
+    try:
+        return json.loads((folder / SANDBOX_INSTANCE_META_NAME).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def cleanup_instances(root: Path | None = None) -> tuple[list[str], list[str]]:
+    """
+    Remove finished instance folders (shared CLI/GUI action).
+
+    Args:
+        root (Path | None): Registry root; defaults to ``APPS_DIR``.
+
+    Returns:
+        tuple[list[str], list[str]]: Removed and failed app names.
+
+    """
+    base = Path(root or APPS_DIR)
+    removed: list[str] = []
+    failed: list[str] = []
+    if not base.exists():
+        return removed, failed
+    for folder in base.iterdir():
+        if not folder.is_dir():
+            continue
+        meta = _read_meta(folder)
+        status = meta.get("status")
+        if status not in TERMINAL_STATUSES:
+            # "lost" is often only a *derived* status: the app was closed
+            # normally, its PID is dead, but the file still says "running".
+            # Only reconcile entries that actually have a PID - an entry
+            # without one is still starting up and must be left alone.
+            if (
+                meta.get("pid")
+                and effective_status(meta, alive=pid_alive) not in TERMINAL_STATUSES
+            ):
+                continue
+            if not meta.get("pid"):
+                continue
+        try:
+            shutil.rmtree(folder)
+            removed.append(meta.get("app") or folder.name)
+        except OSError:
+            failed.append(meta.get("app") or folder.name)
+    return removed, failed
+
+
 def build_worker_parser() -> argparse.ArgumentParser:
     """
     Build the background worker's argument parser.
@@ -231,6 +470,7 @@ def build_worker_parser() -> argparse.ArgumentParser:
     Returns:
         argparse.ArgumentParser: The worker's own options plus positional
         sample arguments after the standard -- separator.
+
     """
     parser = argparse.ArgumentParser(
         prog="python -m corebytes.sandbox.background",
@@ -286,6 +526,7 @@ def run_worker(argv: list[str] | None = None) -> int:
     Returns:
         int: 0 when the run completed the worker lifecycle, 1 when the
             sandbox itself failed to start.
+
     """
     args = build_worker_parser().parse_args(argv)
     file = Path(args.file)
@@ -296,6 +537,9 @@ def run_worker(argv: list[str] | None = None) -> int:
     policy_name = "unknown"
 
     def update_meta(**fields) -> None:
+        """
+        Merge fields into the worker meta.json (atomic write).
+        """
         meta = {
             "status": "starting",
             "pid": os.getpid(),
@@ -350,6 +594,9 @@ def run_worker(argv: list[str] | None = None) -> int:
         handle.flush()
 
         def emit_trace(line: str) -> None:
+            """
+            Append one strace line to the background run log.
+            """
             handle.write(f"[strace] {line}\n")
             handle.flush()
 

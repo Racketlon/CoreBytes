@@ -1,6 +1,5 @@
 """
 Tests for the Sandbox Policy module.
-
 We test that the built-in policies carry the right settings for each
 intent, that a detonate policy exposes only the sample folder, that a
 TOML file loads into a valid policy and that invalid input is rejected.
@@ -185,10 +184,14 @@ class TestDescribePolicy:
 
 
 class TestResolvePolicy:
-    """Tests for the per-file policy resolution."""
+    """
+    Tests for the per-file policy resolution.
+    """
 
     def test_companion_toml_wins(self, tmp_path):
-        """A TOML named after the file stem replaces the detonate default."""
+        """
+        A TOML named after the file stem replaces the detonate default.
+        """
         sample = tmp_path / "python"
         sample.write_bytes(b"x")
         config = tmp_path / "policies"
@@ -197,13 +200,16 @@ class TestResolvePolicy:
             'name = "python-backend"\nintent = "app"\n'
             'fs_read = ["/var/www/html"]\nfs_write = ["/var/www/html/uploads"]\n'
         )
+        (config / "python.trusted").write_text("trusted by user configuration\n")
         policy = resolve_policy(sample, config)
         assert policy.name == "python-backend"
         assert policy.fs_read == ["/var/www/html"]
         assert policy.fs_write == ["/var/www/html/uploads"]
 
     def test_without_companion_the_detonate_default_applies(self, tmp_path):
-        """No companion TOML means the hard detonate default."""
+        """
+        No companion TOML means the hard detonate default.
+        """
         sample = tmp_path / "plain"
         sample.write_bytes(b"x")
         config = tmp_path / "policies"
@@ -226,7 +232,8 @@ class TestResolvePolicy:
         (config / "backend.toml").write_text(
             'name = "backend"\nintent = "detonate"\nfs_read = ["/var/keys"]\n'
         )
-        policy = resolve_policy(sample, config).expand()
+        (config / "backend.trusted").write_text("trusted by user configuration\n")
+        policy = resolve_policy(sample, config, trusted=True).expand()
         assert str(tmp_path.resolve()) in policy.fs_read
         assert "/var/keys" in policy.fs_read
 
@@ -241,11 +248,14 @@ class TestResolvePolicy:
         (config / "backend.toml").write_text(
             'name = "backend"\nintent = "app"\nfs_read = ["/var/www/html"]\n'
         )
-        policy = resolve_policy(sample, config).expand()
+        (config / "backend.trusted").write_text("trusted by user configuration\n")
+        policy = resolve_policy(sample, config, trusted=True).expand()
         assert policy.fs_read == ["/var/www/html"]
 
     def test_scope_limitation_leaves_outsider_paths_unknown(self, tmp_path):
-        """Paths outside the policy scope are simply not mounted."""
+        """
+        Paths outside the policy scope are simply not mounted.
+        """
         sample = tmp_path / "backend"
         sample.write_bytes(b"x")
         config = tmp_path / "policies"
@@ -253,15 +263,20 @@ class TestResolvePolicy:
         (config / "backend.toml").write_text(
             'name = "backend"\nintent = "app"\nfs_read = ["/var/www/html"]\n'
         )
-        policy = resolve_policy(sample, config).expand()
+        (config / "backend.trusted").write_text("trusted by user configuration\n")
+        policy = resolve_policy(sample, config, trusted=True).expand()
         assert "secret-dir" not in policy.fs_read[0]
 
 
 class TestSavePolicy:
-    """Tests for the TOML generator and the checked save round trip."""
+    """
+    Tests for the TOML generator and the checked save round trip.
+    """
 
     def test_generated_toml_is_a_valid_policy_file(self, tmp_path):
-        """A generated file loads back into the identical policy."""
+        """
+        A generated file loads back into the identical policy.
+        """
         from corebytes.sandbox.linux.policy import policy_to_toml, save_policy
 
         policy = default_policy("browser", name="cap-web")
@@ -272,7 +287,9 @@ class TestSavePolicy:
         assert load_policy(saved) == policy
 
     def test_trace_flag_survives_the_save_round_trip(self, tmp_path):
-        """trace must be written out, or the round trip contradicts itself."""
+        """
+        trace must be written out, or the round trip contradicts itself.
+        """
         from corebytes.sandbox.linux.policy import policy_to_toml, save_policy
 
         policy = default_policy("detonate", name="traced")
@@ -310,7 +327,9 @@ class TestSavePolicy:
         assert raw["fs_read"] == ['we"ird']
 
     def test_save_rejects_a_broken_policy_without_leaving_a_file(self, tmp_path):
-        """A policy that would not load back leaves no TOML behind."""
+        """
+        A policy that would not load back leaves no TOML behind.
+        """
         from corebytes.sandbox.linux.policy import save_policy
 
         policy = default_policy("detonate")
@@ -321,3 +340,26 @@ class TestSavePolicy:
         assert list(tmp_path.iterdir()) == [] or all(
             not item.name.endswith(".toml") for item in tmp_path.iterdir()
         )
+
+
+def test_companion_cannot_relax_analysis_policy(tmp_path):
+    """
+    A companion TOML cannot relax confinement without a trusted marker.
+    """
+    from corebytes.sandbox.linux.policy import resolve_policy
+
+    sample = tmp_path / "sample"
+    sample.write_bytes(b"x")
+    (tmp_path / "sample.toml").write_text(
+        'name = "sample"\n'
+        'intent = "browser"\n'
+        'network = "host"\n'
+        'home_mode = "persistent"\n'
+        "gui = true\n",
+        encoding="utf-8",
+    )
+    policy = resolve_policy(sample, tmp_path)
+    assert policy.intent == "detonate"
+    assert policy.network == "none"
+    assert policy.home_mode == "tmpfs"
+    assert policy.gui is False

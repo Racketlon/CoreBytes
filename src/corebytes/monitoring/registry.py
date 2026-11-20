@@ -1,4 +1,5 @@
-"""Per-platform detector discovery for the runtime monitoring package.
+"""
+Per-platform detector discovery for the runtime monitoring package.
 
 The registry is the glue that lets contributors add an operating system by
 creating a folder and never touching shared code:
@@ -58,6 +59,7 @@ def available_platforms() -> list[str]:
     Returns:
         list[str]: Lowercase platform folder names (e.g. ["linux",
             "windows"]), sorted for stable output.
+
     """
     names = sorted(
         module_name
@@ -109,6 +111,7 @@ def detectors_for_platform(
     Raises:
         KeyError: If no platform folder with this name exists in
             corebytes/monitoring/.
+
     """
     if platform not in available_platforms():
         raise KeyError(
@@ -137,5 +140,6 @@ def handler_for_platform(platform: str, intent: str = "detonate") -> MonitorHand
 
     Raises:
         KeyError: If the platform folder does not exist.
+
     """
     return MonitorHandler(list(detectors_for_platform(platform, intent)))

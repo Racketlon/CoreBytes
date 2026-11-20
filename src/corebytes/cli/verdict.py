@@ -14,6 +14,7 @@ import re
 from pathlib import Path
 
 from corebytes.ai.ai import short_verdict
+from corebytes.sandbox.result import KILL_MARKER
 from corebytes.config.configs import (
     AI_DISCLAIMER,
     IOC_ENDPOINT_PATTERN,
@@ -51,6 +52,7 @@ def wanted_stages(args) -> set[str]:
 
     Returns:
         set[str]: The stage names a cached entry must cover.
+
     """
     wanted = {"static"}
     if not args.no_vt:
@@ -69,12 +71,51 @@ def summary_line(result) -> str | None:
 
     Returns:
         str | None: The first line, or None when there is no result.
+
     """
     if result is None:
         return None
     if isinstance(result, list):
         return str(result[0]) if result else None
     return str(result)
+
+
+def _osint_has_hit(osint_result) -> bool:
+    """
+    Tell whether a VirusTotal stage result actually reports a detection.
+
+    A length test ("more than one line") used to flag clean files on a
+    rate-limit/error response. This checks the value instead: the GUI engine
+    returns ``["Clean"]``/``["Unknown or Unseen"]``/``["No Internet"]``/
+    ``["Error", msg]`` or ``[label, category]`` for a real detection, while
+    the CLI (ai=True) returns a stats dict first.
+
+    Args:
+        osint_result: The OSINT stage result.
+
+    Returns:
+        bool: True when the result carries a real detection.
+
+    """
+    if isinstance(osint_result, str):
+        osint_result = [osint_result]
+    if not isinstance(osint_result, (list, tuple)) or not osint_result:
+        return False
+    first = osint_result[0]
+    if isinstance(first, dict):
+        return osint_statement(osint_result) is not None
+    text = str(first).strip().lower()
+    if not text:
+        return False
+    clean = (
+        "clean",
+        "unknown or unseen",
+        "no internet",
+        "error",
+        "skipped",
+        "not analyzed",
+    )
+    return not any(text.startswith(prefix) for prefix in clean)
 
 
 def required_verdict(
@@ -99,9 +140,10 @@ def required_verdict(
 
     Returns:
         str: The verdict sentence, never left to the model.
+
     """
     hits: list[str] = []
-    if len(osint_result or []) > 1:
+    if _osint_has_hit(osint_result):
         hits.append("VirusTotal")
     if _YARA_MALICIOUS.search(str(static_result)):
         hits.append("YARA")
@@ -115,7 +157,20 @@ def required_verdict(
     verdict = re.search(r"Verdict:\s*(.+?)(?:\s+Signatures:|$)", ha)
     if verdict:
         text = verdict.group(1).strip().lower()
-        if text and text not in ("none", "no specific threat", "undetected"):
+        # Only an explicit malicious/suspicious verdict counts. "whitelisted",
+        # "unknown", timeouts and API errors are not evidence of malice; the
+        # old allowlist treated everything outside three strings as a hit and
+        # falsely flagged clean files (e.g. chrome.exe, Verdict: whitelisted).
+        clean = {
+            "none",
+            "no specific threat",
+            "undetected",
+            "whitelisted",
+            "unknown",
+            "clean",
+            "",
+        }
+        if text not in clean:
             hits.append("Hybrid Analysis")
 
     if not hits:
@@ -156,6 +211,7 @@ def apply_required_verdict(
 
     Returns:
         str: The short verdict with the required sentence attached.
+
     """
     needs_removal_of_model_prose = bool(required) and not required.startswith(
         "You may run"
@@ -174,6 +230,9 @@ def apply_required_verdict(
         body = body[: body.index(AI_DISCLAIMER)]
     body = body.strip()
     forgets_file = bool(name) and name not in body
+    # A file name is untrusted input; quote it so an injected instruction in a
+    # name can never appear as prose in the trusted verdict panel.
+    safe_name = repr(name) if name else None
     if needs_removal_of_model_prose:
         # A flagged file: evidence replaces the model's story entirely,
         # which otherwise tends to contradict the scanners ("nothing
@@ -181,17 +240,17 @@ def apply_required_verdict(
         # sentence itself still arrives appended below.
         if findings:
             body = (
-                f"The file {name} {_join_behaviour(findings)}."
+                f"The file {safe_name} {_join_behaviour(findings)}."
                 if name
                 else _join_behaviour(findings) + "."
             )
         else:
-            body = f"The file {name} was flagged by the scanners." if name else ""
+            body = f"The file {safe_name} was flagged by the scanners." if name else ""
     elif forgets_file:
         if findings:
-            body = f"The file {name} {_join_behaviour(findings)}."
+            body = f"The file {safe_name} {_join_behaviour(findings)}."
         else:
-            body = f"The file {name} was checked and nothing dangerous was found."
+            body = f"The file {safe_name} was checked and nothing dangerous was found."
     return short_verdict(f"{body} {required}".strip(), with_disclaimer=with_disclaimer)
 
 
@@ -219,6 +278,7 @@ def brief_for_short(
 
     Returns:
         str: The fact list handed to the model.
+
     """
     text = str(static_result)
     try:
@@ -226,7 +286,7 @@ def brief_for_short(
     except OSError:
         size_line = "File size: unknown"
     lines = [
-        f"File name: {path.name}",
+        f"File name: {path.name!r}",
         size_line,
     ]
     if required and required.startswith("I suggest"):
@@ -311,6 +371,7 @@ def osint_statement(osint_result) -> str | None:
     Returns:
         str | None: "VirusTotal flagged this file as malicious (20 of
             64 engines detected it; suggested label: ...)" or None.
+
     """
     if (
         not isinstance(osint_result, list)
@@ -320,6 +381,9 @@ def osint_statement(osint_result) -> str | None:
         return None
 
     def _count(key: str) -> int:
+        """
+        Read one detection count from the stats dict, defaulting to 0.
+        """
         try:
             return int(osint_result[0].get(key, 0))
         except (TypeError, ValueError):
@@ -352,6 +416,7 @@ def static_summary(result) -> tuple[int, list[str]]:
 
     Returns:
         tuple[int, list[str]]: The finding count and the panel titles.
+
     """
     if isinstance(result, list):
         titles = []
@@ -390,6 +455,7 @@ def display_static_finding(text: str) -> str:
 
     Returns:
         str: The finding, either unchanged or with the indicators collapsed.
+
     """
     if any(prefix in text.split("\n", 1)[0] for prefix in IOC_NOISE_SECTION_PREFIXES):
         return _collapse_indicators(text)
@@ -397,6 +463,34 @@ def display_static_finding(text: str) -> str:
     if ips is None or _count_items(ips.group(1)) <= IOC_FP_IP_THRESHOLD:
         return text
     return _collapse_indicators(text)
+
+
+# Markers about the run itself, not about what the sample did. A user
+# stopping a run or a lost tracer appends one of these; treating them as
+# behaviour findings turned a harmless "monitoring lost" stop into a
+# "flagged by scanners" verdict with fabricated AI prose.
+INCONCLUSIVE_REASONS = (
+    "monitoring lost",
+    "verdict is inconclusive",
+)
+
+
+def sandbox_inconclusive(output: str | None) -> bool:
+    """
+    Tell whether a run ended because monitoring was lost, not by behaviour.
+
+    Args:
+        output (str | None): The captured sandbox output.
+
+    Returns:
+        bool: True when the trusted marker reports an inconclusive run.
+
+    """
+    return any(
+        marker in line.lower()
+        for line in str(output or "").splitlines()
+        for marker in INCONCLUSIVE_REASONS
+    )
 
 
 def sandbox_evidence(output: str | None) -> list[str]:
@@ -409,23 +503,34 @@ def sandbox_evidence(output: str | None) -> list[str]:
     sample chose to print can never itself become a finding — a claim
     in the output stream is exactly the thing a sample can fake.
 
+    Inconclusive markers (a lost tracer or a user stop) are not behaviour
+    and are excluded from findings; callers use :func:`sandbox_inconclusive`
+    to report that case without flagging the file as malicious.
+
     Args:
         output (str | None): The captured sandbox output.
 
     Returns:
         list[str]: One sentence per distinct behaviour that was seen.
+
     """
     findings: list[str] = []
     for line in str(output or "").splitlines():
-        if line.startswith("[sandbox] signal:"):
+        if line.startswith(KILL_MARKER):
             reason = line.split(":", 1)[1].strip()
-            if reason and reason not in findings:
+            if (
+                reason
+                and reason not in findings
+                and not any(marker in reason.lower() for marker in INCONCLUSIVE_REASONS)
+            ):
                 findings.append(reason)
     return findings
 
 
 def _collapse_indicators(text: str) -> str:
-    """Replace an ``IOCResult(...)`` block with a one-line count summary."""
+    """
+    Replace an ``IOCResult(...)`` block with a one-line count summary.
+    """
     start = text.find("IOCResult(")
     if start == -1:
         return text
@@ -448,22 +553,30 @@ def _collapse_indicators(text: str) -> str:
 
 
 def _count_items(body: str) -> int:
-    """Number of quoted values (falling back to bare integers) in a list body."""
+    """
+    Number of quoted values (falling back to bare integers) in a list body.
+    """
     quoted = re.findall(r"'([^']*)'", body)
     return len(quoted) if quoted else len(re.findall(r"\b\d+\b", body))
 
 
 def _matching_paren(text: str, start: int) -> int:
-    """Index just past the ``)`` matching the ``(`` at ``start`` (-1 if none)."""
+    """
+    Index just past the ``)`` matching the ``(`` at ``start`` (-1 if none).
+    """
     depth = 0
     quote = ""
     i = start
     while i < len(text):
         ch = text[i]
+        # A backslash escapes the next character whether or not we are
+        # inside a quote. Handling it only inside quotes let a stray \'
+        # open a phantom quote and desynchronise the tracker, so the real
+        # closing ')' was never found (the finding stayed unsuppressed).
+        if ch == "\\":
+            i += 2
+            continue
         if quote:
-            if ch == "\\":
-                i += 2
-                continue
             if ch == quote:
                 quote = ""
         elif ch in "'\"":
@@ -479,7 +592,9 @@ def _matching_paren(text: str, start: int) -> int:
 
 
 def _ioc_values(text: str, field: str, limit: int = 5) -> list[str]:
-    """Collect up to ``limit`` distinct values of one indicator field."""
+    """
+    Collect up to ``limit`` distinct values of one indicator field.
+    """
     values: list[str] = []
     for name, body in _IOC_FIELD.findall(text):
         if name != field:
@@ -494,7 +609,9 @@ def _ioc_values(text: str, field: str, limit: int = 5) -> list[str]:
 
 
 def _one_line(text: str | None, limit: int | None = None) -> str | None:
-    """Keep a stage verdict on one short line."""
+    """
+    Keep a stage verdict on one short line.
+    """
     if limit is None:
         limit = IOC_SHORT_VERDICT_LINE_LIMIT
     if not text:
@@ -506,7 +623,9 @@ def _one_line(text: str | None, limit: int | None = None) -> str | None:
 
 
 def _join_behaviour(findings: list[str]) -> str:
-    """Turn ['tried to X', 'installed Y'] into 'tried to X and installed Y'."""
+    """
+    Turn ['tried to X', 'installed Y'] into 'tried to X and installed Y'.
+    """
     if len(findings) == 1:
         return findings[0]
     return ", ".join(findings[:-1]) + " and " + findings[-1]

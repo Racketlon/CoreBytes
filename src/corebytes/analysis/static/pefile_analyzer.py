@@ -29,6 +29,7 @@ class SectionInfo:
         raw_offset: File offset where section data begins
         is_executable: Whether section has executable permission
         is_encoded: Whether section appears to be encoded (entropy > 5.0)
+
     """
 
     name: str
@@ -53,6 +54,7 @@ class PEFileAnalyzer:
         sections = analyzer.get_all_sections()
         high_entropy = analyzer.get_high_entropy_sections()
         shellcode = analyzer.extract_section(".sddm")
+
     """
 
     def __init__(self, file_path: Path = Path("None")) -> None:
@@ -61,6 +63,7 @@ class PEFileAnalyzer:
 
         Args:
             file_path (Path): Path to the PE file
+
         """
         self.file_path = file_path
         self.pe: pefile.PE | None = None
@@ -73,6 +76,7 @@ class PEFileAnalyzer:
 
         Calculates entropy for each section and determines if sections
         are executable or appear to be encoded.
+
         """
         self.pe = pefile.PE(self.file_path)
 
@@ -115,6 +119,7 @@ class PEFileAnalyzer:
 
         Returns:
             Dictionary mapping section names to SectionInfo objects
+
         """
         if not self.pe:
             self.parse()
@@ -131,6 +136,7 @@ class PEFileAnalyzer:
 
         Returns:
             Dictionary mapping section names to SectionInfo objects
+
         """
         if not self.pe:
             self.parse()
@@ -150,6 +156,7 @@ class PEFileAnalyzer:
 
         Returns:
             Raw bytes of the section, or None if not found
+
         """
         if not self.pe:
             self.parse()
@@ -165,6 +172,7 @@ class PEFileAnalyzer:
 
         Returns:
             List of section names
+
         """
         if not self.pe:
             self.parse()
@@ -180,6 +188,7 @@ class PEFileAnalyzer:
 
         Returns:
             SectionInfo object, or None if not found
+
         """
         if not self.pe:
             self.parse()

@@ -37,6 +37,7 @@ build-backend = "setuptools.build_meta"
 [dependency-groups]
 dev = [
     "pyinstaller>=6.22.3",
+    "pyside6>=6.11.0",
 ]
 
 [tool.setuptools]
@@ -48,6 +49,7 @@ where = ["src"]
 
 [project.scripts]
 corebytes = "corebytes.cli.main:main"
+corebytes-gui = "corebytes.gui.main:main_app"
 
 [tool.black]
 line-length = 88

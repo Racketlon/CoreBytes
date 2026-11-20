@@ -18,10 +18,13 @@ class DetectOS:
     Each supported OS has a set of keywords that are searched in a
     readable description string derived from the file header.  The
     first matching OS wins.
+
     """
 
     def __init__(self) -> None:
-        """Initialise the OS keyword dictionary."""
+        """
+        Initialise the OS keyword dictionary.
+        """
         self.os_detect_key = {
             "Windows": ["PE32+", "MS", "Windows", "MZ"],
             "Linux": ["ELF", "LSB", "shell", "Shebang"],
@@ -30,7 +33,9 @@ class DetectOS:
 
     @staticmethod
     def _header_description(file_path: Path) -> str:
-        """Return a diagnostic description from the file's magic bytes."""
+        """
+        Return a diagnostic description from the file's magic bytes.
+        """
         data = file_path.read_bytes()[:16]
         if data.startswith(b"\x7fELF"):
             bitness = "64-bit" if data[4:5] == b"\x02" else "32-bit"
@@ -55,6 +60,7 @@ class DetectOS:
             [os_name, None] or [os_name, magic_description] if ai=True.
             Returns ["Unknown", None] if no OS matched.
             Returns [None, None] on error (missing file, permissions).
+
         """
         file_path = Path(file_path).resolve()
         try:

@@ -1,6 +1,5 @@
 """
 Tests for the Sandbox Handler module.
-
 We test that the handler dispatches the platform sandbox from the OS
 name and reports the fallback code when no platform branch exists.
 """
@@ -33,13 +32,16 @@ class TestSandboxHandler:
         assert handler.sandbox.config_folder == SANDBOX_CONFIG_FOLDER
         assert handler.last_output == ""
 
-    def test_windows_bridges_to_the_box_sandbox(self):
+    def test_windows_bridges_to_the_box_sandbox(self, tmp_path):
         """
         The Windows PE branch dispatches into the Sandboxie runner.
         """
         handler = SandboxHandler("Windows")
         assert isinstance(handler.sandbox, WindowsSandbox)
         assert handler.sandbox.config_folder == SANDBOX_CONFIG_FOLDER
+        # A real companion policy in the user's config folder is none of this
+        # test's business; resolve from an empty folder instead.
+        handler.sandbox.config_folder = tmp_path
         # The Linux box's answer stays -1 here because this Linux host
         # has no Start.exe: the honest launch-failure bookkeeping.
         assert handler.run_sandbox(Path("/usr/bin/firefox")) == -1

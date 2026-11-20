@@ -1,6 +1,5 @@
 """
 Tests for the Linux Sandbox module.
-
 We test the sandbox setup and, when a backend is installed, run a real
 program to prove the fence holds: output is captured, a host secret stays
 invisible and the wall-clock timeout kills the program.
@@ -70,7 +69,6 @@ class TestLinuxSandboxRun:
     def test_host_home_secret_stays_invisible(self, tmp_path):
         """
         A file in the real home cannot be read by an untrusted detonate run.
-
         The detonate intent never gets the real user home: even a
         hand-edited persistent sheet keeps the private per-policy folder
         as its home, so the sample's blank life stays blank and host
@@ -111,7 +109,6 @@ class TestLinuxSandboxRun:
     def test_monitor_stops_a_misbehaving_program(self):
         """
         Behaviour the sample executes, not what it prints, ends the run.
-
         The sample renames a file inside its sandbox tmpfs to an
         encrypted-looking extension; the trace monitor kills long
         before the schedule timeout of 60 s.
@@ -142,7 +139,9 @@ class TestLinuxSandboxRun:
         assert "CRYPT" in result.trace
 
     def test_sample_output_reaches_the_user_without_trace_noise(self):
-        """With trace on, the user sees the sample's output, not strace lines."""
+        """
+        With trace on, the user sees the sample's output, not strace lines.
+        """
         policy = default_policy("detonate", name="clean-out")
         policy.timeout = 20
         sandbox = LinuxSandbox()
@@ -171,7 +170,6 @@ class TestLinuxSandboxRun:
     def test_relative_path_is_executed(self, tmp_path, monkeypatch):
         """
         A sample named "sample" or "./sample" runs exactly like an absolute one.
-
         execvp does not search the current directory and Path collapses
         "./x" to "x", so the binary handed to the backend must be absolute.
         This is the regression test for "bwrap: execvp calculator: No such

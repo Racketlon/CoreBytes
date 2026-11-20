@@ -36,6 +36,29 @@ optionally Ollama + the `gemma3:1b` model), and runs `corebytes --setup` to
 store your VirusTotal / Hybrid Analysis keys. Then open a new shell and run
 `corebytes`.
 
+### Desktop GUI
+
+A separate `corebytes-gui-installer.tar.gz` gives you the PySide6 desktop
+app. Unpack it beside its `install_corebytes_gui.sh` and run that script;
+it installs the bundled GUI into `~/.local/lib/corebytes/corebytes-gui`,
+symlinks `corebytes-gui` into `~/.local/bin`, and adds a desktop entry.
+
+**`corebytes-installer-all.tar.gz`** contains both bundles and one installer
+that asks whether to install the CLI, the GUI or both (recommended). For
+scripted installs set `COREKBYTES_INSTALL_MODE=cli|gui|both`; the mode is
+validated and the same shared state is used either way.
+
+On Windows the **MSI** installs both the GUI (`main.exe`, with Start Menu and
+Desktop shortcuts) and the terminal CLI (`corebytes.exe` + a `corebytes.cmd`
+shim on your PATH), plus the runtime bootstrap: Sandboxie-Plus, Sysmon with
+the CoreBytes config, Ollama and the `gemma3:1b` model. See
+[docs/gui/gui.md](docs/gui/gui.md) and
+[docs/workflows/full-trip-windows.md](docs/workflows/full-trip-windows.md).
+
+Both UIs are views over the same services: policies, profiles, the analysis
+cache and the background-instance registry are shared through `~/.corebytes`,
+so a run or a policy created in the CLI is visible in the GUI and vice versa.
+
 ### From source (developers)
 
 ```bash
@@ -58,7 +81,18 @@ uv run corebytes /path/to/malware.elf
 uv run corebytes sample.elf -- -v
 ```
 
-Useful flags: `--no-vt` / `--skip-osint` (skip VirusTotal), `--no-ha` / `--skip-dynamic` (skip Hybrid Analysis), `--no-cache`, `--long-ai` / `--verbose-ai`, `--policy` / `--show-policy` (sandbox policy editor), `--debug` (live syscall trace), `--log` (write the run transcript), `--background` / `-b` (detached run), `--ps` (list background instances), `--check` (instance status/evidence report), `--kill` (terminate instance), `--cleanup` (remove finished instances), and `--setup` (configure API keys). There is no automatic "yes" flag: the detonation always asks for confirmation, so a script cannot answer on its own. See the [Analysis Guide](docs/CoreBytes-Analysis-Guide.md) for the full how-to.
+Useful flags: `--no-vt` / `--skip-osint` (skip VirusTotal), `--no-ha` / `--skip-dynamic` (skip Hybrid Analysis), `--no-cache`, `--long-ai` / `--verbose-ai`, `--policy` / `--show-policy` (companion-policy editor), `--debug` (live syscall trace), `--log` (write the run transcript), `--background` / `-b` (detached run), `--ps` (list background instances), `--check` (instance status/evidence report), `--kill` (terminate instance), `--cleanup` (remove finished instances), and `--setup` (configure API keys).
+
+Profile and policy management: `--profiles` lists built-in and custom
+profiles, `--profile NAME` creates or edits a reusable profile, `--policies`
+lists per-app companion policies, `--delete-profile NAME` and
+`--delete-policy NAME` remove them, and `--cached` prints the shared analysis
+cache (file, SHA-256, stages, blocked flag) as a table. A **profile** is a
+reusable template; a **policy** is keyed to one app/file name (the `.trusted`
+marker distinguishes them). See [docs/sandbox/policy.md](docs/sandbox/policy.md).
+
+There is no automatic "yes" flag: the detonation always asks for confirmation,
+so a script cannot answer on its own. See the [Analysis Guide](docs/CoreBytes-Analysis-Guide.md) for the full how-to.
 
 ## Analysis Pipeline
 

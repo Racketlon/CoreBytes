@@ -1,6 +1,5 @@
 """
 Tests for the Seccomp Filter module.
-
 We test that libseccomp can be found, that the filter modes compile into
 a non-empty BPF program and that "off" and unknown modes behave as
 documented.

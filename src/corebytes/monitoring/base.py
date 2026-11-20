@@ -1,4 +1,6 @@
-"""Contracts every runtime monitor implements."""
+"""
+Contracts every runtime monitor implements.
+"""
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -18,6 +20,7 @@ class MonitorFinding:
         reason (str): Plain-language reason the user sees.
         matched (str): The exact output text that triggered the hit,
             useful for debugging a pattern that fires too often.
+
     """
 
     reason: str
@@ -33,6 +36,7 @@ class Monitor(ABC):
     no platform dependency, which are the properties that let new
     detectors (snort output, ETW output, ...) join without touching the
     sandbox.
+
     """
 
     @abstractmethod
@@ -47,4 +51,5 @@ class Monitor(ABC):
         Returns:
             MonitorFinding | None: The first finding the detector sees,
                 or None when the tail looks harmless.
+
         """

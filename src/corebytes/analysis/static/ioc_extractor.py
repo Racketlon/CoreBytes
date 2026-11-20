@@ -54,6 +54,7 @@ class IOCResult:
         file_paths: File paths from both platforms
                     (e.g., "C:\\Windows\\...", "/bin/sh")
         commands: Command-line invocations (e.g., "cmd /c calc.exe", "/bin/sh -c ...")
+
     """
 
     ips: list[str]
@@ -79,11 +80,13 @@ class IOCExtractor:
 
     Patterns are loaded from configs.py so tuning detection thresholds
     does not require modifying extraction logic.
+
     """
 
     def __init__(self) -> None:
         """
         Initialize the IOC extractor with precompiled regex patterns.
+
         """
         self._api_pattern_windows = re.compile(IOC_API_PREFIX_PATTERN_WINDOWS)
         self._api_pattern_linux = re.compile(IOC_API_PREFIX_PATTERN_LINUX)
@@ -111,6 +114,7 @@ class IOCExtractor:
           - 0x0f (x86 two-byte opcode prefix) — extremely common in code.
 
         These addresses are never used as C2 servers in practice.
+
         """
         if len(ip_bytes) != 4:
             return False
@@ -135,6 +139,7 @@ class IOCExtractor:
         ASCII-range port whose high byte is 0 is text noise, never a
         structure. This kills the debug-string impostors that survive
         below the false-positive threshold.
+
         """
         if not all(0x20 <= b <= 0x7E for b in ip_bytes):
             return False
@@ -156,6 +161,7 @@ class IOCExtractor:
 
         Returns:
             List of extracted printable strings
+
         """
         # Regex finds consecutive printable byte sequences (like `strings`
         # command).  A manual loop over ord() would need state tracking to
@@ -184,6 +190,7 @@ class IOCExtractor:
 
         Returns:
             List of dicts with ip, port, offset, and raw hex dump
+
         """
         found = []
         # \x02\x00 is AF_INET (2) in little-endian marks a sockaddr_in.
@@ -251,7 +258,9 @@ class IOCExtractor:
         return found
 
     def _filter_urls(self, string_list: list[str]) -> list[str]:
-        """Filter URLs (https?:// and www.) from printable strings."""
+        """
+        Filter URLs (https?:// and www.) from printable strings.
+        """
         urls = set()
         for s in string_list:
             for match in self._url_pattern.finditer(s):
@@ -264,6 +273,7 @@ class IOCExtractor:
 
         Excludes .dll/.exe/.sys suffixes so "kernel32.dll" is not
         flagged as a domain.
+
         """
         domains = set()
         for s in string_list:
@@ -279,6 +289,7 @@ class IOCExtractor:
 
         Uses re.finditer within each string to extract DLL names even
         when concatenated with other text.
+
         """
         dlls = set()
         for s in string_list:
@@ -291,6 +302,7 @@ class IOCExtractor:
         Filter API / syscall function names from printable strings.
 
         Matches both Windows (PascalCase) and Linux (lowercase) patterns.
+
         """
         apis = set()
         for s in string_list:
@@ -307,6 +319,7 @@ class IOCExtractor:
         Matches both Windows (drive-letter absolute) and Linux (/) path patterns.
         Scans raw bytes (not extracted strings) because path separators
         may appear differently in the printable string output.
+
         """
         paths = set()
         for match in re.finditer(self._file_path_pattern_windows, data):
@@ -322,6 +335,7 @@ class IOCExtractor:
         Matches both Windows (cmd, powershell, regsvr32, etc.) and Linux
         (/bin/sh, python, wget, curl, etc.) patterns.
         Strips trailing dots from null-terminated shellcode strings.
+
         """
         commands = set()
         for s in string_list:
@@ -344,6 +358,7 @@ class IOCExtractor:
 
         Returns:
             IOCResult with all found indicators, empty lists for none
+
         """
         if not data:
             return IOCResult([], [], [], [], [], [], [], [], [])
@@ -386,6 +401,7 @@ class IOCExtractor:
 
         Returns:
             IOCResult with the most indicators found
+
         """
         best: IOCResult | None = None
         best_count = -1

@@ -19,6 +19,7 @@ class BaseDecoder(ABC):
         2. Inherit from BaseDecoder
         3. Implement detect() and decode() methods
         4. The decoder will be auto-discovered by DecoderAnalyzer
+
     """
 
     name: str = "base_decoder"
@@ -37,6 +38,7 @@ class BaseDecoder(ABC):
 
         Returns:
             True if this decoder matches the shellcode format.
+
         """
         return len(shellcode) >= 16
 
@@ -51,4 +53,5 @@ class BaseDecoder(ABC):
         Returns:
             DecoderResult with decoded_data on success, or
             error_message describing what went wrong.
+
         """

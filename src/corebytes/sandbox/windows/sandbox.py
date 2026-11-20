@@ -26,6 +26,7 @@ from pathlib import Path
 from corebytes.config.configs import (
     SANDBOX_CONFIG_FOLDER,
     SANDBOXIE_LAUNCH_WINDOW_SECONDS,
+    SANDBOXIE_POLL_SECONDS,
 )
 from corebytes.config.constants import SANDBOXIE_KILL_EXIT_CODE
 from corebytes.monitoring import MonitorHandler, handler_for_platform
@@ -35,6 +36,7 @@ from corebytes.sandbox.result import (
     strip_kill_markers,
 )
 from corebytes.sandbox.windows import box
+from corebytes.sandbox.windows.hidden import hidden_kwargs
 from corebytes.sandbox.windows.policy import Policy, resolve_policy
 from corebytes.sandbox.windows.sysmon import SysmonTrace
 
@@ -56,6 +58,7 @@ def _build_tail(sample_path: str, box_name: str) -> SysmonTrace:
 
     Returns:
         SysmonTrace: A fresh, not-yet-started tail.
+
     """
     return SysmonTrace(
         sample_path=sample_path,
@@ -76,6 +79,7 @@ def _safe_decode(data: bytes) -> str:
 
     Returns:
         str: Decoded text, replacement characters for broken bytes.
+
     """
     for encoding in ("utf-8", "mbcs", "latin-1"):
         try:
@@ -88,6 +92,7 @@ def _safe_decode(data: bytes) -> str:
 class WindowsSandbox:
     """
     A sandbox for running Windows executables inside a Sandboxie box.
+
     """
 
     def __init__(
@@ -104,6 +109,7 @@ class WindowsSandbox:
                 from the DetectOS platform by the sandbox handler. Tests
                 may pass their own; None keeps this direct construction
                 runnable with the platform's own handler.
+
         """
         self.config_folder = config_folder
         self.backend = "unset"
@@ -124,6 +130,7 @@ class WindowsSandbox:
     def check_folder_exists(self) -> None:
         """
         Checks if the configuration folder exists, creating it if it does not.
+
         """
         if not self.config_folder.exists():
             self.config_folder.mkdir(parents=True)
@@ -134,6 +141,7 @@ class WindowsSandbox:
         argv: list[str] | None = None,
         policy: Policy | None = None,
         trace_consumer: Callable[[str], None] | None = None,
+        pid_consumer: Callable[[int], None] | None = None,
     ) -> int:
         """
         Runs the sandbox for the specified file path, returning the exit code.
@@ -147,10 +155,14 @@ class WindowsSandbox:
                 complete event trace line as it is observed, or None when
                 the trace stays an internal evidence stream
                 (--debug/--log wire their own consumer).
+            pid_consumer (Callable[[int], None] | None): Receives the
+                sample's host PID once the box reports it, so the GUI can
+                show a live PID just like the Linux backend.
 
         Returns:
             int: The exit code of the sandboxed program, or -1 when the
                 sandbox could not be started.
+
         """
         if not file_path.exists():
             raise FileNotFoundError(f"Executable {file_path} not found")
@@ -163,7 +175,13 @@ class WindowsSandbox:
             policy = resolve_policy(file_path, self.config_folder)
 
         try:
-            result = self.run(file_path, argv, policy, trace_consumer=trace_consumer)
+            result = self.run(
+                file_path,
+                argv,
+                policy,
+                trace_consumer=trace_consumer,
+                pid_consumer=pid_consumer,
+            )
         except (SandboxLaunchError, RuntimeError) as error:
             print(f"[sandbox] {error}")
             self.last_output = ""
@@ -188,6 +206,7 @@ class WindowsSandbox:
         argv: list[str] | None = None,
         policy: Policy | None = None,
         trace_consumer: Callable[[str], None] | None = None,
+        pid_consumer: Callable[[int], None] | None = None,
     ) -> SandboxResult:
         """
         Run a program under a policy and return the full result.
@@ -204,6 +223,8 @@ class WindowsSandbox:
             trace_consumer (Callable[[str], None] | None): Called with
                 every complete trace line as it is observed, or None
                 when the trace stays an internal evidence stream.
+            pid_consumer (Callable[[int], None] | None): Receives the
+                sample's host PID once the box reports it.
 
         Returns:
             SandboxResult: The exit code, timing and captured output.
@@ -211,6 +232,7 @@ class WindowsSandbox:
         Raises:
             FileNotFoundError: If the program does not exist.
             SandboxLaunchError: If the sandbox could not start.
+
         """
         if not file_path.exists():
             raise FileNotFoundError(f"Executable {file_path} not found")
@@ -236,6 +258,8 @@ class WindowsSandbox:
             offline=policy.network != "host",
             auto_delete=policy.home_mode == "tmpfs",
             start_exe=start_exe,
+            intent=policy.intent,
+            sample_path=file_path,
         )
         honeypots = -1
         if policy.trace:
@@ -267,6 +291,7 @@ class WindowsSandbox:
                 policy,
                 tail,
                 trace_consumer,
+                pid_consumer=pid_consumer,
                 honeypots_planted=honeypots,
             )
         finally:
@@ -282,6 +307,7 @@ class WindowsSandbox:
         policy: Policy,
         tail: SysmonTrace | None,
         trace_consumer: Callable[[str], None] | None,
+        pid_consumer: Callable[[int], None] | None = None,
         honeypots_planted: int = -1,
     ) -> SandboxResult:
         """
@@ -299,6 +325,8 @@ class WindowsSandbox:
                 --log stream receiver, or None (internal stream only).
             honeypots_planted (int): Decoys planted before the run, -1
                 when there is no trace and no decoy detector.
+            pid_consumer (Callable[[int], None] | None): Called once with
+                the boxed sample's host PID as soon as /listpids reports it.
 
         Returns:
             SandboxResult: The exit code, timing and captured streams.
@@ -306,6 +334,7 @@ class WindowsSandbox:
         Raises:
             SandboxLaunchError: When the sample never appeared in the
                 box (Sandboxie refused the launch).
+
         """
         # Sample output is never judged, so a redirect file instead of
         # live pipes costs the detection loop nothing (box.build_start_
@@ -330,6 +359,7 @@ class WindowsSandbox:
                         command,
                         stdout=output_stream,
                         stderr=subprocess.STDOUT,
+                        **hidden_kwargs(),
                     )
             except OSError as error:
                 raise SandboxLaunchError(
@@ -342,6 +372,7 @@ class WindowsSandbox:
             timed_out = False
             launch_failed = False
             saw_start = False
+            sample_pid: int | None = None
             deadline = start + policy.timeout if policy.timeout else None
 
             # The wrapper exits as soon as the spawn request left its
@@ -379,6 +410,13 @@ class WindowsSandbox:
                 pids = box.list_box_pids(box_name, start_exe, sample_only=True)
                 if pids:
                     saw_start = True
+                    if sample_pid is None:
+                        # /listpids returns host PIDs of the boxed sample;
+                        # report the first one immediately so the GUI can
+                        # show a live PID instead of a dash/None.
+                        sample_pid = pids[0]
+                        if pid_consumer is not None:
+                            pid_consumer(sample_pid)
                 elif saw_start:
                     # Had a process, has none: the sample fell over or
                     # exited on its own - the run is over.
@@ -394,7 +432,7 @@ class WindowsSandbox:
                 # a 0.3 s tick keeps the detection latency in the same
                 # order as the Linux select loop's 0.2 s ticks without
                 # turning the box query into a syscall storm.
-                time.sleep(0.3)
+                time.sleep(SANDBOXIE_POLL_SECONDS)
 
             if signal_reason is not None or timed_out:
                 # One kill for every stop path: the monitor finding and
@@ -467,6 +505,7 @@ class WindowsSandbox:
                 else watched_rc
             )
             return SandboxResult(
+                pid=sample_pid,
                 exit_code=final_rc,
                 timed_out=timed_out,
                 duration_seconds=round(time.monotonic() - start, 3),
@@ -509,6 +548,7 @@ class WindowsSandbox:
         Returns:
             str | None: The finding reason when the monitor chain
                 demands a kill, otherwise None.
+
         """
         if tail is None:
             return None
@@ -555,6 +595,7 @@ class WindowsSandbox:
 
         Returns:
             str | None: The finding reason, or None.
+
         """
         if tail is None:
             return None

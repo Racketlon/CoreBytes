@@ -10,6 +10,7 @@ once, with the explanation next to it.
 import os
 import signal
 import string
+import subprocess
 from pathlib import Path
 
 # libseccomp / seccomp action encoding.
@@ -216,6 +217,21 @@ BOX_NAME_MAX = 32
 # with it. bwrap clears the environment inside the sandbox, so the value
 # never reaches the detonated program.
 WORKER_ENV = "COREBYTES_WORKER"
+
+# Logo files the GUI tries in order, relative to the bundle root. Fixed
+# resource names, not user settings.
+LOGO_CANDIDATES = ("Logo/Logo.png", "Logo/Logo.ico", "Logo/Logo.jpeg")
+
+# A custom profile becomes a .toml file name in the sandbox config folder,
+# so only a plain file stem is admitted. detonate/app/browser are reserved
+# by the policy vocabulary, not by this pattern.
+PROFILE_NAME_PATTERN = r"[A-Za-z0-9 _-]+"
+
+# The GUI has no console. Every Windows helper process (tasklist, wevtutil,
+# Start.exe /listpids, /terminate, /reload, ...) would otherwise allocate a
+# brief console window of its own. Passing this creation flag keeps the
+# desktop clean; it is zero on POSIX and ignored there.
+NO_WINDOW_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 # Mapping from integer signal numbers used in exit codes to labels.
 # Windows's signal module only carries the handful of POSIX names the

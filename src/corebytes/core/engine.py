@@ -70,10 +70,13 @@ class Engine:
     Coordinates OS detection, VirusTotal lookups, YARA scanning,
     entropy analysis, decoder pipeline, IoC extraction and
     Hybrid Analysis sandboxing into a single analysis workflow.
+
     """
 
     def __init__(self) -> None:
-        """Initialize all analysis components."""
+        """
+        Initialize all analysis components.
+        """
         self.decoder_analyzer = DecoderAnalyzer()
         self.detect_os = DetectOS()
         self.elf_analyzer = ELFAnalyzer()
@@ -107,6 +110,7 @@ class Engine:
         Returns:
             list: ``[True, None]`` when compatible, otherwise
                 ``[False, error_message]`` naming the differing OS.
+
         """
         os_system = platform.system()
         os_file = self.detect_os.get_os_by_file(file_path)[0]
@@ -213,6 +217,7 @@ class Engine:
         Returns:
             str: A note naming the decoded window, or an empty string when
                 the whole section was decoded.
+
         """
         if len(section_bytes) <= MAX_DECODE_BYTES:
             return ""
@@ -246,6 +251,7 @@ class Engine:
         Returns:
             list: One single-element list per analysed section, carrying the
                 section name, YARA result, successful decoders and IoCs.
+
         """
         results = []
         yara_matches_analyzed = self.yara_analyzer.analyze(file_path)
@@ -385,6 +391,7 @@ class Engine:
         Returns:
             list: Analysis results with section details, decoder info and
                 IoCs. Empty when the file is not a supported format.
+
         """
         results = []
         detected = self.detect_os.get_os_by_file(file_path, ai)
@@ -446,6 +453,7 @@ class Engine:
 
         Returns:
             list | None: Analysis results, or an error/timeout message.
+
         """
         has_internet = self.network.check_internet()
 
@@ -560,6 +568,7 @@ class Engine:
         Raises:
             FileNotFoundError: If the sample does not exist.
             SandboxLaunchError: If no sandbox backend can start the program.
+
         """
         detected = self.detect_os.get_os_by_file(file_path)
         file_os = detected[0] if detected and detected[0] else "Unknown"

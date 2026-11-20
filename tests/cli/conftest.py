@@ -1,6 +1,5 @@
 """
 Shared setup for the CLI test suite.
-
 The CLI modules import corebytes.ai.ai, which imports the ``ollama``
 package at module level even when no model is ever called. Ollama is an
 optional runtime dependency, so when it is missing we install a minimal
@@ -22,7 +21,9 @@ except ImportError:
     _stub = types.ModuleType("ollama")
 
     class _ChatResponse:
-        """Stand-in for ``ollama.ChatResponse``."""
+        """
+        Stand-in for ``ollama.ChatResponse``.
+        """
 
     def _chat():
         raise RuntimeError("ollama.chat() called from a test")
@@ -36,7 +37,6 @@ except ImportError:
 def capture(monkeypatch):
     """
     Redirect a CLI module's console to a buffer and return that buffer.
-
     Each CLI module imported the shared rich console by name, so patching
     ``module.console`` swaps the output only for the module under test.
     """

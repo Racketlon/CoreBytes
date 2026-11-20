@@ -1,4 +1,5 @@
-"""The sandbox backends: one folder per OS the product runs on.
+"""
+The sandbox backends: one folder per OS the product runs on.
 
 Subfolders follow the registry contract the handler resolves by
 platform name - ``linux`` and ``windows`` today, a new OS folder later

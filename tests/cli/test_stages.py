@@ -1,6 +1,5 @@
 """
 Tests for the CLI analysis stages.
-
 Each stage wraps one engine call and renders its result. The engine, the
 AI client and the console are replaced with fakes so the tests exercise
 the stage logic without a sandbox or a model.
@@ -22,7 +21,9 @@ from corebytes.config.configs import AI_DISCLAIMER
 
 
 class FakeEngine:
-    """A stand-in engine whose return values and calls are inspectable."""
+    """
+    A stand-in engine whose return values and calls are inspectable.
+    """
 
     def __init__(self):
         self.os_result = (True, None)
@@ -57,7 +58,9 @@ class FakeEngine:
 
 
 class FakeAI:
-    """A stand-in Ollama client that records the payload it was sent."""
+    """
+    A stand-in Ollama client that records the payload it was sent.
+    """
 
     def __init__(self, content="You may run this file."):
         self.content = content
@@ -78,17 +81,23 @@ def _install(monkeypatch, engine=None, ai=None):
 
 
 class TestCheckOs:
-    """Tests for check_os."""
+    """
+    Tests for check_os.
+    """
 
     def test_supported(self, capture, monkeypatch):
-        """A supported host/file pair returns True."""
+        """
+        A supported host/file pair returns True.
+        """
         engine, _ = _install(monkeypatch)
         engine.os_result = (True, None)
         capture(stages)
         assert check_os(Path("/bin/ls")) is True
 
     def test_unsupported(self, capture, monkeypatch):
-        """An unsupported pair returns False and shows the reason."""
+        """
+        An unsupported pair returns False and shows the reason.
+        """
         engine, _ = _install(monkeypatch)
         engine.os_result = (False, "Windows binary on Linux")
         buffer = capture(stages)
@@ -97,17 +106,23 @@ class TestCheckOs:
 
 
 class TestRunOsint:
-    """Tests for run_osint."""
+    """
+    Tests for run_osint.
+    """
 
     def test_returns_result(self, capture, monkeypatch):
-        """The raw OSINT result is returned unchanged."""
+        """
+        The raw OSINT result is returned unchanged.
+        """
         engine, _ = _install(monkeypatch)
         engine.osint_result = ["Clean"]
         capture(stages)
         assert run_osint(Path("/bin/ls")) == ["Clean"]
 
     def test_flagged_dict_shows_one_merged_verdict(self, capture, monkeypatch):
-        """The fact sentence and the advice share the OSINT panel."""
+        """
+        The fact sentence and the advice share the OSINT panel.
+        """
         stats = {"malicious": 20, "suspicious": 0, "undetected": 44}
         engine, _ = _install(monkeypatch)
         engine.osint_result = [stats, "ELF", "Trojan.Linux.Agent", "trojan"]
@@ -123,7 +138,9 @@ class TestRunOsint:
         assert "20 of 64 engines flagged this file" not in text
 
     def test_clean_dict_still_shows_plain_counts(self, capture, monkeypatch):
-        """A dict without detections keeps the count line, no advice."""
+        """
+        A dict without detections keeps the count line, no advice.
+        """
         stats = {"malicious": 0, "suspicious": 0, "undetected": 40}
         engine, _ = _install(monkeypatch)
         engine.osint_result = [stats, "ELF", "unknown", "unknown"]
@@ -136,10 +153,14 @@ class TestRunOsint:
 
 
 class TestRunStaticAnalysis:
-    """Tests for run_static_analysis."""
+    """
+    Tests for run_static_analysis.
+    """
 
     def test_list_result_is_rendered(self, capture, monkeypatch):
-        """A list of section entries is returned unchanged."""
+        """
+        A list of section entries is returned unchanged.
+        """
         engine, _ = _install(monkeypatch)
         engine.static_result = [["Entropy High", "body"], ["Windows", "PE32"]]
         buffer = capture(stages)
@@ -147,7 +168,9 @@ class TestRunStaticAnalysis:
         assert "Entropy High" in buffer.getvalue()
 
     def test_string_result_is_rendered(self, capture, monkeypatch):
-        """A plain string result is returned and shown."""
+        """
+        A plain string result is returned and shown.
+        """
         engine, _ = _install(monkeypatch)
         engine.static_result = "Unsupported file format"
         buffer = capture(stages)
@@ -156,17 +179,23 @@ class TestRunStaticAnalysis:
 
 
 class TestRunDynamicAnalysis:
-    """Tests for run_dynamic_analysis."""
+    """
+    Tests for run_dynamic_analysis.
+    """
 
     def test_returns_result(self, capture, monkeypatch):
-        """The raw dynamic result is returned unchanged."""
+        """
+        The raw dynamic result is returned unchanged.
+        """
         engine, _ = _install(monkeypatch)
         engine.dynamic_result = ["Failed"]
         capture(stages)
         assert run_dynamic_analysis(Path("/bin/ls")) == ["Failed"]
 
     def test_passes_a_while_counter_hook(self, capture, monkeypatch):
-        """The engine call gets a callable for the live wait counter."""
+        """
+        The engine call gets a callable for the live wait counter.
+        """
         engine, _ = _install(monkeypatch)
         engine.dynamic_result = ["Failed"]
         capture(stages)
@@ -175,7 +204,9 @@ class TestRunDynamicAnalysis:
         assert callable(engine.progress)
 
     def test_elapsed_text_counts_seconds_then_minutes(self):
-        """The counter shows plain seconds first, then "Nmin Ms" style."""
+        """
+        The counter shows plain seconds first, then "Nmin Ms" style.
+        """
         assert _elapsed_text(0) == "0s"
         assert _elapsed_text(42) == "42s"
         assert _elapsed_text(60) == "1min 0s"
@@ -183,10 +214,14 @@ class TestRunDynamicAnalysis:
 
 
 class TestRunAiAssessment:
-    """Tests for run_ai_assessment."""
+    """
+    Tests for run_ai_assessment.
+    """
 
     def test_short_verdict_gets_disclaimer(self, capture, monkeypatch):
-        """The short answer is capped and gets the disclaimer."""
+        """
+        The short answer is capped and gets the disclaimer.
+        """
         _, ai = _install(monkeypatch, ai=FakeAI("This file is safe."))
         capture(stages)
         result = run_ai_assessment(brief="facts")
@@ -194,7 +229,9 @@ class TestRunAiAssessment:
         assert ai.calls == [("facts", False)]
 
     def test_required_verdict_is_attached(self, capture, monkeypatch):
-        """A required verdict sentence is forced into the short answer."""
+        """
+        A required verdict sentence is forced into the short answer.
+        """
         _install(monkeypatch, ai=FakeAI("This file is safe."))
         capture(stages)
         result = run_ai_assessment(
@@ -203,7 +240,9 @@ class TestRunAiAssessment:
         assert "I suggest not to run this file" in result
 
     def test_verbose_sends_collected_data(self, capture, monkeypatch):
-        """The long report is sent the full stage dump."""
+        """
+        The long report is sent the full stage dump.
+        """
         _, ai = _install(monkeypatch, ai=FakeAI("Long report."))
         monkeypatch.setattr(stages, "collected_data", ["fact one"])
         capture(stages)
@@ -213,7 +252,9 @@ class TestRunAiAssessment:
 
 
 class TestSandboxStage:
-    """Tests for sandbox_stage."""
+    """
+    Tests for sandbox_stage.
+    """
 
     def test_result_code_gets_translated(self, capture, monkeypatch):
         # 1073807364 (0x40010004) is the Sandboxie terminator's exit
@@ -244,7 +285,9 @@ class TestSandboxStage:
         assert stages._sandbox_result_text(None) == "n/a"
 
     def test_sandbox_endings_read_the_engine_result(self, monkeypatch):
-        """The flags come from the engine's SandboxResult, tolerantly."""
+        """
+        The flags come from the engine's SandboxResult, tolerantly.
+        """
         from corebytes.sandbox.result import SandboxResult
 
         engine = FakeEngine()
@@ -258,7 +301,9 @@ class TestSandboxStage:
         assert stages._sandbox_endings(engine) == (False, True)
 
     def test_monitor_stop_names_the_ending_on_the_console(self, capture, monkeypatch):
-        """A propagated monitor stop reads as one, not as a hedge."""
+        """
+        A propagated monitor stop reads as one, not as a hedge.
+        """
         from corebytes.sandbox.result import SandboxResult
 
         engine, _ = _install(monkeypatch)
@@ -290,7 +335,9 @@ class TestSandboxStage:
         )
 
     def test_trace_prefix_names_the_host_evidence_stream(self):
-        """The prefix is computed once from the host OS in constants."""
+        """
+        The prefix is computed once from the host OS in constants.
+        """
         from corebytes.config import constants
 
         expected = "sysmon" if constants.os.name == "nt" else "strace"
@@ -300,7 +347,9 @@ class TestSandboxStage:
         assert stages.TRACE_PREFIX == constants.TRACE_PREFIX
 
     def test_acceptance_prompt_runs_the_sandbox(self, capture, monkeypatch):
-        """Answering the prompt with yes runs the sandbox."""
+        """
+        Answering the prompt with yes runs the sandbox.
+        """
         engine, _ = _install(monkeypatch)
         monkeypatch.setattr(stages.Prompt, "ask", staticmethod(lambda *a, **k: "y"))
         engine.last_sandbox_output = "captured"
@@ -314,7 +363,9 @@ class TestSandboxStage:
         assert callable(engine.calls[0][3])
 
     def test_declined_prompt_skips(self, capture, monkeypatch):
-        """Answering no skips the sandbox and returns None."""
+        """
+        Answering no skips the sandbox and returns None.
+        """
         engine, _ = _install(monkeypatch)
         monkeypatch.setattr(stages.Prompt, "ask", staticmethod(lambda *a, **k: "n"))
         buffer = capture(stages)
@@ -323,7 +374,9 @@ class TestSandboxStage:
         assert "Skipping sandbox" in buffer.getvalue()
 
     def test_accepted_prompt_runs(self, capture, monkeypatch):
-        """Answering yes runs the sandbox."""
+        """
+        Answering yes runs the sandbox.
+        """
         engine, _ = _install(monkeypatch)
         engine.last_sandbox_output = "captured"
         monkeypatch.setattr(stages.Prompt, "ask", staticmethod(lambda *a, **k: "y"))
@@ -331,7 +384,9 @@ class TestSandboxStage:
         assert sandbox_stage(Path("/bin/ls"), []) == "captured"
 
     def test_enoexec_gets_an_honest_note(self, capture, monkeypatch):
-        """A wrong-architecture sample is explained, not left as exit 1."""
+        """
+        A wrong-architecture sample is explained, not left as exit 1.
+        """
         engine, _ = _install(monkeypatch)
         engine.last_sandbox_output = (
             'execve("sample.elf", []) = -1 ENOEXEC (Exec format error)'

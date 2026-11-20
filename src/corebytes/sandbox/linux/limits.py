@@ -46,6 +46,7 @@ def user_manager_available() -> bool:
 
     Returns:
         bool: True when cgroup v2 limits can be applied.
+
     """
     return _user_manager_available()
 
@@ -57,6 +58,7 @@ def _user_manager_available() -> bool:
 
     Returns:
         bool: True when systemd-run works for the current user.
+
     """
     if not shutil.which("systemd-run"):
         return False
@@ -80,6 +82,7 @@ def wants_cgroup(policy: Policy) -> bool:
 
     Returns:
         bool: True when memory, process or CPU caps are set.
+
     """
     return bool(policy.memory_mb or policy.pids_max or policy.cpu_percent)
 
@@ -98,6 +101,7 @@ def wrap_with_limits(cmd: list[str], policy: Policy) -> tuple[list[str], str]:
     Returns:
         tuple[list[str], str]: The wrapped command and the mechanism used,
             one of "cgroup2", "rlimits" or "none".
+
     """
     if not wants_cgroup(policy):
         return cmd, "none"
@@ -134,6 +138,7 @@ def limit_preexec(policy: Policy, cgroup_used: bool) -> Callable[[], None]:
     Raises:
         RuntimeError: When the POSIX resource module is unavailable,
             which cannot happen on Linux (see the guarded import).
+
     """
     if resource is None:
         raise RuntimeError("rlimits need the POSIX resource module (Linux)")
@@ -157,6 +162,7 @@ def _set_limit(resource_id: int, value: int) -> None:
     Args:
         resource_id (int): A resource.RLIMIT_* constant.
         value (int): The cap to apply for both the soft and hard limit.
+
     """
     try:
         resource.setrlimit(resource_id, (value, value))

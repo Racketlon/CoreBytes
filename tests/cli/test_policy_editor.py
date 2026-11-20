@@ -1,6 +1,5 @@
 """
 Tests for the interactive CLI policy editor.
-
 Because every question goes through rich.prompt, the tests queue the
 typed answers and let one queue entry mean "press Enter / keep the
 default" (None), a text answer, or a number for the caps fields.
@@ -14,7 +13,9 @@ from corebytes.sandbox.linux.policy import resolve_policy
 
 @pytest.fixture
 def answers(monkeypatch):
-    """Queue future answers; None means keep the asked default."""
+    """
+    Queue future answers; None means keep the asked default.
+    """
     queue: list[object] = []
 
     def answer(prompt=None, **kwargs):
@@ -33,10 +34,14 @@ def _sample(tmp_path):
 
 
 class TestConfigurePolicy:
-    """Tests for the interactive editor."""
+    """
+    Tests for the interactive editor.
+    """
 
     def test_saves_a_valid_policy_as_the_file_stem(self, answers, tmp_path):
-        """The expert answers end up in <stem>.toml and load back."""
+        """
+        The expert answers end up in <stem>.toml and load back.
+        """
         config = tmp_path / "policies"
         answers.extend(
             [
@@ -75,7 +80,9 @@ class TestConfigurePolicy:
         assert saved.no_new_userns is False
 
     def test_entering_keeps_the_defaults(self, answers, tmp_path):
-        """Plain Enter answers reproduce the detonate default policy."""
+        """
+        Plain Enter answers reproduce the detonate default policy.
+        """
         config = tmp_path / "policies"
         answers.extend(
             [
@@ -105,7 +112,9 @@ class TestConfigurePolicy:
         assert saved.fs_read == default.fs_read
 
     def test_invalid_name_is_asked_again(self, answers, tmp_path):
-        """A path-like name cannot end up in the saved policy."""
+        """
+        A path-like name cannot end up in the saved policy.
+        """
         config = tmp_path / "policies"
         answers.extend(
             [
@@ -136,7 +145,9 @@ class TestConfigurePolicy:
         assert raw["name"] != "bad/name"
 
     def test_invalid_value_produces_no_file(self, answers, tmp_path):
-        """A policy that cannot validate saves nothing at all."""
+        """
+        A policy that cannot validate saves nothing at all.
+        """
         config = tmp_path / "policies"
         answers.extend(
             [
@@ -164,10 +175,14 @@ class TestConfigurePolicy:
 
 
 class TestPlatformAwareness:
-    """The editor must never write keys another platform refuses."""
+    """
+    The editor must never write keys another platform refuses.
+    """
 
     def test_windows_editor_writes_only_shared_keys(self, answers, tmp_path):
-        """The chrome.exe crash: Linux-only questions on Windows."""
+        """
+        The chrome.exe crash: Linux-only questions on Windows.
+        """
         import tomllib
 
         from corebytes.cli import policy_editor
@@ -191,7 +206,9 @@ class TestPlatformAwareness:
         monkeypatch_target.Prompt.ask = real_prompt_ask
 
     def test_broken_companion_becomes_the_recovery_path(self, answers, tmp_path):
-        """An invalid existing file is replaced, not crashed on."""
+        """
+        An invalid existing file is replaced, not crashed on.
+        """
         import tomllib
 
         config = tmp_path / "policies"
@@ -207,3 +224,20 @@ class TestPlatformAwareness:
         assert raw["name"] != "broken" or "mystery_key" not in raw
         # The saved file loads cleanly again.
         policy_editor.platform_policy.load_policy(config / "tool.toml")
+
+
+def test_profile_edit_does_not_mark_trusted(tmp_path, answers):
+    """
+    Editing a reusable profile must not write a .trusted marker.
+    """
+    answers.extend([None] * 20)
+    policy_editor.configure_policy(_sample(tmp_path), tmp_path, mark_trusted=False)
+    assert not (tmp_path / "tool.trusted").exists()
+
+
+def test_none_means_empty_allow_list(answers):
+    """
+    The literal answer 'none' is an empty allow-list, not a path entry.
+    """
+    answers.append("none")
+    assert policy_editor._ask_text_list("fs_read (read-only allow list)", []) == []

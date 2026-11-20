@@ -37,6 +37,7 @@ _ALL_BYTES = range(256)
 class MathDecoder(BaseDecoder):
     """
     Try all single-byte math transformations to decode shellcode.
+
     """
 
     def __init__(self) -> None:
@@ -61,6 +62,7 @@ class MathDecoder(BaseDecoder):
         Returns:
             float: Ratio of printable non-null bytes to total non-null
                 bytes, or 0.0 if all bytes are null (division by zero guard)
+
         """
         printable = data.translate(_PRINTABLE_TABLE).count(0)
 
@@ -86,6 +88,7 @@ class MathDecoder(BaseDecoder):
 
         Returns:
             bool: True if at least one run of 4 consecutive letters was found
+
         """
         return _LETTER_RUN.search(data) is not None
 
@@ -103,6 +106,7 @@ class MathDecoder(BaseDecoder):
 
         Returns:
             bytes: Decoded data with XOR removed
+
         """
         return data.translate(bytes(b ^ key for b in _ALL_BYTES))
 
@@ -119,6 +123,7 @@ class MathDecoder(BaseDecoder):
 
         Returns:
             bytes: Decoded data with addition reversed
+
         """
         return data.translate(bytes((b - key) & 0xFF for b in _ALL_BYTES))
 
@@ -135,6 +140,7 @@ class MathDecoder(BaseDecoder):
 
         Returns:
             bytes: Decoded data with subtraction reversed
+
         """
         return data.translate(bytes((b + key) & 0xFF for b in _ALL_BYTES))
 
@@ -151,6 +157,7 @@ class MathDecoder(BaseDecoder):
 
         Returns:
             bytes: Decoded data with left-rotation reversed
+
         """
         return data.translate(
             bytes(((b >> n) | (b << (8 - n))) & 0xFF for b in _ALL_BYTES)
@@ -169,6 +176,7 @@ class MathDecoder(BaseDecoder):
 
         Returns:
             bytes: Decoded data with right-rotation reversed
+
         """
         return data.translate(
             bytes(((b << n) | (b >> (8 - n))) & 0xFF for b in _ALL_BYTES)
@@ -201,6 +209,7 @@ class MathDecoder(BaseDecoder):
                 valid transformation was found. success=False with error
                 message if shellcode is too small or no method produced
                 output meeting the printable ratio and letter-run filters.
+
         """
         if len(shellcode) < 4:
             return DecoderResult(

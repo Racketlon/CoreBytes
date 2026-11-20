@@ -55,6 +55,7 @@ def _ask_name(current: str) -> str:
 
     Returns:
         str: A name without path separators.
+
     """
     while True:
         answer = Prompt.ask("[cyan]Policy name[/]", default=current).strip()
@@ -73,9 +74,14 @@ def _ask_text_list(label: str, current: list[str]) -> list[str]:
 
     Returns:
         list[str]: The cleaned list (one path per entry, no empty parts).
+
     """
     default = ", ".join(current)
-    answer = str(Prompt.ask(f"[cyan]{label}[/]", default=default))
+    answer = str(Prompt.ask(f"[cyan]{label}[/]", default=default)).strip()
+    # "none" is how the editor expresses an empty allow-list; without this
+    # it becomes a literal path entry ["none"].
+    if answer.lower() == "none":
+        return []
     return [part.strip() for part in answer.split(",") if part.strip()]
 
 
@@ -89,6 +95,7 @@ def _ask_int(label: str, current: int) -> int:
 
     Returns:
         int: The parsed value.
+
     """
     return int(IntPrompt.ask(f"[cyan]{label}[/]", default=current))
 
@@ -104,6 +111,7 @@ def _ask_switch(key: str, current: bool, note: str = "") -> bool:
 
     Returns:
         bool: The parsed switch.
+
     """
     on = Prompt.ask(
         f"[cyan]{key}[/] (y/n){note}",
@@ -112,7 +120,9 @@ def _ask_switch(key: str, current: bool, note: str = "") -> bool:
     return on.lower() in ("y", "yes")
 
 
-def configure_policy(file_path: Path, config_folder: Path | None = None) -> None:
+def configure_policy(
+    file_path: Path, config_folder: Path | None = None, *, mark_trusted: bool = True
+) -> None:
     """
     Edit (or create) the sandbox policy file for one file.
 
@@ -129,6 +139,10 @@ def configure_policy(file_path: Path, config_folder: Path | None = None) -> None
             decides the policy file name).
         config_folder (Path | None): Folder to save into; defaults to
             the sandbox config folder of the current user.
+        mark_trusted (bool): Write a .trusted marker so this file's policy
+            is honoured. True for companion app policies (--policy), False
+            when editing a reusable profile (--profile).
+
     """
     file_path = Path(file_path)
     try:
@@ -142,7 +156,7 @@ def configure_policy(file_path: Path, config_folder: Path | None = None) -> None
         current = platform_policy.detonate_policy(file_path)
 
     console.print(
-        f"[bold]Configuring the sandbox policy for[/] {file_path.name}\n"
+        f"[bold]Configuring the sandbox policy for[/] {file_path.name!r}\n"
         "[dim]Press Enter to keep the value in [brackets].[/]"
     )
     console.print(
@@ -230,6 +244,18 @@ def configure_policy(file_path: Path, config_folder: Path | None = None) -> None
         console.print(f"[red]The policy could not be saved:[/] {error}")
         return
 
+    if mark_trusted:
+        # Saving a companion policy is the explicit human decision to trust
+        # this program: mark it so resolve_policy honours the values instead
+        # of falling back to the hard detonate defaults. A reusable profile
+        # (--profile) must NOT be marked, or it would show up as a per-app
+        # policy in --policies and the GUI Policies tab.
+        from corebytes.sandbox.policy import mark_policy_trusted
+
+        mark_policy_trusted(file_path, config_folder)
     console.print(f"\n[green]Policy saved:[/] {path}")
-    console.print("[green]CoreBytes validated the file; this policy now applies:[/]")
-    show_policy(file_path, config_folder)
+    if mark_trusted:
+        console.print(
+            "[green]CoreBytes validated the file; this policy now applies:[/]"
+        )
+        show_policy(file_path, config_folder, policy_obj=policy)

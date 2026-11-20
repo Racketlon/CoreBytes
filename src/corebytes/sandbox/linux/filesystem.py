@@ -44,6 +44,7 @@ def runtime_readonly_paths() -> list[str]:
 
     Returns:
         list[str]: The host paths to mount read-only.
+
     """
     paths = list(SANDBOX_RUNTIME_ROOTS)
     paths += [f"/etc/{name}" for name in SANDBOX_ETC_ALLOW]
@@ -65,6 +66,7 @@ def sandbox_home(name: str) -> Path:
             already rejects separators, but callers can construct a Policy
             directly, so the containment check lives at the path builder
             too: a name like "../../.ssh" must never become a bind source.
+
     """
     root = Path(APPS_DIR).resolve()
     candidate = (root / name).resolve()
@@ -96,6 +98,7 @@ def resolve_home(policy: Policy) -> Path:
 
     Returns:
         Path: The host folder to bind as the sandbox home.
+
     """
     if policy.home_mode == "persistent" and policy.intent in ("app", "browser"):
         return Path.home()
@@ -115,6 +118,7 @@ def sandbox_home_view(policy: Policy) -> Path:
 
     Returns:
         Path: The in-sandbox mount point of the resolved home.
+
     """
     if policy.home_mode == "persistent" and policy.intent in ("app", "browser"):
         return resolve_home(policy)
@@ -133,6 +137,7 @@ def honeypot_folder() -> Path:
 
     Returns:
         Path: The decoy seed folder on the host.
+
     """
     folder = APPS_DIR / "honeypot"
     folder.mkdir(parents=True, exist_ok=True)
@@ -148,11 +153,10 @@ def honeypot_paths() -> list[Path]:
     """
     Return the host paths of the decoy files a traced run should see.
 
-    Args:
-        None.
 
     Returns:
         list[Path]: Expected decoy files under the shared honeypot folder.
+
     """
     folder = APPS_DIR / "honeypot"
     return [folder / Path(relative) for relative in configs.SANDBOX_HONEYPOT_FILES]
@@ -171,6 +175,7 @@ def honeypot_arguments() -> list[str]:
 
     Returns:
         list[str]: The bubblewrap arguments for all planted decoys.
+
     """
     folder = str(honeypot_folder())
     arguments: list[str] = []
@@ -199,6 +204,7 @@ def hides_host_identity(policy: Policy) -> bool:
     Returns:
         bool: True when the fake /etc/passwd and /etc/group must be
         mounted over the runtime view's real ones.
+
     """
     return str(sandbox_home_view(policy)) == LINUX_SANDBOX_HOME_FOLDER
 
@@ -224,6 +230,7 @@ def fake_identity_folder(home: str = LINUX_SANDBOX_HOME_FOLDER) -> Path:
 
     Returns:
         Path: The host folder containing the fake passwd and group.
+
     """
     folder = APPS_DIR / "fake-etc"
     folder.mkdir(parents=True, exist_ok=True)
@@ -254,6 +261,7 @@ def bind_arguments(source: str, writable: bool = False) -> list[str]:
 
     Returns:
         list[str]: The bubblewrap arguments for this single path.
+
     """
     flag = "--bind-try" if writable else "--ro-bind-try"
     return [flag, source, source]

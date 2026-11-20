@@ -20,6 +20,12 @@ CLI_FLAGS = {
     "--long-ai",
     "--verbose-ai",
     "--policy",
+    "--profile",
+    "--profiles",
+    "--policies",
+    "--cached",
+    "--delete-profile",
+    "--delete-policy",
     "--show-policy",
     "--debug",
     "--log",
@@ -41,6 +47,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     Returns:
         argparse.ArgumentParser: The parser with every CoreBytes option.
+
     """
     parser = argparse.ArgumentParser(
         prog="corebytes",
@@ -79,6 +86,42 @@ def build_parser() -> argparse.ArgumentParser:
         dest="policy",
         action="store_true",
         help="edit the sandbox policy file for this file instead of analysing it",
+    )
+    parser.add_argument(
+        "--profiles",
+        dest="profiles",
+        action="store_true",
+        help="list built-in and custom sandbox profiles",
+    )
+    parser.add_argument(
+        "--profile",
+        dest="profile",
+        metavar="NAME",
+        help="create or edit a custom sandbox profile (built-in names are reserved)",
+    )
+    parser.add_argument(
+        "--policies",
+        dest="policies",
+        action="store_true",
+        help="list all per-app companion policies and their trusted markers",
+    )
+    parser.add_argument(
+        "--cached",
+        dest="cached",
+        action="store_true",
+        help="list cached analysis results (file, SHA-256, stages, blocked)",
+    )
+    parser.add_argument(
+        "--delete-profile",
+        dest="delete_profile",
+        metavar="NAME",
+        help="delete a custom sandbox profile (built-ins cannot be removed)",
+    )
+    parser.add_argument(
+        "--delete-policy",
+        dest="delete_policy",
+        metavar="NAME",
+        help="delete a per-app companion policy and its trusted marker",
     )
     parser.add_argument(
         "--show-policy",
@@ -166,6 +209,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     Returns:
         argparse.Namespace: Parsed arguments.
+
     """
     return build_parser().parse_args(argv)
 
@@ -182,6 +226,7 @@ def sample_arguments(tokens: list[str] | None) -> list[str]:
 
     Returns:
         list[str]: The cleaned sample arguments.
+
     """
     out: list[str] = []
     for index, token in enumerate(tokens or []):

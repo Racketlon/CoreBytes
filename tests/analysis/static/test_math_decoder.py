@@ -1,6 +1,5 @@
 """
 Tests for Math Decoder
-
 We test that the MathDecoder correctly reverses single-byte math
 transformations. Each test creates known plaintext, encodes it
 with a specific method and key, then verifies the decoder recovers

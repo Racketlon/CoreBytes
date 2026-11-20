@@ -1,6 +1,5 @@
 """
 Tests for the CLI launcher helpers.
-
 The launcher resolves what the user typed into a real file and, when that
 file is a wrapper script, follows the ``exec`` chain to the program that
 actually runs. Everything here uses temporary scripts and real system
@@ -21,43 +20,59 @@ from corebytes.cli.launcher import (
 
 
 class TestLocateFile:
-    """Tests for locate_file."""
+    """
+    Tests for locate_file.
+    """
 
     def test_existing_path_is_returned(self, tmp_path):
-        """A path that already points at a file is used as-is."""
+        """
+        A path that already points at a file is used as-is.
+        """
         target = tmp_path / "sample.bin"
         target.write_bytes(b"MZ")
         assert locate_file(str(target)) == target
 
     def test_bare_name_found_on_path(self):
-        """A bare command name is looked up on PATH."""
+        """
+        A bare command name is looked up on PATH.
+        """
         resolved = locate_file("ls")
         assert resolved.is_file()
         assert resolved.name == "ls"
 
     def test_missing_absolute_path_is_returned_unchanged(self):
-        """A path with a separator is not searched on PATH."""
+        """
+        A path with a separator is not searched on PATH.
+        """
         missing = "/no/such/place/sample.bin"
         assert locate_file(missing) == Path(missing)
 
     def test_unknown_name_is_returned_unchanged(self):
-        """An unknown bare name falls back to the literal path."""
+        """
+        An unknown bare name falls back to the literal path.
+        """
         name = "corebytes-no-such-binary-xyz"
         assert locate_file(name) == Path(name)
 
 
 class TestGetFilePath:
-    """Tests for get_file_path."""
+    """
+    Tests for get_file_path.
+    """
 
     def test_uses_argument_when_present(self, tmp_path):
-        """A file given on the command line wins over the prompt."""
+        """
+        A file given on the command line wins over the prompt.
+        """
         target = tmp_path / "sample.bin"
         target.write_bytes(b"MZ")
         args = type("Args", (), {"file": str(target)})()
         assert get_file_path(args) == target
 
     def test_prompts_when_no_argument(self, tmp_path, monkeypatch):
-        """Without an argument the interactive prompt is used."""
+        """
+        Without an argument the interactive prompt is used.
+        """
         target = tmp_path / "sample.bin"
         target.write_bytes(b"MZ")
         monkeypatch.setattr(Prompt, "ask", staticmethod(lambda *a, **k: str(target)))
@@ -66,66 +81,92 @@ class TestGetFilePath:
 
 
 class TestIsLauncherScript:
-    """Tests for _is_launcher_script."""
+    """
+    Tests for _is_launcher_script.
+    """
 
     def test_shebang_is_a_launcher(self, tmp_path):
-        """A file starting with #! is a launcher script."""
+        """
+        A file starting with #! is a launcher script.
+        """
         script = tmp_path / "launcher"
         script.write_text("#!/bin/sh\nexec /bin/ls\n")
         assert _is_launcher_script(script) is True
 
     def test_binary_is_not_a_launcher(self, tmp_path):
-        """A file without a shebang is not a launcher script."""
+        """
+        A file without a shebang is not a launcher script.
+        """
         blob = tmp_path / "blob"
         blob.write_bytes(b"\x7fELF\x02\x01\x01\x00")
         assert _is_launcher_script(blob) is False
 
     def test_missing_file_is_not_a_launcher(self, tmp_path):
-        """An unreadable path is reported as not a launcher, not raised."""
+        """
+        An unreadable path is reported as not a launcher, not raised.
+        """
         assert _is_launcher_script(tmp_path / "nope") is False
 
 
 class TestScriptExecTarget:
-    """Tests for _script_exec_target."""
+    """
+    Tests for _script_exec_target.
+    """
 
     def test_absolute_target_is_returned(self, tmp_path):
-        """An absolute exec target is returned directly."""
+        """
+        An absolute exec target is returned directly.
+        """
         script = tmp_path / "launcher"
         script.write_text("#!/bin/sh\nexec /bin/ls\n")
         assert _script_exec_target(script) == Path("/bin/ls")
 
     def test_last_exec_wins(self, tmp_path):
-        """When several exec calls appear, the last one is the real target."""
+        """
+        When several exec calls appear, the last one is the real target.
+        """
         script = tmp_path / "launcher"
         script.write_text("#!/bin/sh\nexec /bin/true\nexec /bin/ls\n")
         assert _script_exec_target(script) == Path("/bin/ls")
 
     def test_no_exec_returns_none(self, tmp_path):
-        """A script without an exec call has no target."""
+        """
+        A script without an exec call has no target.
+        """
         script = tmp_path / "launcher"
         script.write_text("#!/bin/sh\necho hello\n")
         assert _script_exec_target(script) == script
 
     def test_missing_file_returns_none(self, tmp_path):
-        """An unreadable script is reported as no target, not raised."""
+        """
+        An unreadable script is reported as no target, not raised.
+        """
         assert _script_exec_target(tmp_path / "nope") is None
 
 
 class TestFollowLauncher:
-    """Tests for follow_launcher."""
+    """
+    Tests for follow_launcher.
+    """
 
     def test_plain_binary_is_returned_as_is(self):
-        """A real binary is not a script, so it is returned unchanged."""
+        """
+        A real binary is not a script, so it is returned unchanged.
+        """
         assert follow_launcher(Path("/bin/ls")) == Path("/bin/ls")
 
     def test_single_hop_script(self, tmp_path):
-        """A script ending in exec /bin/ls resolves to /bin/ls."""
+        """
+        A script ending in exec /bin/ls resolves to /bin/ls.
+        """
         script = tmp_path / "launcher"
         script.write_text('#!/bin/sh\nexec /bin/ls "$@"\n')
         assert follow_launcher(script) == Path("/bin/ls")
 
     def test_chained_scripts(self, tmp_path):
-        """Wrapper scripts are followed until a real binary is reached."""
+        """
+        Wrapper scripts are followed until a real binary is reached.
+        """
         inner = tmp_path / "inner"
         inner.write_text("#!/bin/sh\nexec /bin/ls\n")
         outer = tmp_path / "outer"
@@ -133,19 +174,25 @@ class TestFollowLauncher:
         assert follow_launcher(outer) == Path("/bin/ls")
 
     def test_missing_target_returns_none(self, tmp_path):
-        """A script whose target does not exist resolves to None."""
+        """
+        A script whose target does not exist resolves to None.
+        """
         script = tmp_path / "launcher"
         script.write_text("#!/bin/sh\nexec /no/such/program\n")
         assert follow_launcher(script) is None
 
     def test_script_without_exec_returns_none(self, tmp_path):
-        """A script with no resolvable exec resolves to None."""
+        """
+        A script with no resolvable exec resolves to None.
+        """
         script = tmp_path / "launcher"
         script.write_text("#!/bin/sh\necho hello\n")
         assert follow_launcher(script) == script
 
     def test_cycle_returns_none(self, tmp_path):
-        """A loop of scripts is detected instead of spinning forever."""
+        """
+        A loop of scripts is detected instead of spinning forever.
+        """
         first = tmp_path / "one"
         second = tmp_path / "two"
         first.write_text(f"#!/bin/sh\nexec {second}\n")
@@ -153,7 +200,9 @@ class TestFollowLauncher:
         assert follow_launcher(first) is None
 
     def test_depth_limit_returns_none(self, tmp_path):
-        """A chain longer than max_depth gives up instead of looping."""
+        """
+        A chain longer than max_depth gives up instead of looping.
+        """
         script = tmp_path / "launcher"
         script.write_text("#!/bin/sh\nexec /bin/ls\n")
         assert follow_launcher(script, max_depth=0) is None

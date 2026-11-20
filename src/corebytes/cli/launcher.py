@@ -32,6 +32,7 @@ def locate_file(raw: str) -> Path:
     Returns:
         Path: The best matching path; a non-existent path is returned
             unchanged so the caller can report it.
+
     """
     candidate = Path(os.path.expanduser(raw))
     if candidate.is_file():
@@ -52,6 +53,7 @@ def get_file_path(args=None) -> Path:
 
     Returns:
         Path: The file to analyse.
+
     """
     if args is not None and args.file:
         return locate_file(args.file)
@@ -68,6 +70,7 @@ def _is_launcher_script(path: Path) -> bool:
     Returns:
         bool: True if the content starts with a shell shebang, False
         otherwise.
+
     """
     try:
         with open(path, "rb") as handle:
@@ -86,6 +89,7 @@ def _sub_vars(line: str, vars_state: dict[str, str]) -> str:
 
     Returns:
         str: The processed string with all variables replaced.
+
     """
     env_vars = {
         "HOME": str(Path.home()),
@@ -114,6 +118,7 @@ def _script_exec_target(path: Path) -> Path | None:
 
     Returns:
         Path | None: The target program, or None when none was found.
+
     """
     try:
         text = path.read_text(errors="replace")
@@ -215,6 +220,7 @@ def follow_launcher(path: Path, max_depth: int = 6) -> Path | None:
         Path | None: The path to analyse - the original file when it is a
             normal binary, or the program at the end of the exec chain.
             None when the file is a script whose target was not found.
+
     """
     current = path
     seen: set[Path] = set()

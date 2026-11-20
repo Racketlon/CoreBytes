@@ -278,7 +278,7 @@ Numbered, with the verbatim `service_sync` output at every step:
 │ network: none                                                                                                   │
 │ home: tmpfs                                                                                                     │
 │ seccomp: denylist   user namespaces: disabled                                                                   │
-│ readable: /home/andreas/Projects/CoreBytes/Software/docs/reference/samples                                      │
+│ readable: /home/user/corebytes/docs/reference/samples                                      │
 │ writable: none                                                                                                  │
 │ limits: 1024 MB, 128 processes, 30 s                                                                            │
 ╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -311,7 +311,7 @@ its C2 to connect, 0.017 s inside the networkless sandbox:
 
 ```
 Do you want to run the sandbox (y/n)?: y
-Running sandbox for /home/andreas/Projects/CoreBytes/Software/docs/reference/samples/service_sync
+Running sandbox for /home/user/corebytes/docs/reference/samples/service_sync
 connect faq-sync.corebytes-lab.internal:8443: Temporary failure in name resolution
 [sandbox] backend=bwrap limits=cgroup2 seccomp=denylist stopped=True timed_out=False duration=0.017s
 Sandbox result: -15

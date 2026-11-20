@@ -40,7 +40,9 @@ _CHARACTERS = "".join(
 
 
 class HumanGateError(RuntimeError):
-    """The gate was not satisfied: no terminal, a wrong answer or too many tries."""
+    """
+    The gate was not satisfied: no terminal, a wrong answer or too many tries.
+    """
 
 
 def generate(length: int = HUMAN_GATE_LENGTH, rng: random.Random | None = None) -> str:
@@ -58,6 +60,7 @@ def generate(length: int = HUMAN_GATE_LENGTH, rng: random.Random | None = None) 
 
     Returns:
         str: The challenge to display and check.
+
     """
     rng = rng or random.SystemRandom()
     mandatory = [
@@ -96,6 +99,7 @@ def require_human(
     Raises:
         HumanGateError: If stdin is not a terminal, the answer is wrong too
             many times, or input ends before the challenge is answered.
+
     """
     stdin = stdin or sys.stdin
     stdout = stdout or sys.stdout
@@ -144,6 +148,7 @@ def _pick(pool: str, rng: random.Random) -> str:
 
     Returns:
         str: A symbol from the class, never a visually ambiguous glyph.
+
     """
     return rng.choice(
         [character for character in pool if character not in HUMAN_GATE_AMBIGUOUS]
@@ -159,6 +164,7 @@ def _render(code: str) -> str:
 
     Returns:
         str: The rendered box, ending in a newline.
+
     """
     rule = "-" * len(code)
     return (
@@ -182,6 +188,7 @@ def _is_tty(stream: TextIO) -> bool:
 
     Returns:
         bool: True only when the stream is a terminal.
+
     """
     try:
         return bool(stream.isatty())
@@ -199,5 +206,6 @@ def _constant_time_eq(answer: str, code: str) -> bool:
 
     Returns:
         bool: True when the two are equal.
+
     """
     return hmac.compare_digest(answer.encode("utf-8"), code.encode("utf-8"))

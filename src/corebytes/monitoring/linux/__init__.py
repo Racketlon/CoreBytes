@@ -1,4 +1,5 @@
-"""Linux-specific detectors of the runtime monitoring package.
+"""
+Linux-specific detectors of the runtime monitoring package.
 
 Platform folder contract:
 
@@ -45,6 +46,7 @@ def detectors(intent: str = "detonate") -> list[Monitor]:
 
     Returns:
         list[Monitor]: syscall trace table + honeypot decoys.
+
     """
     return [
         SignalMonitor(syscall_signals_for_platform("linux", intent)),

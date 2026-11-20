@@ -1,6 +1,5 @@
 """
 Tests for the Sandbox Filesystem module.
-
 We test that the runtime view contains the system trees, that the
 per-app home lives under the apps directory, that the fake /etc
 skeleton names only the sandbox user and that the bind helper
@@ -53,7 +52,9 @@ class TestSandboxHome:
         assert str(home.parent) == str(filesystem.APPS_DIR)
 
     def test_name_cannot_escape_the_apps_directory(self, monkeypatch, tmp_path):
-        """A direct Policy caller cannot turn a name into ../ traversal."""
+        """
+        A direct Policy caller cannot turn a name into ../ traversal.
+        """
         monkeypatch.setattr(filesystem, "APPS_DIR", tmp_path)
         for name in ("../../.ssh", "..", "/tmp/evil", "sub/folder"):
             with pytest.raises(PolicyError):

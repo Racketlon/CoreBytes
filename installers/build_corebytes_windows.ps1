@@ -16,7 +16,8 @@
 # Output: dist\corebytes-installer-windows.zip
 
 param(
-    [switch]$Force   # rebuild even if the venv already looks complete
+    [switch]$Force,   # rebuild even if the venv already looks complete
+    [switch]$WithGui  # also build a separate corebytes-gui dev archive
 )
 
 $ErrorActionPreference = 'Continue'
@@ -28,6 +29,7 @@ $PyTar   = Get-ChildItem $Assets -Filter 'cpython-3.12.*-install_only.tar.gz' | 
 $Dist    = Join-Path $Root 'dist'
 $BuildVenv = Join-Path $Root '.venv-build'
 $PyInstallerDir = Join-Path $Dist 'corebytes'
+$GuiDir = Join-Path $Dist 'corebytes-gui'
 
 $script:step = 0
 function Step([string]$msg) {
@@ -110,6 +112,19 @@ if ((Test-Path $venvPy) -and (Test-Path $marker) -and -not $Force) {
 }
 Good("build venv ready with pyinstaller + analysis deps")
 
+if ($WithGui) {
+    Step "Adding the GUI wheel set to the build venv"
+    if ($uv) {
+        & $uv pip install --python $venvPy --no-index --find-links $Wheels 'pyside6'
+    } else {
+        & $venvPy -m pip install --no-index --find-links $Wheels 'pyside6'
+    }
+    if ($LASTEXITCODE -ne 0) { Die("PySide6 wheel missing from assets\build-wheels - required for -WithGui") }
+    & $venvPy -c "import PySide6"
+    if ($LASTEXITCODE -ne 0) { Die("PySide6 not importable in the build venv") }
+    Good("GUI dependencies ready")
+}
+
 # ---------------------------------------------------------------------------
 # 3. PyInstaller onedir bundle (mirrors installers/build_corebytes.sh)
 # ---------------------------------------------------------------------------
@@ -122,8 +137,19 @@ Push-Location $Root
     --hidden-import=corebytes.analysis.static.decoders.unicorn_decoder `
     --hidden-import=corebytes.monitoring.linux `
     --hidden-import=corebytes.monitoring.windows `
+    --exclude-module=corebytes.gui `
     --collect-all=unicorn `
-    --collect-all=corebytes `
+    --collect-submodules=corebytes.analysis `
+    --collect-submodules=corebytes.ai `
+    --collect-submodules=corebytes.cli `
+    --collect-submodules=corebytes.config `
+    --collect-submodules=corebytes.core `
+    --collect-submodules=corebytes.monitoring `
+    --collect-submodules=corebytes.osint `
+    --collect-submodules=corebytes.sandbox `
+    --collect-submodules=corebytes.security `
+    --collect-submodules=corebytes.utils `
+    --collect-data=corebytes `
     --paths src `
     src\corebytes\cli\main.py
 $rc = $LASTEXITCODE
@@ -188,6 +214,71 @@ Remove-Item -Recurse -Force $staging
 if (-not (Test-Path $zipPath)) { Die("zip not created") }
 $size = [math]::Round((Get-Item $zipPath).Length / 1MB, 1)
 Good("installer archive: $zipPath ($size MB)")
+
+if ($WithGui) {
+    # -----------------------------------------------------------------------
+    # 7. Optional GUI bundle (separate dev archive, never part of the release)
+    # -----------------------------------------------------------------------
+    Step "Building the corebytes-gui onedir bundle"
+    Push-Location $Root
+    & $venvPy -m PyInstaller --noconfirm --clean --onedir --name corebytes-gui `
+        --noconsole `
+        --icon "Logo\Logo.ico" `
+        --add-data "Logo;Logo" `
+        --add-data "src\corebytes\analysis\static\yara;corebytes\analysis\static\yara" `
+        --hidden-import=corebytes.config.constants `
+        --hidden-import=corebytes.config.env `
+        --hidden-import=corebytes.analysis.static.decoders.unicorn_decoder `
+        --hidden-import=corebytes.monitoring.linux `
+        --hidden-import=corebytes.monitoring.windows `
+        --hidden-import=PySide6.QtNetwork `
+        --collect-all=PySide6 `
+        --collect-all=shiboken6 `
+        --collect-all=unicorn `
+        --collect-submodules=corebytes.analysis `
+        --collect-submodules=corebytes.ai `
+        --collect-submodules=corebytes.cli `
+        --collect-submodules=corebytes.config `
+        --collect-submodules=corebytes.core `
+        --collect-submodules=corebytes.gui `
+        --collect-submodules=corebytes.monitoring `
+        --collect-submodules=corebytes.osint `
+        --collect-submodules=corebytes.sandbox `
+        --collect-submodules=corebytes.security `
+        --collect-submodules=corebytes.utils `
+        --collect-data=corebytes `
+        --paths src `
+        src\corebytes\gui\main.py
+    $guiRc = $LASTEXITCODE
+    Pop-Location
+    if ($guiRc -ne 0 -or -not (Test-Path (Join-Path $GuiDir 'corebytes-gui.exe'))) {
+        Die("GUI pyinstaller build failed (rc=$guiRc)")
+    }
+    & $venvPy -c @"
+import struct
+p = r'$GuiDir\corebytes-gui.exe'
+b = bytearray(open(p, 'rb').read())
+e_lfanew = struct.unpack_from('<I', b, 0x3C)[0]
+opt = e_lfanew + 24
+off = 0x46 if struct.unpack_from('<H', b, opt)[0] == 0x20B else 0x44
+flags = struct.unpack_from('<H', b, opt + off)[0]
+struct.pack_into('<H', b, opt + off, flags & ~0x4000)
+open(p, 'wb').write(b)
+"@
+    if ($LASTEXITCODE -ne 0) { Die("CFG patch failed for corebytes-gui.exe") }
+    Get-ChildItem $GuiDir -Recurse -Force |
+        Where-Object { -not $_.PSIsContainer -and $_.Name -eq '.env' } |
+        Remove-Item -Force
+    Get-ChildItem $GuiDir -Recurse -Directory -Force |
+        Where-Object { $_.Name -eq '__pycache__' } |
+        Remove-Item -Recurse -Force
+    Copy-Item -Force (Join-Path $PSScriptRoot 'install_corebytes_gui_windows.ps1') $GuiDir
+    $guiZip = Join-Path $Dist 'corebytes-gui-installer.zip'
+    if (Test-Path $guiZip) { Remove-Item -Force $guiZip }
+    Compress-Archive -Path (Join-Path $GuiDir '*') -DestinationPath $guiZip -CompressionLevel Optimal
+    $guiSize = [math]::Round((Get-Item $guiZip).Length / 1MB, 1)
+    Good("GUI installer archive: $guiZip ($guiSize MB)")
+}
 
 Write-Host ""
 Write-Host "Ship $zipPath to the target machine, unpack, then:" -ForegroundColor Yellow

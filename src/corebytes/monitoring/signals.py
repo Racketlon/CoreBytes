@@ -1,4 +1,6 @@
-"""The signature-based monitor backed by per-platform syscall trace tables."""
+"""
+The signature-based monitor backed by per-platform syscall trace tables.
+"""
 
 import re
 
@@ -43,6 +45,7 @@ def syscall_signals_for_platform(
     Raises:
         KeyError: If configs.py has no `<OS>_SANDBOX_SYSCALLS` for this
             platform.
+
     """
     return _table_for_platform(platform, "SYSCALLS", intent)
 
@@ -64,6 +67,7 @@ def _table_for_platform(
 
     Raises:
         KeyError: If configs.py has no matching constant.
+
     """
     attribute = f"{platform.upper()}_SANDBOX_{suffix}"
     try:
@@ -101,6 +105,7 @@ class SignalMonitor(Monitor):
     two patterns match the same line. Trace rows carry their own
     line-start anchors (TRACE_LINE_HEAD in configs.py), so quoted
     buffer or argv text cannot fake a match.
+
     """
 
     def __init__(self, signals: list[tuple[str, str]]) -> None:
@@ -110,6 +115,7 @@ class SignalMonitor(Monitor):
         Args:
             signals (list[tuple[str, str]]): (regex, reason) pairs,
                 usually syscall_signals_for_platform(<this platform>).
+
         """
         self._compiled: list[tuple[re.Pattern[str], str]] = [
             (re.compile(pattern, re.IGNORECASE), reason) for pattern, reason in signals
@@ -126,6 +132,7 @@ class SignalMonitor(Monitor):
         Returns:
             MonitorFinding | None: Finding with the user-facing reason,
                 and the matched trace text for debugging.
+
         """
         for pattern, reason in self._compiled:
             match = pattern.search(tail)

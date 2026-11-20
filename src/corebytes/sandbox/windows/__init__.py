@@ -1,4 +1,5 @@
-"""Windows Sandbox Package.
+"""
+Windows Sandbox Package.
 
 The Windows counterpart of the Linux sandbox: it runs untrusted PE
 binaries inside a Sandboxie box (the box itself is the virtual user and

@@ -1,4 +1,6 @@
-"""The honeypot detector for planted decoy files."""
+"""
+The honeypot detector for planted decoy files.
+"""
 
 import re
 
@@ -23,6 +25,7 @@ class HoneypotMonitor(Monitor):
     its own head: Linux derives it from TRACE_FILE_SYSCALLS, Windows
     from WINDOWS_TRACE_FILE_HEAD), so a contributed OS folder reuses
     the same class with its own list and head.
+
     """
 
     def __init__(self, canaries: list[str], trace_head: str) -> None:
@@ -39,6 +42,7 @@ class HoneypotMonitor(Monitor):
                 Windows Sysmon head), so the shared class never
                 defaults to one platform's stream - one config table,
                 same truth on both OSes.
+
         """
         # The basename is matched inside any quoted path argument of a
         # file statement: samples may open decoys with relative paths
@@ -71,6 +75,7 @@ class HoneypotMonitor(Monitor):
         Returns:
             MonitorFinding | None: A plain-language finding naming the
                 decoy, or None while the tail stays honeypot-free.
+
         """
         for pattern in self._patterns:
             match = pattern.search(tail)

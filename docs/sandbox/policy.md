@@ -33,6 +33,30 @@ untrusted sample is watched; **app** = persistent home, softer caps,
 trace off; **browser** = network + GUI + audio + filtered D-Bus and
 nested-userns enabled for the browser's own sandbox.
 
+## Profiles and per-app policies
+
+Both live as flat TOML files in `SANDBOX_CONFIG_FOLDER` (`~/.corebytes/sandbox`),
+but they serve different purposes and are kept apart by a marker:
+
+- A **profile** is a reusable template (`detonate`/`app`/`browser` are the
+  read-only built-ins; custom ones are created with `--profile NAME` or the
+  GUI's Profiles tab). Its file has no companion marker.
+- A **policy** is a companion for one app or file name. It is created with
+  `--policy <file>`, "Save app policy …" on Home, or the GUI Policies tab,
+  and gets a `<stem>.trusted` marker so `resolve_policy()` honours its values
+  instead of falling back to the hard defaults. Editing a profile must not
+  write that marker, or it would appear as a policy and be applied to an
+  unrelated program.
+
+The file stem is the **app key** used for resolution (`firefox-esr.toml` for
+the `firefox` launcher, which is followed to `/usr/bin/firefox-esr`). The TOML
+`name` field is only a friendly label (`Firefox`) shown in the CLI/GUI lists;
+renaming the label does not detach the policy from its app.
+
+`--profiles` / `--policies` list the two groups, `--delete-profile` /
+`--delete-policy` remove them. The GUI has matching **Profiles** and
+**Policies** tabs with the same editing layout.
+
 ## Profile shape
 
 Plain TOML (one flat table, matching `load_policy`; comments survive the
@@ -44,7 +68,7 @@ round trip):
 name = "sample-service_sync"
 intent = "detonate"
 network = "none"
-fs_read = [ "/home/andreas/samples" ]
+fs_read = [ "/home/user/samples" ]
 fs_write = [  ]
 home_mode = "tmpfs"
 gui = false

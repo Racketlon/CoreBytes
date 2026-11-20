@@ -25,7 +25,9 @@ resolve_policy = _platform.resolve_policy
 
 
 def welcome() -> None:
-    """Print the CoreBytes welcome banner."""
+    """
+    Print the CoreBytes welcome banner.
+    """
     banner = Text(
         """
 ╔══════════════════════════════════════════╗
@@ -49,6 +51,7 @@ def show_error(message: str) -> None:
 
     Args:
         message (str): The text to display.
+
     """
     console.print(
         Panel(
@@ -59,7 +62,7 @@ def show_error(message: str) -> None:
     )
 
 
-def show_policy(path: Path, config_folder: Path | None = None) -> None:
+def show_policy(path: Path, config_folder: Path | None = None, policy_obj=None) -> None:
     """
     Show which sandbox policy applies to a file before it runs.
 
@@ -71,9 +74,14 @@ def show_policy(path: Path, config_folder: Path | None = None) -> None:
         path (Path): The file that is about to be executed.
         config_folder (Path | None): Folder with saved policies; defaults
             to the sandbox config folder of the current user.
+
     """
     try:
-        data = describe(resolve_policy(path, config_folder))
+        data = (
+            describe(policy_obj)
+            if policy_obj is not None
+            else describe(resolve_policy(path, config_folder))
+        )
     except Exception:  # never block a run on a missing policy description
         return
 

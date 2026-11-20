@@ -59,12 +59,15 @@ def _action_errno(errno: int) -> int:
 
     Returns:
         int: The encoded seccomp action value.
+
     """
     return SCMP_ACT_ERRNO | (errno & SCMP_ERRNO_MASK)
 
 
 class SeccompUnavailable(RuntimeError):
-    """libseccomp could not be loaded on this host."""
+    """
+    libseccomp could not be loaded on this host.
+    """
 
 
 @lru_cache(maxsize=1)
@@ -81,6 +84,7 @@ def _lib() -> ctypes.CDLL:
 
     Raises:
         SeccompUnavailable: If the library cannot be found or loaded.
+
     """
     name = ctypes.util.find_library("seccomp") or "libseccomp.so.2"
     try:
@@ -134,6 +138,7 @@ def seccomp_available() -> bool:
 
     Returns:
         bool: True when a filter can be built on this host.
+
     """
     try:
         _lib()
@@ -166,6 +171,7 @@ def build_seccomp_program(mode: str, allow: tuple[str, ...] = ()) -> bytes | Non
     Raises:
         SeccompUnavailable: If libseccomp cannot build the program.
         ValueError: If the mode is unknown.
+
     """
     if mode == "off":
         return None
@@ -220,6 +226,7 @@ def _export_program(context: ctypes.c_void_p, lib: ctypes.CDLL) -> bytes:
 
     Raises:
         SeccompUnavailable: If libseccomp cannot export the program.
+
     """
     descriptor, path = tempfile.mkstemp(prefix="corebytes-seccomp-", suffix=".bpf")
     os.close(descriptor)
@@ -252,6 +259,7 @@ def write_seccomp_program(
 
     Returns:
         str | None: The path of the written BPF file, or None for "off".
+
     """
     raw = build_seccomp_program(mode, allow=allow)
     if raw is None:

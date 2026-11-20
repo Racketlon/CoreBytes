@@ -1,6 +1,5 @@
 """
 Tests for Format Decoder
-
 We test decoding of text-encoded payloads: Base64, Hex, Unicode
 (UTF-16-LE).
 """
@@ -9,7 +8,9 @@ from corebytes.analysis.static.decoders import FormatDecoder
 
 
 class TestFormatDecoder:
-    """Tests for the FormatDecoder decode method."""
+    """
+    Tests for the FormatDecoder decode method.
+    """
 
     def test_decode_base64(self):
         """

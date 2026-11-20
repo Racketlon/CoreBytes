@@ -1,6 +1,5 @@
 """
 Tests for the CLI cache view module.
-
 A cache hit is served as a stored analysis instead of re-running the
 pipeline. The module only renders the entry, so the tests check the facts
 that end up on screen.
@@ -25,10 +24,14 @@ def _entry(**overrides):
 
 
 class TestShowCacheHit:
-    """Tests for show_cache_hit."""
+    """
+    Tests for show_cache_hit.
+    """
 
     def test_prints_hash_and_file(self, capture):
-        """The stored entry shows the hash, size and file name."""
+        """
+        The stored entry shows the hash, size and file name.
+        """
         buffer = capture(cache_view)
         show_cache_hit(_entry(), "abc123", 42)
         out = buffer.getvalue()
@@ -37,13 +40,17 @@ class TestShowCacheHit:
         assert "sample.bin" in out
 
     def test_lists_stages_covered(self, capture):
-        """The stages the cached run covered are listed."""
+        """
+        The stages the cached run covered are listed.
+        """
         buffer = capture(cache_view)
         show_cache_hit(_entry(stages=["static", "dynamic"]), "d", 1)
         assert "static, dynamic" in buffer.getvalue()
 
     def test_optional_sections(self, capture):
-        """VirusTotal, Hybrid Analysis and sandbox facts are shown."""
+        """
+        VirusTotal, Hybrid Analysis and sandbox facts are shown.
+        """
         buffer = capture(cache_view)
         show_cache_hit(_entry(), "d", 1)
         out = buffer.getvalue()
@@ -52,7 +59,9 @@ class TestShowCacheHit:
         assert "Sandbox behaviour: tried to get root" in out
 
     def test_missing_optional_sections(self, capture):
-        """An entry without optional data still renders cleanly."""
+        """
+        An entry without optional data still renders cleanly.
+        """
         buffer = capture(cache_view)
         show_cache_hit(_entry(osint=None, dynamic=None, sandbox=None), "d", 1)
         out = buffer.getvalue()
@@ -61,7 +70,9 @@ class TestShowCacheHit:
         assert "Sandbox behaviour" not in out
 
     def test_defaults_for_missing_fields(self, capture):
-        """Missing fields fall back to placeholders instead of raising."""
+        """
+        Missing fields fall back to placeholders instead of raising.
+        """
         buffer = capture(cache_view)
         show_cache_hit({}, "d", 1)
         out = buffer.getvalue()

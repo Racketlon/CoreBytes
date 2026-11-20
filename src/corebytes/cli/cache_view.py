@@ -20,6 +20,7 @@ def show_cache_hit(entry: dict, digest: str, size: int) -> None:
         entry (dict): The cache entry to show.
         digest (str): The file's SHA-256 hash.
         size (int): The file size in bytes.
+
     """
     console.print(
         "[yellow]Skipping analysis - this file was already checked "

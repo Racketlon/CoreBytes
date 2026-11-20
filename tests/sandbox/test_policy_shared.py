@@ -1,6 +1,5 @@
 """
 Tests for the shared policy core (corebytes.sandbox.policy).
-
 The core is the contract both platform policy modules build on: the
 unknown-key rejection, the companion lookup and the staged save round
 trip. Its regression is the cross-platform crash: a policy file saved
@@ -26,12 +25,16 @@ from corebytes.sandbox.windows import policy as windows_policy
 
 class TestSharedVocabulary:
     def test_intents_and_home_modes_are_the_monitor_scope(self):
-        """The intent names are one vocabulary on both platforms."""
+        """
+        The intent names are one vocabulary on both platforms.
+        """
         assert INTENTS == ("detonate", "app", "browser")
         assert set(HOME_MODES) == {"tmpfs", "persistent"}
 
     def test_platforms_reexport_the_shared_names(self):
-        """Platform modules must not drift back to their own copies."""
+        """
+        Platform modules must not drift back to their own copies.
+        """
         assert windows_policy.INTENTS is INTENTS
         assert linux_policy.INTENTS is INTENTS
         assert windows_policy.PolicyError is PolicyError
@@ -104,7 +107,9 @@ class TestStagedSave:
 
 
 class TestPolicyNameIsNotAPath:
-    """A policy name must never be usable as a path escape (review V1)."""
+    """
+    A policy name must never be usable as a path escape (review V1).
+    """
 
     @pytest.mark.parametrize(
         "name", ["", ".", "..", "../evil", "a/b", "a\\b", "a\x00b"]
@@ -130,7 +135,9 @@ class TestPolicyNameIsNotAPath:
 
 class TestCrossPlatformStrictness:
     def test_linux_keys_are_foreign_on_windows(self, tmp_path):
-        """The chrome.toml crash: Linux keys must never load on Windows."""
+        """
+        The chrome.toml crash: Linux keys must never load on Windows.
+        """
         target = tmp_path / "chrome.toml"
         target.write_text(
             'name = "Google Chrome"\n'
@@ -148,3 +155,25 @@ class TestCrossPlatformStrictness:
         linux = linux_policy.load_policy(target)
         assert linux.name == "Google Chrome"
         assert linux.seccomp == "denylist"
+
+
+def test_user_configured_policy_is_honoured(tmp_path):
+    """
+    Companion policies apply only after the user marks them trusted.
+    """
+    from corebytes.sandbox.policy import mark_policy_trusted
+
+    target = tmp_path / "chrome.toml"
+    target.write_text(
+        'name = "Chrome"\nintent = "browser"\nnetwork = "host"\n',
+        encoding="utf-8",
+    )
+    sample = tmp_path / "chrome"
+    # Without the marker the hard detonate sanitising stays in place.
+    default = linux_policy.resolve_policy(sample, tmp_path)
+    assert default.intent == "detonate"
+    assert default.network == "none"
+    mark_policy_trusted(sample, tmp_path)
+    trusted = linux_policy.resolve_policy(sample, tmp_path)
+    assert trusted.intent == "browser"
+    assert trusted.network == "host"

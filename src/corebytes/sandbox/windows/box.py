@@ -24,6 +24,7 @@ import subprocess
 from pathlib import Path, PureWindowsPath
 
 from corebytes.config.configs import (
+    SANDBOXIE_CLOSED_PROFILE_PATHS,
     SANDBOXIE_COPY_ROOT_CANDIDATES,
     SANDBOX_HONEYPOT_CONTENT,
     SANDBOX_HONEYPOT_FILES,
@@ -32,6 +33,7 @@ from corebytes.config.configs import (
     CONFIG_FOLDER_CANDIDATES,
 )
 from corebytes.config.constants import BOX_PREFIX, BOX_NAME_MAX
+from corebytes.sandbox.windows.hidden import hidden_kwargs
 
 # NetworkAccess is the Plus rule-engine line (see the "NetworkAccess"
 # doc page): this rule blocks every outbound connect for every boxed
@@ -82,7 +84,9 @@ _TASKLIST_HEADER = (r"tasklist", r"/fo:csv", r"/nh")
 
 
 class SandboxieMissing(RuntimeError):
-    """Sandboxie is not installed or its Start.exe is unreachable."""
+    """
+    Sandboxie is not installed or its Start.exe is unreachable.
+    """
 
 
 def find_start_exe(candidates: tuple[Path, ...] = START_EXE_CANDIDATES) -> Path:
@@ -99,6 +103,7 @@ def find_start_exe(candidates: tuple[Path, ...] = START_EXE_CANDIDATES) -> Path:
     Raises:
         SandboxieMissing: If none of the candidates exists - the caller
             turns this into an honest SandboxLaunchError.
+
     """
     for candidate in candidates:
         if candidate.is_file():
@@ -119,6 +124,7 @@ def policy_fingerprint(policy_name: str) -> str:
 
     Returns:
         str: A 12-character hex fingerprint.
+
     """
     return hashlib.sha256(policy_name.encode("utf-8")).hexdigest()[:12]
 
@@ -139,6 +145,7 @@ def box_name(policy_name: str) -> str:
 
     Returns:
         str: A prefixed, section-name-safe, collision-resistant box name.
+
     """
     digest = policy_fingerprint(policy_name)[:8]
     budget = BOX_NAME_MAX - len(BOX_PREFIX) - len(digest) - 1
@@ -167,6 +174,7 @@ def boxed_image_paths(sample_path: str, box_name: str) -> tuple[str, ...]:
         tuple[str, ...]: Lowercase image path spellings to admit into
             the ancestry tree; empty for non-drive-letter paths (UNC),
             where the copy location is not derivable this way.
+
     """
     parsed = PureWindowsPath(sample_path)
     if len(parsed.drive) != 2 or parsed.drive[1] != ":":
@@ -197,6 +205,7 @@ def find_config_folder(install_folder: Path | None = None) -> Path:
 
     Raises:
         SandboxieMissing: If no candidate carries a config.
+
     """
     folders = (
         (Path(install_folder),)
@@ -216,6 +225,8 @@ def ensure_box(
     offline: bool,
     auto_delete: bool,
     start_exe: Path | None = None,
+    intent: str | None = None,
+    sample_path: Path | None = None,
 ) -> bool:
     """
     Make sure the box section exists in Sandboxie.ini.
@@ -242,6 +253,10 @@ def ensure_box(
            /tmpfs-style policy; False for persistent box contents.
         start_exe (Path | None): The Start.exe to trigger /reload with;
             resolved from the install search when None.
+        intent (str | None): detonate closes the user-profile folders;
+            app and browser keep the normal box view.
+        sample_path (Path | None): Folder of the launched sample, left
+            open so a detonate run can still execute it.
 
     Returns:
         bool: True when the box needed creating (and got /reload'd),
@@ -250,6 +265,7 @@ def ensure_box(
 
     Raises:
         SandboxieMissing: If Sandboxie.ini cannot be located.
+
     """
     ini = _locate_config()
     text = ini.read_text(encoding="utf-8", errors="replace")
@@ -289,6 +305,12 @@ def ensure_box(
             lines.append(BOX_OFFLINE_LINE)
         if auto_delete:
             lines.append("AutoDelete=y")
+        if intent == "detonate":
+            home = Path.home()
+            for relative in SANDBOXIE_CLOSED_PROFILE_PATHS:
+                lines.append(f"ClosedFilePath={home / relative}")
+            if sample_path is not None:
+                lines.append(f"OpenFilePath={Path(sample_path).resolve().parent}")
         header = ["; === CoreBytes managed box ==="]
         text = text.rstrip() + "\n\n" + "\n".join([*header, *lines]) + "\n"
     # The write is atomic (staging file + rename on the same volume):
@@ -301,7 +323,10 @@ def ensure_box(
     # The driver only re-reads Sandboxie.ini on request: /reload is the
     # documented way to pick up a new section without a driver restart.
     subprocess.run(
-        [str(start_exe or find_start_exe()), "/reload"], check=False, timeout=10
+        [str(start_exe or find_start_exe()), "/reload"],
+        check=False,
+        timeout=10,
+        **hidden_kwargs(),
     )
     # True is reserved for real creations; a legacy Enabled=y patch is
     # bookkeeping, not box creation.
@@ -340,6 +365,7 @@ def plant_honeypots(
     Returns:
         list[Path]: The planted decoy paths (host spelling, inside the
             box copy folder), possibly empty when no root was usable.
+
     """
     planted: list[Path] = []
     for root in copy_roots or SANDBOXIE_COPY_ROOT_CANDIDATES:
@@ -390,6 +416,7 @@ def build_start_command(
 
     Returns:
         list[str]: The spawning command, ready for Popen on Windows.
+
     """
     return [
         str(start_exe),
@@ -411,12 +438,14 @@ def terminate_box(box: str, start_exe: Path | None = None) -> None:
     Args:
         box (str): The box name whose processes must die.
         start_exe (Path | None): Start.exe path; resolved when None.
+
     """
     try:
         subprocess.run(
             [str(start_exe or find_start_exe()), f"/box:{box}", "/terminate"],
             check=False,
             timeout=10,
+            **hidden_kwargs(),
         )
     except (OSError, SandboxieMissing, subprocess.TimeoutExpired):
         # A failed kill must not stop the run bookkeeping: the wrapper
@@ -450,6 +479,7 @@ def list_box_pids(
 
     Returns:
         list[int]: Pids without the leading count line, [] on failure.
+
     """
     try:
         completed = subprocess.run(
@@ -457,6 +487,7 @@ def list_box_pids(
             capture_output=True,
             check=False,
             timeout=10,
+            **hidden_kwargs(),
         )
     except (OSError, SandboxieMissing, subprocess.TimeoutExpired):
         return []
@@ -491,13 +522,12 @@ def _pid_images() -> dict[int, str] | None:
     """
     Map every live pid on the host to its lowercased image name.
 
-    Args:
-        None.
 
     Returns:
         dict[int,str] | None: A pid keyed name map, or None when the
             tasklist call could not answer - the caller must then show
             the unfiltered pid list rather than guess.
+
     """
     try:
         completed = subprocess.run(
@@ -505,6 +535,7 @@ def _pid_images() -> dict[int, str] | None:
             capture_output=True,
             check=False,
             timeout=10,
+            **hidden_kwargs(),
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -529,6 +560,7 @@ def delete_box_contents(box: str, start_exe: Path | None = None) -> None:
     Args:
         box (str): The box name whose contents must go.
         start_exe (Path | None): Start.exe path; resolved when None.
+
     """
     try:
         subprocess.run(
@@ -539,6 +571,7 @@ def delete_box_contents(box: str, start_exe: Path | None = None) -> None:
             ],
             check=False,
             timeout=30,
+            **hidden_kwargs(),
         )
     except (OSError, SandboxieMissing, subprocess.TimeoutExpired):
         pass
@@ -556,6 +589,7 @@ def _locate_config() -> Path:
 
     Raises:
         SandboxieMissing: If no config file exists there.
+
     """
     folder = find_config_folder()
     for name in INI_CANDIDATES:
@@ -575,6 +609,7 @@ def _has_section(text: str, name: str) -> bool:
 
     Returns:
         bool: True when "[name]" exists as its own line.
+
     """
     pattern = re.compile(rf"(?m)^\[{re.escape(name)}\]\s*$")
     return pattern.search(text) is not None
@@ -592,6 +627,7 @@ def _section_span(text: str, name: str) -> tuple[int, int] | None:
         tuple[int, int] | None: Start (right behind the header line) and
             end (before the next "[..." line or the text end) offsets,
             None when the section does not exist.
+
     """
     header = re.compile(rf"(?m)^\[{re.escape(name)}\][ \t]*$").search(text)
     if header is None:
@@ -611,6 +647,7 @@ def _section_has_enabled(text: str, name: str) -> bool:
 
     Returns:
         bool: True when an Enabled= line sits inside the section body.
+
     """
     span = _section_span(text, name)
     if span is None:
@@ -633,6 +670,7 @@ def _insert_section_line(text: str, name: str, line: str) -> str:
 
     Returns:
         str: The ini text with the line added.
+
     """
     span = _section_span(text, name)
     if span is None:
@@ -653,6 +691,7 @@ def _insert_enabled(text: str, name: str) -> str:
 
     Returns:
         str: The ini text with the Enabled line added.
+
     """
     return _insert_section_line(text, name, "Enabled=y")
 
@@ -668,6 +707,7 @@ def _section_has_line(text: str, name: str, setting: str) -> bool:
 
     Returns:
         bool: True when a "setting=" line sits inside the section body.
+
     """
     span = _section_span(text, name)
     if span is None:
@@ -688,6 +728,7 @@ def _remove_section_line(text: str, name: str, setting: str) -> str:
 
     Returns:
         str: The ini text with the setting's lines dropped.
+
     """
     span = _section_span(text, name)
     if span is None:

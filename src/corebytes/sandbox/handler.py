@@ -37,6 +37,7 @@ def policy_for_host():
     Returns:
         module: corebytes.sandbox.windows.policy on Windows,
             corebytes.sandbox.linux.policy everywhere else.
+
     """
     import os
 
@@ -57,6 +58,13 @@ Policy = LinuxPolicy | WindowsPolicy
 
 
 class SandboxHandler:
+    """
+    Dispatch a sandbox run to the backend for the sample OS.
+
+    The platform policy is resolved from the same OS so confinement and
+    monitoring agree on what is enforced.
+    """
+
     def __init__(self, os: str):
         """
         Initialize the sandbox handler with the file's OS from DetectOS.
@@ -66,6 +74,7 @@ class SandboxHandler:
                 DetectOS ("Linux", "Windows", ...). The monitor side
                 resolves from its lowercase name; the sandbox side is
                 the explicit if/elif below.
+
         """
         self.os = os
         try:
@@ -105,6 +114,7 @@ class SandboxHandler:
         argv: list[str] | None = None,
         policy: Policy | None = None,
         trace_consumer: Callable[[str], None] | None = None,
+        pid_consumer: Callable[[int], None] | None = None,
     ) -> int:
         """
         Run the sandbox for the given file.
@@ -123,6 +133,7 @@ class SandboxHandler:
         Returns:
             int: The exit code of the sandboxed program, or -2 when no
                 platform sandbox exists for this OS.
+
         """
         if self.sandbox is None:
             print(f"Sandbox for {self.os} is not yet supported")
@@ -133,6 +144,7 @@ class SandboxHandler:
             argv=argv,
             policy=policy,
             trace_consumer=trace_consumer,
+            pid_consumer=pid_consumer,
         )
         self.last_output = self.sandbox.last_output
         self.last_result = getattr(self.sandbox, "last_result", None)

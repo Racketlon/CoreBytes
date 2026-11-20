@@ -10,9 +10,9 @@ the known verdict.
 Requires a VirusTotal API key (free tier: 4 lookups/min).
 """
 
-import requests
+import os
 
-from corebytes.config.configs import VIRUSTOTAL_API_KEY
+import requests
 
 
 class VirusTotal:
@@ -23,16 +23,28 @@ class VirusTotal:
         vt = VirusTotal(api_key="your_key")
         result = vt.get_response("file_hash_here")
         # result["data"]["attributes"]["last_analysis_stats"] for detection stats
+
     """
 
-    def __init__(self, api_key: str = VIRUSTOTAL_API_KEY) -> None:
+    def __init__(self, api_key: str | None = None) -> None:
         """
         Initialise the session with the API key.
 
+        The key is read from the environment at construction time, not
+        bound as an import-time default. The GUI writes new keys to
+        os.environ when settings are saved, so a fresh engine picks them
+        up immediately without an application restart (the old default
+        argument froze the key at import and broke that on the long-lived
+        Windows GUI process).
+
         Args:
-            api_key (str): VirusTotal API key (default from configs.VIRUSTOTAL_API_KEY).
+            api_key (str | None): Explicit key; defaults to the current
+                VIRUSTOTAL_API_KEY environment value.
+
         """
-        self.API_KEY = api_key
+        self.API_KEY = (
+            api_key if api_key is not None else os.getenv("VIRUSTOTAL_API_KEY", "")
+        )
         self.URL = "https://www.virustotal.com/api/v3/files"
         self.HEADERS = {"x-apikey": self.API_KEY}
 
@@ -47,6 +59,7 @@ class VirusTotal:
             Parsed JSON response with attributes like last_analysis_stats,
             popular_threat_classification, and type_description.
             Returns {"error": {"code": "NotFoundError"}} if unseen.
+
         """
         response = requests.get(f"{self.URL}/{filehash}", headers=self.HEADERS)
         return response.json()

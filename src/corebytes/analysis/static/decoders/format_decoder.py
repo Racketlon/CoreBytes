@@ -26,6 +26,7 @@ class FormatDecoder(BaseDecoder):
 
     Each format has its own detection method to identify the encoding
     type before attempting to decode.
+
     """
 
     def __init__(self) -> None:
@@ -45,6 +46,7 @@ class FormatDecoder(BaseDecoder):
 
         Returns:
             bool: True if data looks like valid Base64
+
         """
         if len(data) < 4:
             return False
@@ -63,6 +65,7 @@ class FormatDecoder(BaseDecoder):
 
         Returns:
             bool: True if data looks like valid hex encoding
+
         """
         if len(data) < 2:
             return False
@@ -91,6 +94,7 @@ class FormatDecoder(BaseDecoder):
 
         Returns:
             bool: True if data looks like UTF-16-LE encoded ASCII
+
         """
         if len(data) < 4 or len(data) % 2 != 0:
             return False
@@ -116,6 +120,7 @@ class FormatDecoder(BaseDecoder):
         Returns:
             DecoderResult: Result with decoded_data on success, or
                 error_message describing which format was not found
+
         """
         if self._is_hex(shellcode):
             decoded = bytes.fromhex(shellcode.decode("ascii"))

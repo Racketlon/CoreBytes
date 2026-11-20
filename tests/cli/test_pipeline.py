@@ -1,6 +1,5 @@
 """
 Tests for the CLI pipeline wiring.
-
 The pipeline owns the order of the stages and the caching decision. The
 stage functions, the cache and the hasher are replaced with recorders so
 the tests can assert which stage ran, in what order and what was stored.
@@ -14,7 +13,9 @@ import corebytes.cli.pipeline as pipeline
 
 
 class FakeCache:
-    """A cache that returns a fixed entry and records what is stored."""
+    """
+    A cache that returns a fixed entry and records what is stored.
+    """
 
     def __init__(self, entry=None):
         self.entry = entry
@@ -47,7 +48,9 @@ def _args(**overrides):
 
 
 class Recorder:
-    """A callable that records its calls and returns a fixed value."""
+    """
+    A callable that records its calls and returns a fixed value.
+    """
 
     def __init__(self, value=None):
         self.value = value
@@ -60,7 +63,9 @@ class Recorder:
 
 @pytest.fixture
 def wire(monkeypatch):
-    """Install recorder stages and return them plus the fake cache."""
+    """
+    Install recorder stages and return them plus the fake cache.
+    """
 
     def _wire(entry=None, hash_result=("digest", 7), hash_error=None):
         cache = FakeCache(entry)
@@ -97,10 +102,14 @@ def _path(tmp_path) -> Path:
 
 
 class TestCacheHit:
-    """Tests for the cache-hit path."""
+    """
+    Tests for the cache-hit path.
+    """
 
     def test_hit_serves_stored_entry_and_runs_sandbox(self, capture, wire, tmp_path):
-        """A cache hit skips the scanners and goes straight to the sandbox."""
+        """
+        A cache hit skips the scanners and goes straight to the sandbox.
+        """
         cache, rec = wire(entry={"stages": ["static"], "file": "old"})
         capture(pipeline)
         pipeline.run_pipeline(_args(), _path(tmp_path))
@@ -113,7 +122,9 @@ class TestCacheHit:
         assert cache.puts == []
 
     def test_blocked_entry_is_not_executed(self, capture, wire, tmp_path):
-        """A cached malicious entry is reported and never executed."""
+        """
+        A cached malicious entry is reported and never executed.
+        """
         _, rec = wire(entry={"blocked": True, "stages": ["static"]})
         capture(pipeline)
         pipeline.run_pipeline(_args(), _path(tmp_path))
@@ -122,7 +133,9 @@ class TestCacheHit:
         assert rec["sandbox_stage"].calls == []
 
     def test_cache_hit_with_behaviour_gets_a_stop_report(self, capture, wire, tmp_path):
-        """A re-run that misbehaves again is reported without an overview."""
+        """
+        A re-run that misbehaves again is reported without an overview.
+        """
         _, rec = wire(entry={"stages": ["static"], "file": "old"})
         rec["sandbox_stage"].value = (
             "[sandbox] signal: tried to get root or kernel access"
@@ -136,7 +149,9 @@ class TestCacheHit:
         assert kwargs["findings"] == ["tried to get root or kernel access"]
 
     def test_no_cache_flag_skips_lookup(self, capture, wire, tmp_path):
-        """--no-cache ignores a stored entry and re-runs the scanners."""
+        """
+        --no-cache ignores a stored entry and re-runs the scanners.
+        """
         cache, rec = wire(entry={"stages": ["static"]})
         capture(pipeline)
         pipeline.run_pipeline(_args(no_cache=True, no_ha=True), _path(tmp_path))
@@ -146,10 +161,14 @@ class TestCacheHit:
 
 
 class TestBackgroundRun:
-    """--background detaches the detonation; scanners stay out of it."""
+    """
+    --background detaches the detonation; scanners stay out of it.
+    """
 
     def test_background_skips_scanners_but_spawns(self, capture, wire, tmp_path):
-        """No OSINT/static/dynamic/AI - the pipeline goes to the gate."""
+        """
+        No OSINT/static/dynamic/AI - the pipeline goes to the gate.
+        """
         cache, rec = wire(entry=None)
         capture(pipeline)
         pipeline.run_pipeline(_args(background=True), _path(tmp_path))
@@ -165,7 +184,9 @@ class TestBackgroundRun:
     def test_background_reuses_cached_bytes_without_scanners(
         self, capture, wire, tmp_path
     ):
-        """Repeated detached runs do not re-analyse the same bytes."""
+        """
+        Repeated detached runs do not re-analyse the same bytes.
+        """
         cache, rec = wire(
             entry={"stages": ["osint", "static", "dynamic"], "file": "old"}
         )
@@ -176,7 +197,9 @@ class TestBackgroundRun:
         assert len(rec["sandbox_stage"].calls) == 1
 
     def test_background_refuses_a_blocked_cache_entry(self, capture, wire, tmp_path):
-        """Cached malicious bytes never reach the detached worker."""
+        """
+        Cached malicious bytes never reach the detached worker.
+        """
         cache, rec = wire(entry={"blocked": True, "stages": ["static"]})
         capture(pipeline)
         pipeline.run_pipeline(_args(background=True), _path(tmp_path))
@@ -185,7 +208,9 @@ class TestBackgroundRun:
         assert rec["sandbox_stage"].calls == []
 
     def test_background_no_cache_still_skips_everything(self, capture, wire, tmp_path):
-        """--no-cache does not force analysis onto a detached run."""
+        """
+        --no-cache does not force analysis onto a detached run.
+        """
         cache, rec = wire(entry={"stages": ["static"]})
         capture(pipeline)
         pipeline.run_pipeline(_args(background=True, no_cache=True), _path(tmp_path))
@@ -196,10 +221,14 @@ class TestBackgroundRun:
 
 
 class TestFullRun:
-    """Tests for runs that go through the scanners."""
+    """
+    Tests for runs that go through the scanners.
+    """
 
     def test_static_finding_triggers_ai_and_is_cached(self, capture, wire, tmp_path):
-        """A static finding reaches the AI step and the result is stored."""
+        """
+        A static finding reaches the AI step and the result is stored.
+        """
         cache, rec = wire(entry=None)
         rec["run_static_analysis"].value = [["Entropy High", "body"]]
         capture(pipeline)
@@ -237,7 +266,9 @@ class TestFullRun:
         )
 
     def test_failed_dynamic_does_not_claim_coverage(self, capture, wire, tmp_path):
-        """Same rule for a Failed Hybrid Analysis run."""
+        """
+        Same rule for a Failed Hybrid Analysis run.
+        """
         cache, rec = wire(entry=None)
         rec["run_dynamic_analysis"].value = ["Failed"]
         capture(pipeline)
@@ -246,7 +277,9 @@ class TestFullRun:
         assert set(cache.puts[0][1]["stages"]) == {"static", "osint"}
 
     def test_real_dynamic_report_claims_coverage(self, capture, wire, tmp_path):
-        """A report with a verdict covers the dynamic stage as before."""
+        """
+        A report with a verdict covers the dynamic stage as before.
+        """
         cache, rec = wire(entry=None)
         rec["run_dynamic_analysis"].value = [
             "Anti-Virus Detect: 0\nVirus Family: none\nThreat Score: 0\nVerdict: no specific threat"
@@ -273,7 +306,9 @@ class TestFullRun:
             assert cache.puts[0][1]["osint"] is None
 
     def test_overview_comes_before_the_sandbox(self, capture, wire, tmp_path):
-        """The overview is on screen before the user decides on the run."""
+        """
+        The overview is on screen before the user decides on the run.
+        """
         _, rec = wire(entry=None)
         capture(pipeline)
         pipeline.run_pipeline(_args(no_ha=True), _path(tmp_path))
@@ -285,7 +320,9 @@ class TestFullRun:
         )
 
     def test_sandbox_findings_trigger_a_second_report(self, capture, wire, tmp_path):
-        """Malicious sandbox behaviour is followed by an AI stop report."""
+        """
+        Malicious sandbox behaviour is followed by an AI stop report.
+        """
         _, rec = wire(entry=None)
         rec["sandbox_stage"].value = (
             "[sandbox] signal: renamed files to an encrypted-looking extension"
@@ -301,7 +338,9 @@ class TestFullRun:
         assert second["required"] == "I suggest not to run this file."
 
     def test_sandbox_findings_flag_the_file_as_blocked(self, capture, wire, tmp_path):
-        """Behaviour the monitor stopped blocks the cached bytes."""
+        """
+        Behaviour the monitor stopped blocks the cached bytes.
+        """
         cache, rec = wire(entry=None)
         rec["sandbox_stage"].value = (
             "[sandbox] signal: tried to get root or kernel access"
@@ -312,7 +351,9 @@ class TestFullRun:
         assert cache.puts[0][1]["blocked"] is True
 
     def test_clean_run_stays_unblocked(self, capture, wire, tmp_path):
-        """A sandbox pass without behaviour findings does not block."""
+        """
+        A sandbox pass without behaviour findings does not block.
+        """
         cache, rec = wire(entry=None)
         rec["sandbox_stage"].value = "all good"
         capture(pipeline)
@@ -321,7 +362,9 @@ class TestFullRun:
         assert cache.puts[0][1]["blocked"] is False
 
     def test_virustotal_hit_stops_early(self, capture, wire, tmp_path):
-        """A VirusTotal detection skips static analysis and the sandbox."""
+        """
+        A VirusTotal detection skips static analysis and the sandbox.
+        """
         cache, rec = wire(entry=None)
         rec["run_osint"].value = [
             {"malicious": 20, "suspicious": 0, "undetected": 44},
@@ -338,7 +381,9 @@ class TestFullRun:
         assert cache.puts[0][1]["osint"].startswith("VirusTotal flagged")
 
     def test_virustotal_error_is_not_a_flag(self, capture, wire, tmp_path):
-        """An API error must never block the file like a verdict would."""
+        """
+        An API error must never block the file like a verdict would.
+        """
         cache, rec = wire(entry=None)
         rec["run_osint"].value = ["Error", "rate limit exceeded"]
         capture(pipeline)
@@ -350,7 +395,9 @@ class TestFullRun:
         assert cache.puts[0][1]["blocked"] is False
 
     def test_virustotal_dict_hit_carries_the_fact(self, capture, wire, tmp_path):
-        """The ai=True OSINT dict shows the fact panel and stores only osint."""
+        """
+        The ai=True OSINT dict shows the fact panel and stores only osint.
+        """
         stats = {"malicious": 20, "suspicious": 0, "undetected": 44}
         cache, rec = wire(entry=None)
         rec["run_osint"].value = [stats, "ELF", "Trojan.Linux.Agent", "trojan"]
@@ -368,7 +415,9 @@ class TestFullRun:
         assert rec["sandbox_stage"].calls == []
 
     def test_nothing_found_still_shows_an_overview(self, capture, wire, tmp_path):
-        """A clean file still gets the overview the user decides with."""
+        """
+        A clean file still gets the overview the user decides with.
+        """
         cache, rec = wire(entry=None)
         buffer = capture(pipeline)
         pipeline.run_pipeline(_args(no_ha=True), _path(tmp_path))
@@ -379,7 +428,9 @@ class TestFullRun:
         assert cache.puts[0][1]["ai"] == "AI"
 
     def test_sample_arguments_reach_the_sandbox(self, capture, wire, tmp_path):
-        """Flags after the file path are not passed to the sample."""
+        """
+        Flags after the file path are not passed to the sample.
+        """
         _, rec = wire(entry=None)
         rec["run_static_analysis"].value = [["Entropy High", "body"]]
         capture(pipeline)
@@ -393,7 +444,9 @@ class TestFullRun:
         assert argv == ["7", "x"]
 
     def test_hasher_error_skips_caching(self, capture, wire, tmp_path):
-        """If the file cannot be hashed the run still proceeds, uncached."""
+        """
+        If the file cannot be hashed the run still proceeds, uncached.
+        """
         cache, rec = wire(entry=None, hash_error=OSError("boom"))
         capture(pipeline)
         pipeline.run_pipeline(_args(no_ha=True), _path(tmp_path))

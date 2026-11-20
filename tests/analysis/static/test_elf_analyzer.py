@@ -1,6 +1,5 @@
 """
 Tests for ELF Analyzer
-
 We test the ELFAnalyzer by parsing real ELF binaries from the
 system and verifying section parsing, imports, and entropy.
 """
@@ -12,7 +11,9 @@ from corebytes.analysis.static.elf_analyzer import ELFAnalyzer
 
 
 class TestELFAnalyzer:
-    """Tests for the ELFAnalyzer class."""
+    """
+    Tests for the ELFAnalyzer class.
+    """
 
     def test_parse_elf_from_real_binary(self):
         """

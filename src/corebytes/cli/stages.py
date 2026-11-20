@@ -68,6 +68,7 @@ def app_folder(path: Path) -> Path:
 
     Returns:
         Path: <apps>/<sample file name>.
+
     """
     return sandbox_home(str(path.name))
 
@@ -91,6 +92,7 @@ def _resolve_log_target(path: Path, log_name: str) -> tuple[Path, str]:
 
     Returns:
         tuple[Path, str]: (log target path, "o" or "a").
+
     """
     target = app_folder(path) / log_name
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -102,7 +104,7 @@ def _resolve_log_target(path: Path, log_name: str) -> tuple[Path, str]:
             str(
                 Prompt.ask(
                     f"[bold yellow]{log_name} already exists for "
-                    f"{path.name} -- overwrite (o) or append (a)?[/]",
+                    f"{path.name!r} -- overwrite (o) or append (a)?[/]",
                     default="overwrite",
                 )
             )
@@ -134,6 +136,7 @@ def _spawn_background(path: Path, argv: list[str]) -> str | None:
     Returns:
         str | None: An empty string as the sentinel for "job spawned, no
         foreground output", or None when the spawn itself failed.
+
     """
     target, mode = _resolve_log_target(path, SANDBOX_BACKGROUND_LOG_NAME)
     is_pyinstaller = bool(
@@ -222,6 +225,7 @@ def check_os(path: Path) -> bool:
 
     Returns:
         bool: True when the host can run the file, False otherwise.
+
     """
     with Status("[bold blue]Checking OS compatibility...", spinner="dots"):
         result = engine.check_os_file_support(path)
@@ -253,6 +257,7 @@ def run_osint(path: Path) -> list:
 
     Returns:
         list: The raw OSINT result.
+
     """
     with Status("[bold blue]Querying VirusTotal...", spinner="dots"):
         result = engine.osint(path, ai=True)
@@ -298,6 +303,7 @@ def run_static_analysis(path: Path) -> list:
 
     Returns:
         list: The raw static analysis result.
+
     """
     with Status("[bold blue]Running static analysis...", spinner="dots"):
         result = engine.static_malware_analysis(path, ai=True)
@@ -351,6 +357,7 @@ def _elapsed_text(seconds: int) -> str:
 
     Returns:
         str: "42s" under the minute mark, "3min 42s" above it.
+
     """
     if seconds < 60:
         return f"{seconds}s"
@@ -367,6 +374,7 @@ def run_dynamic_analysis(path: Path):
 
     Returns:
         list | None: The raw dynamic analysis result.
+
     """
     with Status(
         "[bold blue]Submitting to Hybrid Analysis...", spinner="dots"
@@ -377,6 +385,9 @@ def run_dynamic_analysis(path: Path):
         # a frozen or broken program (first scans of unseen files can
         # take a long time; HA keeps the job running on its server).
         def _tick(seconds: int) -> None:
+            """
+            Refresh the spinner with the cloud scan elapsed time.
+            """
             if seconds:
                 status.update(
                     f"[bold blue]Hybrid Analysis running "
@@ -434,6 +445,7 @@ def run_ai_assessment(
 
     Returns:
         str: The assessment text shown to the user.
+
     """
     payload = collected_data if verbose else (brief or collected_data)
     with Status("[bold blue]Consulting AI...", spinner="dots"):
@@ -442,10 +454,11 @@ def run_ai_assessment(
     content = response["message"]["content"]
     if not verbose:
         content = short_verdict(content, with_disclaimer=with_disclaimer)
-        if required:
-            content = apply_required_verdict(
-                content, required, name, findings, with_disclaimer
-            )
+    # The scanner verdict is authoritative in every mode, including --long-ai.
+    if required:
+        content = apply_required_verdict(
+            content, required, name, findings, with_disclaimer
+        )
     panel = Panel(
         Markdown(content),
         title=title,
@@ -464,6 +477,7 @@ def _policy_name(path: Path) -> str:
 
     Returns:
         str: The policy name, or "unknown" when resolution fails.
+
     """
     try:
         return describe(resolve_policy(path, None))["name"]
@@ -495,6 +509,7 @@ def _sandbox_result_text(
 
     Returns:
         str: The code plus a plain-language note where one applies.
+
     """
     if result is None:
         return "n/a"
@@ -522,6 +537,7 @@ def _sandbox_endings(engine) -> tuple[bool, bool]:
 
     Returns:
         tuple[bool, bool]: (stopped, timed_out), False when unknown.
+
     """
     result_info = getattr(engine, "sandbox_result", None)
     if result_info is None:
@@ -574,6 +590,7 @@ def sandbox_stage(
         str | None: The captured output of the run (empty for a
             background job, which has no foreground output), or None when
             the user skipped the sandbox or the detach failed.
+
     """
     show_policy(path)
     verdict = str(
@@ -612,7 +629,7 @@ def sandbox_stage(
             "\n".join(
                 [
                     f"CoreBytes run log, analysis {datetime.now(UTC).isoformat()}",
-                    f"file: {path.name}",
+                    f"file: {path.name!r}",
                     f"policy: {_policy_name(path)}",
                     f"trace: live event stream ({TRACE_TOOL})",
                     "",
@@ -626,6 +643,9 @@ def sandbox_stage(
     try:
 
         def emit_trace(line: str) -> None:
+            """
+            Append one prefixed trace line to the open log file.
+            """
             if handle is not None:
                 # Same trace prefix as --debug, so a log reader can
                 # tell the evidence stream apart from the sample's own
@@ -645,7 +665,7 @@ def sandbox_stage(
             console.print(
                 Panel(
                     Text(
-                        f"The sandbox policy for {path.name} is invalid, "
+                        f"The sandbox policy for {path.name!r} is invalid, "
                         f"so the run was refused:\n{error}\n\n"
                         "Fix it with:  corebytes --policy <file>\n"
                         "(or delete the <stem>.toml in the sandbox config "

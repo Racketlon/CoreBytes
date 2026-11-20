@@ -52,18 +52,23 @@ def hash_file(path: Path | str) -> tuple[str, int]:
 
     Raises:
         OSError: If the file cannot be read.
+
     """
     digest = Hashing().get_sha256_sum(Path(path))
     return digest, os.path.getsize(path)
 
 
 def _timestamp() -> str:
-    """Return the current UTC time as a readable string for cache entries."""
+    """
+    Return the current UTC time as a readable string for cache entries.
+    """
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
 class AnalysisCache:
-    """SHA-256 keyed store of previous analysis results."""
+    """
+    SHA-256 keyed store of previous analysis results.
+    """
 
     def __init__(self, path: Path = CACHE_DEFAULT_PATH) -> None:
         """
@@ -71,6 +76,7 @@ class AnalysisCache:
 
         Args:
             path (Path): Location of the JSON store.
+
         """
         self.path = path
 
@@ -81,12 +87,65 @@ class AnalysisCache:
         Returns:
             dict[str, Any]: The parsed store. Anything unreadable, or that is
                 not a JSON object, parses as an empty cache (a safe miss).
+
         """
         try:
             raw = json.loads(self.path.read_text("utf-8"))
         except (OSError, ValueError):
             return {}
         return raw if isinstance(raw, dict) else {}
+
+    def entries(self) -> dict[str, Any]:
+        """
+        Return the whole store for inspection.
+
+        Returns:
+            dict[str, Any]: Digest-keyed entries. A corrupt or missing store
+                reads as empty, the same safe miss the lookup path uses.
+
+        """
+        return self._load()
+
+    def save(self, data: dict[str, Any]) -> None:
+        """
+        Persist a whole store with the same safe write rules as ``put``.
+
+        Args:
+            data (dict[str, Any]): Complete digest-keyed store to write.
+
+
+        """
+        self._save(data)
+
+    def remove(self, digest: str) -> bool:
+        """
+        Delete one stored result.
+
+        Args:
+            digest (str): SHA-256 key of the entry to delete.
+
+        Returns:
+            bool: True when an entry was actually removed.
+
+        """
+        data = self._load()
+        if digest not in data:
+            return False
+        del data[digest]
+        self._save(data)
+        return True
+
+    def clear(self) -> int:
+        """
+        Delete every stored result.
+
+        Returns:
+            int: Number of entries that were removed.
+
+        """
+        count = len(self._load())
+        self._save({})
+        return count
 
     def get(self, digest: str, want: Iterable[str]) -> dict[str, Any] | None:
         """
@@ -102,6 +161,7 @@ class AnalysisCache:
                 not a stored dict at all. A blocked entry is returned
                 regardless of coverage: the flag already decided the fate
                 of these bytes.
+
         """
         entry = self._load().get(digest)
         if not isinstance(entry, dict):
@@ -126,6 +186,7 @@ class AnalysisCache:
             digest (str): SHA-256 hex digest of the analysed bytes.
             record (dict[str, Any]): Result payload. Its ``stages`` list is
                 normalised and sorted so cache hits compare cleanly.
+
         """
         data = self._load()
         data[digest] = {
@@ -141,6 +202,7 @@ class AnalysisCache:
 
         Args:
             data (dict[str, Any]): The complete store to persist.
+
         """
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=CACHE_MODE_DIR)
         try:

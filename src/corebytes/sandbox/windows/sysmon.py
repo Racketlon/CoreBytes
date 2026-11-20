@@ -39,10 +39,13 @@ from corebytes.config.constants import (
     SYSMON_RENDER_DROPPED_FIELDS,
     SYSMON_RENDER_FIELD_PRIORITY,
 )
+from corebytes.sandbox.windows.hidden import hidden_kwargs
 
 
 class SysmonChannelMissing(RuntimeError):
-    """Sysmon is not installed; the trace channel does not exist."""
+    """
+    Sysmon is not installed; the trace channel does not exist.
+    """
 
 
 class SysmonTrace:
@@ -60,6 +63,7 @@ class SysmonTrace:
     focus stays narrow by construction: an event belongs to the run
     when its acting image matches the sample path or a process the
     sample created, judged on the stream itself (see _focus).
+
     """
 
     def __init__(
@@ -84,6 +88,7 @@ class SysmonTrace:
                 spellings admitted as ancestry roots - on Windows the
                 Sandboxie copy path under which the sample's image
                 actually appears (see box.boxed_image_paths).
+
         """
         self.sample_path = sample_path
         self.poll_seconds = poll_seconds
@@ -113,6 +118,7 @@ class SysmonTrace:
         Raises:
             SysmonChannelMissing: If wevtutil cannot read the channel,
                 which on Windows means Sysmon is not installed.
+
         """
         self._bookmark = self._latest_record_id()
         self._tree = {self.sample_path.lower()}
@@ -129,6 +135,7 @@ class SysmonTrace:
 
         Returns:
             list[str]: Complete pseudo-syscall events, arrival order.
+
         """
         drained: list[str] = []
         while True:
@@ -140,6 +147,7 @@ class SysmonTrace:
     def stop(self) -> None:
         """
         End the poller thread; already-fetched lines stay in the queue.
+
         """
         self._stop.set()
         if self._worker is not None:
@@ -149,6 +157,7 @@ class SysmonTrace:
     def _poll_loop(self) -> None:
         """
         Poll the channel until stop(), pushing every new event line.
+
         """
         while not self._stop.is_set():
             started = time.monotonic()
@@ -171,6 +180,7 @@ class SysmonTrace:
 
         Raises:
             SysmonChannelMissing: If the channel query fails outright.
+
         """
         with self._lock:
             query = f"*[System[(EventRecordID>{self._bookmark})]]"
@@ -180,6 +190,7 @@ class SysmonTrace:
                 capture_output=True,
                 timeout=10,
                 check=False,
+                **hidden_kwargs(),
             )
         except (OSError, subprocess.TimeoutExpired) as error:
             raise SysmonChannelMissing(f"wevtutil query failed: {error}") from error
@@ -201,6 +212,7 @@ class SysmonTrace:
             SysmonChannelMissing: If the channel does not exist - on a
                 normal Windows host this is the "Sysmon not installed"
                 case.
+
         """
         try:
             completed = subprocess.run(
@@ -208,6 +220,7 @@ class SysmonTrace:
                 capture_output=True,
                 timeout=10,
                 check=False,
+                **hidden_kwargs(),
             )
         except (OSError, subprocess.TimeoutExpired) as error:
             raise SysmonChannelMissing(f"wevtutil query failed: {error}") from error
@@ -233,6 +246,7 @@ class SysmonTrace:
                 in log order. Events outside the sample tree are not
                 returned at all, so host background noise (a random
                 svchost network connect) can never fake a finding.
+
         """
         lines: list[str] = []
         if not xml_text.strip():
@@ -290,6 +304,7 @@ class SysmonTrace:
 
         Returns:
             bool: True when the event must reach the signal tables.
+
         """
         in_tree = image.lower() in self._tree
         # A process start in the tree grows the tree: its children are
@@ -307,7 +322,9 @@ class SysmonTrace:
 
 
 class _Event:
-    """Rendered Sysmon event: system attributes plus a flat data map."""
+    """
+    Rendered Sysmon event: system attributes plus a flat data map.
+    """
 
     def __init__(self, system: dict[str, str], data: dict[str, str]) -> None:
         """
@@ -317,6 +334,7 @@ class _Event:
             system (dict[str, str]): System child tag to text (EventID,
                 EventRecordID, Computer, ...).
             data (dict[str, str]): EventData Name attribute to value.
+
         """
         self.system = system
         self.data = data
@@ -336,6 +354,7 @@ def _iter_any(root: ElementTree.Element, tag: str):
 
     Yields:
         ElementTree.Element: Every matching element, document order.
+
     """
     for element in root.iter():
         if element.tag.rsplit("}", 1)[-1] == tag:
@@ -352,6 +371,7 @@ def _event_data(event_element: ElementTree.Element) -> _Event:
 
     Returns:
         _Event: System map plus the data map without bookkeeping.
+
     """
     system: dict[str, str] = {}
     for section in _iter_any(event_element, "System"):
@@ -384,6 +404,7 @@ def _render_line(name: str, image: str, data: dict[str, str]) -> str:
             (SYSMON_RENDER_FIELD_PRIORITY) next so row scans cannot be
             fenced in by parentheses in version-string fields, the
             rest in log order.
+
     """
     annotation = data.get("TargetInTree")
     head: list[str] = []
@@ -419,6 +440,7 @@ def _snake(name: str) -> str:
     Returns:
         str: The snake_case form ("target_filename"), punctuation-free
             so the normalized lines stay regex-friendly.
+
     """
     plain = re.sub(r"[^A-Za-z0-9]+", "", name)
     snake = re.sub(r"(?<=[a-z0-9])([A-Z])", r"_\1", plain)

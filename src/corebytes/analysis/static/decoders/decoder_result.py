@@ -21,6 +21,7 @@ class DecoderResult:
         metadata: Additional information about the decoding process
             (e.g. method name and key for MathDecoder).
         error_message: Error description if decoding failed.
+
     """
 
     success: bool

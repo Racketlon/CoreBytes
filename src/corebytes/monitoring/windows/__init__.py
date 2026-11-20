@@ -1,4 +1,5 @@
-"""Windows-specific detectors of the runtime monitoring package.
+"""
+Windows-specific detectors of the runtime monitoring package.
 
 Platform folder contract (discovered by monitoring.registry):
 
@@ -44,6 +45,7 @@ def detectors(intent: str = "detonate") -> list[Monitor]:
     Returns:
         list[Monitor]: The monitors in chain order (signals first, then
             the honeypot, matching the Linux folder).
+
     """
     return [
         SignalMonitor(syscall_signals_for_platform("windows", intent)),

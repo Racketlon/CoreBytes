@@ -21,6 +21,7 @@ class Entropy:
 
     Scores range from 0.0 (all bytes identical, e.g. NOP slides) to
     8.0 (uniform byte distribution, typical of encrypted content).
+
     """
 
     def __init__(self) -> None:
@@ -41,6 +42,7 @@ class Entropy:
 
         Returns:
             float: A value between 0.0 (predictable) and 8.0 (random/encrypted)
+
         """
         if not data:
             return 0.0
@@ -60,6 +62,7 @@ class Entropy:
 
         Returns:
             Dict[str, float]: Mapping of section names to their entropy scores
+
         """
         results = {}
         pe_object = pefile.PE(file_path)

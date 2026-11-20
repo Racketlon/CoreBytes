@@ -1,6 +1,5 @@
 """
 Tests for the analysis cache lookup rules.
-
 These run against a real ``AnalysisCache`` at a temporary path, so the
 stage-coverage rule and the blocked-entry recall are verified on disk,
 not through wired mocks.
@@ -12,10 +11,14 @@ from corebytes.core.analysis_cache import AnalysisCache
 
 
 class TestCacheGet:
-    """Tests for AnalysisCache.get."""
+    """
+    Tests for AnalysisCache.get.
+    """
 
     def test_entry_must_cover_every_wanted_stage(self, tmp_path: Path) -> None:
-        """A shallow entry answers only runs that want no more."""
+        """
+        A shallow entry answers only runs that want no more.
+        """
         cache = AnalysisCache(tmp_path / "cache.json")
         cache.put("h1", {"stages": ["osint"], "file": "x"})
 
@@ -27,7 +30,6 @@ class TestCacheGet:
     ) -> None:
         """
         A flagged file is refused on any invocation.
-
         A VT-flagged file stops before static/dynamic ever run, so its
         entry can never satisfy full stage coverage; the flag itself is
         the stored verdict and must recall on every later run.
@@ -48,12 +50,16 @@ class TestCacheGet:
         assert entry["osint"].startswith("VirusTotal flagged")
 
     def test_unknown_digest_misses(self, tmp_path: Path) -> None:
-        """A digest that was never stored is a miss."""
+        """
+        A digest that was never stored is a miss.
+        """
         cache = AnalysisCache(tmp_path / "cache.json")
         assert cache.get("nothing", ["static"]) is None
 
     def test_corrupt_store_fails_safe(self, tmp_path: Path) -> None:
-        """An unreadable store parses as empty, which is a safe miss."""
+        """
+        An unreadable store parses as empty, which is a safe miss.
+        """
         path = tmp_path / "cache.json"
         path.write_text("{not json")
         cache = AnalysisCache(path)

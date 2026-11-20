@@ -533,7 +533,7 @@ orchestrator built underneath it, raw:
 ```python
 {"name": "sample-service_sync", "intent": "detonate", "network": "none",
  "home": "tmpfs", "seccomp": "denylist", "userns": "disabled",
- "fs_read": "/home/andreas/Projects/CoreBytes/Software/docs/reference/samples",
+ "fs_read": "/home/user/corebytes/docs/reference/samples",
  "fs_write": "none", "memory_mb": 1024, "pids_max": 128, "timeout": 30}
 ```
 
@@ -553,7 +553,7 @@ bwrap --unshare-all --unshare-user --die-with-parent --new-session --clearenv \
       --ro-bind-try /bin /bin  --ro-bind-try /sbin /sbin \
       --ro-bind-try /etc/ld.so.cache /etc/ld.so.cache  … (24 /etc entries) … \
       --tmpfs /home --dir /home/corebytes \
-      --ro-bind-try /home/andreas/Projects/CoreBytes/Software/docs/reference/samples /home/andreas/… \
+      --ro-bind-try /home/user/corebytes/docs/reference/samples /home/user/… \
       --tmpfs /run/user/1000 \
       --seccomp @SECCOMP_FD@ \
       --setenv PATH /usr/local/bin:/usr/bin:/bin \

@@ -31,10 +31,13 @@ touching the analysers at all.
 
 1. **Skip, don't redo.** Stages in `stages` covered = not re-run; the static
    panels stored (`static_titles`) are prepared for quick AI recall.
-2. **Refuse on `blocked`.** No code path can "lift" this flag: only
-   behaviour or reputation sets it (see `docs/cli/pipeline.md`), and a fresh
-   run of the same bytes `--no-cache`-d *re-evaluates* the sample but only
-   after the sandbox detonation — static clearance alone never unblocks.
+2. **Refuse on `blocked`.** A flagged verdict is a refusal, served on later
+   runs so it cannot be talked away by a different stage selection. The flag
+   is derived from the stored stage evidence, not trusted blindly: the GUI
+   re-derives it on startup (`repair_cache_flags`) and on every cache hit so
+   a stale flag from an old build, a bare-string OSINT value or a
+   non-detection cloud verdict such as "whitelisted" can no longer keep a
+   clean file flagged. Both UIs use the same verdict rules for this.
 
 ## Clearance paths (and where they deliberately stop)
 

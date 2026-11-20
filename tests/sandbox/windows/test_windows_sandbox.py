@@ -1,6 +1,5 @@
 """
 Tests for the Windows sandbox runner.
-
 The loop is exercised with a faked Popen and a faked Sysmon tail, so
 the semantics (run to exit, monitor kill, timeout, launch failure, box
 cleanup) are judged without Sandboxie or Sysmon on the host - the same
@@ -19,7 +18,9 @@ from corebytes.sandbox.windows.policy import Policy
 
 
 class FakeProcess:
-    """The parts of Popen the watch loop touches."""
+    """
+    The parts of Popen the watch loop touches.
+    """
 
     def __init__(self, exit_after: int = 1, code: int | None = 0):
         self.returncode = None
@@ -40,7 +41,9 @@ class FakeProcess:
 
 
 class FakeTail:
-    """The parts of SysmonTrace the watch loop touches."""
+    """
+    The parts of SysmonTrace the watch loop touches.
+    """
 
     def __init__(self, lines=None):
         self.poll_seconds = 0.01
@@ -61,7 +64,9 @@ class FakeTail:
 
 
 class FakeMonitor:
-    """Scan-only monitor: a finding for the trigger line, none otherwise."""
+    """
+    Scan-only monitor: a finding for the trigger line, none otherwise.
+    """
 
     def __init__(self, reason: str | None = None, trigger: str | None = None):
         self.reason = reason
@@ -77,11 +82,20 @@ class FakeMonitor:
 
 @pytest.fixture()
 def wiring(monkeypatch, tmp_path):
-    """Faked box plumbing: Popen, box calls and reinstallations."""
+    """
+    Faked box plumbing: Popen, box calls and reinstallations.
+    """
     monkeypatch.setattr(
         sandbox_module.box,
         "find_start_exe",
         lambda candidates=None: tmp_path / "Start.exe",
+    )
+    # On Linux Path(r"C:\Sandbox") is a relative path; without this the
+    # decoy planter writes a literal `C:\Sandbox` folder into the repo.
+    monkeypatch.setattr(
+        sandbox_module.box,
+        "SANDBOXIE_COPY_ROOT_CANDIDATES",
+        (tmp_path / "Sandbox",),
     )
     calls: dict[str, list[str]] = {"terminate": [], "delete": [], "pids": []}
     monkeypatch.setattr(
@@ -153,6 +167,23 @@ class TestRunLoop:
         # The default home_mode is tmpfs, so the box contents are deleted.
         assert wiring["calls"]["delete"] == [box.box_name("x")]
 
+    def test_sample_pid_is_reported_to_consumer_and_result(self, wiring, tmp_path):
+        """
+        The boxed sample's host PID reaches the GUI via pid_consumer.
+        """
+        reported: list[int] = []
+        sandbox = WindowsSandbox(monitor=FakeMonitor())
+        wiring["set_process"](FakeProcess(exit_after=1, code=0))
+        wiring["calls"]["pids_results"] = [[4242], []]
+        result = sandbox.run(
+            _sample(tmp_path),
+            policy=Policy(name="pid", trace=False),
+            argv=[],
+            pid_consumer=reported.append,
+        )
+        assert result.pid == 4242
+        assert reported == [4242]
+
     def test_monitor_finding_stops_and_marks_the_output(
         self, wiring, tmp_path, monkeypatch
     ):
@@ -193,7 +224,9 @@ class TestRunLoop:
             sandbox.run(_sample(tmp_path), policy=Policy(name="z", trace=False))
 
     def test_launch_failure_window_needs_an_empty_box(self, wiring, tmp_path):
-        """A pid that appears and goes is the program's own exit path."""
+        """
+        A pid that appears and goes is the program's own exit path.
+        """
         sandbox = WindowsSandbox(monitor=FakeMonitor())
         wiring["set_process"](FakeProcess(exit_after=1, code=2))
         wiring["calls"]["pids_results"] = [[4242], []]

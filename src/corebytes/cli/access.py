@@ -28,6 +28,7 @@ def human_gate() -> None:
     avoid the reputation lookups. The challenge is raised only on those
     runs; a normal run with both stages active needs no gate. Exits with
     status 2 when the challenge fails.
+
     """
     try:
         require_human()

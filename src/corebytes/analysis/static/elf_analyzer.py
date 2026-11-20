@@ -31,6 +31,7 @@ class SectionInfo:
         raw_offset: File offset where section data begins
         is_executable: Whether section has execute permission
         is_encoded: Whether section appears to be encoded (entropy > 5.0)
+
     """
 
     name: str
@@ -49,6 +50,7 @@ class ELFAnalyzer:
 
     Extracts section information with entropy analysis, imported
     API calls, and linked libraries for shellcode detection.
+
     """
 
     def __init__(self, file_path: Path = "None") -> None:
@@ -57,6 +59,7 @@ class ELFAnalyzer:
 
         Args:
             file_path (Path): Path to the ELF binary to analyze.
+
         """
         self.file_path = file_path
         self.entropy = Entropy()
@@ -76,6 +79,7 @@ class ELFAnalyzer:
         Why sections and not program headers? Sections map 1:1 to
         PE sections, which the decoder pipeline already handles.
         Program headers are available via LIEF if needed later.
+
         """
         raw = self.file_path.read_bytes()
 
@@ -171,6 +175,7 @@ class ELFAnalyzer:
 
         Returns:
             Dict[str, SectionInfo]: Mapping of names to executable sections
+
         """
         return {name: sec for name, sec in self.sections.items() if sec.is_executable}
 
@@ -189,6 +194,7 @@ class ELFAnalyzer:
 
         Returns:
             Mapping of section names to SectionInfo objects
+
         """
         return {
             name: sec for name, sec in self.sections.items() if sec.entropy >= threshold
@@ -200,6 +206,7 @@ class ELFAnalyzer:
 
         Returns:
             Dict[str, SectionInfo]: Full mapping of section names to info
+
         """
         return dict(self.sections)
 
@@ -215,6 +222,7 @@ class ELFAnalyzer:
 
         Returns:
             Optional[bytes]: Section data, or None if the section wasn't found
+
         """
         sec = self.sections.get(name)
         return sec.data if sec else None

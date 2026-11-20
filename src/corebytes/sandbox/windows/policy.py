@@ -86,6 +86,7 @@ class Policy(PolicyBase):
             tree becomes visible across the evidence stream (and the
             monitor chain can act on it).
         timeout: Wall-clock cap in seconds, 0 means no cap.
+
     """
 
     network: str = "none"
@@ -98,6 +99,7 @@ class Policy(PolicyBase):
         The network vocabulary is one word set on both platforms
         ("none"/"host", see NETWORK_MODES), so it is checked here before
         chaining into the shared intent / home_mode / timeout validation.
+
         """
         if self.network not in NETWORK_MODES:
             raise PolicyError(
@@ -117,6 +119,7 @@ class Policy(PolicyBase):
 
         Returns:
             Policy: This policy itself, unchanged.
+
         """
         return self
 
@@ -141,6 +144,7 @@ def default_policy(intent: str = "detonate", name: str | None = None) -> Policy:
 
     Raises:
         PolicyError: If the intent is unknown.
+
     """
     if intent == "detonate":
         return Policy(
@@ -186,6 +190,7 @@ def detonate_policy(file_path: Path) -> Policy:
 
     Returns:
         Policy: A detonate policy for the sample.
+
     """
     sample = Path(file_path).resolve()
     # Only box-name-safe characters survive the name: Sandboxie box
@@ -212,6 +217,7 @@ def _box_safe(name: str) -> str:
         str: The name with every character outside letters, digits and
             underscores replaced by "-", capped to a length that fits
             into an ini section name.
+
     """
     safe = re.sub(r"[^A-Za-z0-9_]", "-", name)
     return safe[:32]
@@ -229,6 +235,7 @@ def load_policy(path: Path) -> Policy:
 
     Raises:
         PolicyError: If the file contains an unknown key or misses a name.
+
     """
     raw = read_policy_toml(path, POLICY_KEYS)
 
@@ -256,6 +263,7 @@ def describe(policy: Policy) -> dict[str, object]:
 
     Returns:
         dict[str, object]: A short, readable policy summary.
+
     """
     return {
         "name": policy.name,
@@ -279,6 +287,7 @@ def policy_to_toml(policy: Policy) -> str:
 
     Returns:
         str: TOML text describing this policy.
+
     """
     lines = [
         "# CoreBytes sandbox policy",
@@ -320,6 +329,7 @@ def save_policy(
     Raises:
         PolicyError: If the saved file does not load back identical.
         OSError: If the file cannot be written.
+
     """
     return save_policy_staged(
         policy, file_name, config_folder, to_toml=policy_to_toml, load=load_policy
@@ -346,6 +356,7 @@ def resolve_policy(file_path: Path, config_folder: Path | None = None) -> Policy
 
     Raises:
         PolicyError: If a companion TOML is invalid.
+
     """
     candidate = companion_policy_path(file_path, config_folder)
     if candidate is None:

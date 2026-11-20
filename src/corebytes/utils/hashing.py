@@ -18,6 +18,7 @@ class Hashing:
 
     Engine calls get_md5_hash() before VirusTotal lookups and
     get_sha256_sum() before Hybrid Analysis submissions.
+
     """
 
     def __init__(self) -> None:
@@ -33,6 +34,7 @@ class Hashing:
 
         Returns:
             MD5 hex digest string.
+
         """
         if block_size is None:
             block_size = HASHING_MD5_BLOCK_SIZE
@@ -57,6 +59,7 @@ class Hashing:
 
         Returns:
             SHA256 hex digest string.
+
         """
         with open(file_path, "rb", buffering=0) as f:
             return hashlib.file_digest(f, "sha256").hexdigest()

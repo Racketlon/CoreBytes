@@ -1,6 +1,5 @@
 """
 Tests for the Resource Limits module.
-
 We test that a policy without caps is left untouched, that a capped
 policy is wrapped in a cgroup scope when the user manager is available,
 and that the fallback preexec function is always callable.

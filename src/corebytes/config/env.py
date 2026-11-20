@@ -16,6 +16,7 @@ from corebytes.config.constants import COREBYTES_USER_ENV
 class Env:
     """
     .env file loader and accessor.
+
     """
 
     def __init__(self, base_dir: Path = Path(__file__).resolve().parent) -> None:
@@ -26,6 +27,7 @@ class Env:
         and where a packaged executable can persist secrets without writing
         into a temporary extraction directory). In a development checkout the
         module-local .env is still used as fallback.
+
         """
         local_env = base_dir / ".env"
         self.env_path = (
@@ -48,6 +50,7 @@ class Env:
 
         Returns:
             The variable value as a string, or "None" if unset.
+
         """
         return str(os.getenv(key))
 
@@ -58,6 +61,7 @@ class Env:
         Args:
             key (str): The environment variable name.
             value (str): The secret value to store.
+
         """
         COREBYTES_USER_ENV.parent.mkdir(parents=True, exist_ok=True)
         COREBYTES_USER_ENV.touch(exist_ok=True)

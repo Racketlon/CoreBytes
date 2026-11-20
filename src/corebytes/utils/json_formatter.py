@@ -18,6 +18,7 @@ class JSONFormatter:
     Handles the quirks of both VirusTotal and Hybrid Analysis JSON
     outputs, extracting the fields needed by the Engine's analysis
     pipeline.
+
     """
 
     def __init__(self) -> None:
@@ -38,6 +39,7 @@ class JSONFormatter:
 
         Returns:
             Parsed data (dict, list, etc.) or None if input is invalid.
+
         """
         if isinstance(file, Path):
             with open(file, "r") as f:
@@ -83,6 +85,7 @@ class JSONFormatter:
         Returns:
             [attributes, stats, results, file_type, file_hash, categories]
             where categories is a dict grouping engines by verdict.
+
         """
         data = self.get_data(file)
 
@@ -119,6 +122,7 @@ class JSONFormatter:
         Returns:
             [av_detect, vx_family, threat_score, verdict, signatures]
             where signatures is filtered to only entries with threat_level > 0.
+
         """
         data = self.get_data(file, None)
 

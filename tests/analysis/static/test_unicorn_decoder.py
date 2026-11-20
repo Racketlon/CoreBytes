@@ -1,6 +1,5 @@
 """
 Tests for Unicorn Decoder
-
 We test the UnicornDecoder by emulating known decoder stubs.
 The decoder tries both 32-bit and 64-bit modes and captures memory
 writes or in-place code changes as the decoded payload.
@@ -10,7 +9,9 @@ from corebytes.analysis.static.decoders import UnicornDecoder
 
 
 class TestUnicornDecoder:
-    """Tests for the UnicornDecoder decode method."""
+    """
+    Tests for the UnicornDecoder decode method.
+    """
 
     def test_decode_single_nop(self):
         """
@@ -27,10 +28,9 @@ class TestUnicornDecoder:
         """
         We create a simple 32-bit decoder stub that XOR-decodes a payload
         in-place. The stub:
-          mov ecx, 8          (B9 08 00 00 00)
-          xor byte [ebx+ecx], 0xFF  (80 33 FF) - simplified
-          loop <decoder>      (E2 FC)
-
+        mov ecx, 8          (B9 08 00 00 00)
+        xor byte [ebx+ecx], 0xFF  (80 33 FF) - simplified
+        loop <decoder>      (E2 FC)
         This is a minimal polymorphic decoder that modifies memory.
         """
         payload = b"test"

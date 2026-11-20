@@ -8,12 +8,13 @@ The Engine uses this for dynamic malware analysis when a file is
 suspicious enough to warrant sandbox execution.
 """
 
+import os
 from pathlib import Path
 from urllib.parse import urljoin
 
 import requests
 
-from corebytes.config.configs import HYBRID_ANALYSIS_API_KEY, HYBRID_ANALYSIS_BASE_URL
+from corebytes.config.configs import HYBRID_ANALYSIS_BASE_URL
 
 
 class HybridAnalysis:
@@ -23,19 +24,29 @@ class HybridAnalysis:
     Wraps the REST API methods (submit, state, summary) behind
     a simple class interface.  The shared requests.Session handles
     authentication via the api-key header.
+
     """
 
-    def __init__(self, api_key: str = HYBRID_ANALYSIS_API_KEY) -> None:
+    def __init__(self, api_key: str | None = None) -> None:
         """
         Initialise the session with the API key.
 
+        The key is read from the environment at construction time so a
+        GUI settings save (which updates os.environ) takes effect on the
+        next analysis without restarting the long-lived GUI process.
+
         Args:
-            api_key (str): Hybrid Analysis API key (default from configs).
+            api_key (str | None): Explicit key; defaults to the current
+                HYBRID_ANALYSIS_API_KEY environment value.
+
         """
+        key = (
+            api_key if api_key is not None else os.getenv("HYBRID_ANALYSIS_API_KEY", "")
+        )
         self._session = requests.Session()
         self._session.headers.update(
             {
-                "api-key": api_key,
+                "api-key": key,
                 "user-agent": "Falcon Sandbox",
             }
         )
@@ -51,6 +62,7 @@ class HybridAnalysis:
 
         Returns:
             Parsed dict if the response is JSON, else raw bytes.
+
         """
         url = urljoin(HYBRID_ANALYSIS_BASE_URL, endpoint)
         response = self._session.request(method, url, **kwargs)
@@ -76,6 +88,7 @@ class HybridAnalysis:
 
         Returns:
             Parsed response (dict or bytes).
+
         """
         options = options or {}
         options["environment_id"] = environment_id
@@ -95,6 +108,7 @@ class HybridAnalysis:
 
         Returns:
             Dict with submission state (e.g. {"state": "SUCCESS"}).
+
         """
         return self._request("GET", f"report/{job_id}/state")
 
@@ -107,5 +121,6 @@ class HybridAnalysis:
 
         Returns:
             Dict with threat score, verdict, AV detection, and signatures.
+
         """
         return self._request("GET", f"report/{job_id}/summary")

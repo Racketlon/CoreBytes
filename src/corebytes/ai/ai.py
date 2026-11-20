@@ -61,6 +61,7 @@ def short_verdict(
 
     Returns:
         str: The short verdict, never longer than the caps above.
+
     """
     flat = " ".join(str(text or "").split())
     if not flat:
@@ -92,6 +93,7 @@ def _cap(verdict: str, max_chars: int = AI_SHORT_MAX_CHARS) -> str:
 
     Returns:
         str: The trimmed verdict, always ending in ``.``, ``!`` or ``?``.
+
     """
     if not verdict:
         return ""
@@ -114,6 +116,7 @@ class AI:
 
     Sends structured analysis data together with a system prompt
     to an Ollama model and returns the generated assessment.
+
     """
 
     def __init__(self, model: str = AI_MODEL) -> None:
@@ -122,6 +125,7 @@ class AI:
 
         Args:
             model (str): Ollama model name (default from configs.AI_MODEL).
+
         """
         self.model = model
 
@@ -137,6 +141,7 @@ class AI:
         Returns:
             ChatResponse: The Ollama response, with the model's assessment
                 text in ``response["message"]["content"]``.
+
         """
         prompt = AI_PROMPT_STATIC if verbose else AI_PROMPT_SHORT
         options = {} if verbose else {"num_predict": AI_SHORT_MAX_TOKENS}

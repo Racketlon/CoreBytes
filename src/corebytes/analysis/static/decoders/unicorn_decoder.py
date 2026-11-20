@@ -49,6 +49,7 @@ class UnicornDecoder(BaseDecoder):
     what the stub produces. The emulated memory layout - CODE_BASE,
     STACK_BASE, HEAP_BASE with section sizes - lives next to the values
     in corebytes.config.constants.
+
     """
 
     def __init__(self) -> None:
@@ -92,6 +93,7 @@ class UnicornDecoder(BaseDecoder):
                 changed is True if any memory write or code modification occurred
                 written_memory is the list of (address, data) pairs
                 code_after is the modified code region, or None if unchanged
+
         """
         mode = (
             UC_MODE_64 | UC_MODE_LITTLE_ENDIAN
@@ -182,6 +184,7 @@ class UnicornDecoder(BaseDecoder):
         Returns:
             DecoderResult: Result with decoded_data on success, or
                 error_message if neither architecture produced output
+
         """
         for bits in [32, 64]:
             try:
@@ -226,5 +229,6 @@ class UnicornDecoder(BaseDecoder):
 
         Returns:
             DecoderResult: Result with decoded_data or error
+
         """
         return self._try_emulate(shellcode)

@@ -1,4 +1,6 @@
-"""Tests for the runtime monitoring package and its platform registry."""
+"""
+Tests for the runtime monitoring package and its platform registry.
+"""
 
 import shutil
 from pathlib import Path
@@ -23,21 +25,27 @@ from corebytes.monitoring.signals import (
 
 
 class AlwaysHits(Monitor):
-    """Detector that fires on anything, to test handler priority."""
+    """
+    Detector that fires on anything, to test handler priority.
+    """
 
     def scan(self, tail: str) -> MonitorFinding | None:
         return MonitorFinding(reason="always", matched=tail[:5])
 
 
 class NeverHits(Monitor):
-    """Detector that never fires."""
+    """
+    Detector that never fires.
+    """
 
     def scan(self, tail: str) -> MonitorFinding | None:
         return None
 
 
 def test_trace_table_resolves_by_naming_convention() -> None:
-    """The windows table resolves like any other platform's table now."""
+    """
+    The windows table resolves like any other platform's table now.
+    """
     table = syscall_signals_for_platform("windows")
     assert len(table) >= 10
 
@@ -83,7 +91,9 @@ def test_handler_returns_first_finding_in_priority_order() -> None:
 
 
 def test_platform_resolution_for_handler_receivers() -> None:
-    """No default OS: the sandbox handler resolves monitors from detect_os."""
+    """
+    No default OS: the sandbox handler resolves monitors from detect_os.
+    """
     handler = SandboxHandler("Linux")
     assert handler.monitor.scan('rename("/x", "/y.CRYPT")') is not None
     assert handler.monitor.scan("harmless") is None
@@ -93,7 +103,9 @@ def test_platform_resolution_for_handler_receivers() -> None:
 
 
 def test_unmapped_os_yields_a_silent_handler() -> None:
-    """macOS has no folder yet: the handler must not fail, just never hit."""
+    """
+    macOS has no folder yet: the handler must not fail, just never hit.
+    """
     silent = SandboxHandler("Darwin")
     assert isinstance(silent.monitor, MonitorHandler)
     assert silent.monitor.scan("anything") is None
@@ -121,7 +133,9 @@ def test_platform_detectors_tolerate_a_silent_feed() -> None:
 
 
 def test_windows_detectors_scan_the_pseudo_syscall_stream() -> None:
-    """The chain reacts to Sysmon-pseudo lines, to plain output nothing."""
+    """
+    The chain reacts to Sysmon-pseudo lines, to plain output nothing.
+    """
     handler = handler_for_platform("windows")
     hit = handler.scan(
         'sysmon_registry_set(image="C:\\M\\s.exe", target_object='
@@ -146,7 +160,9 @@ def test_unknown_platform_raises_with_available_names() -> None:
 
 
 def test_new_platform_folder_is_picked_up_automatically() -> None:
-    """Contributor workflow: drop a folder with detectors(), no other change."""
+    """
+    Contributor workflow: drop a folder with detectors(), no other change.
+    """
     package_path = Path(monitoring.__file__).parent
     macos = package_path / "macos"
     macos.mkdir(exist_ok=True)
@@ -174,7 +190,9 @@ def test_new_platform_folder_is_picked_up_automatically() -> None:
 
 
 def test_platform_without_trace_table_fails_with_clear_direction() -> None:
-    """A contributed OS without its configs table gets a named error."""
+    """
+    A contributed OS without its configs table gets a named error.
+    """
     package_path = Path(monitoring.__file__).parent
     freebsd = package_path / "freebsd"
     freebsd.mkdir(exist_ok=True)

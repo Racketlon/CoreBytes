@@ -1,10 +1,8 @@
 """
 Tests for Engine Module
-
 Verifies the engine initializes correctly and handles boundary
 cases for OS check, OSINT, static analysis (PE + ELF), and
 dynamic analysis.
-
 External dependencies (VirusTotal API, Hybrid Analysis sandbox,
 PE files) are not always available, so tests validate behaviour
 at the boundaries: missing files, ELF binaries, no internet.
@@ -16,7 +14,9 @@ from corebytes.core.engine import Engine
 
 
 class TestEngine:
-    """Tests for the Engine class."""
+    """
+    Tests for the Engine class.
+    """
 
     def test_init(self):
         """
@@ -132,7 +132,9 @@ class TestEngine:
         monkeypatch.setattr(engine_module, "sleep", lambda seconds: None)
 
         class FakeHA:
-            """Stand-in whose first polls are pending, then succeeded."""
+            """
+            Stand-in whose first polls are pending, then succeeded.
+            """
 
             def __init__(self):
                 self.states = iter(["RUNNING", "RUNNING", "SUCCESS"])

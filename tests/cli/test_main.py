@@ -1,6 +1,5 @@
 """
 Tests for the CLI entry point.
-
 main() only parses arguments, applies the human gate, resolves the file
 and hands over to the pipeline. Every collaborator is replaced with a
 recorder so the tests assert the wiring and the exit codes.
@@ -20,7 +19,9 @@ _UNSET = object()
 
 
 class Recorder:
-    """A callable that records its arguments and returns a fixed value."""
+    """
+    A callable that records its arguments and returns a fixed value.
+    """
 
     def __init__(self, value=None):
         self.value = value
@@ -44,7 +45,9 @@ def _args(**overrides):
 
 
 class Harness:
-    """Installs recorder stand-ins for every collaborator of main()."""
+    """
+    Installs recorder stand-ins for every collaborator of main().
+    """
 
     def __init__(self, monkeypatch, args, path, resolved=_UNSET, os_ok=True):
         self.parse_args = Recorder(args)
@@ -75,10 +78,14 @@ def _real_file(tmp_path):
 
 
 class TestMain:
-    """Tests for the main() entry point."""
+    """
+    Tests for the main() entry point.
+    """
 
     def test_worker_env_dispatches_before_argparse(self, monkeypatch):
-        """The frozen worker dispatch is an env var, never a CLI argument."""
+        """
+        The frozen worker dispatch is an env var, never a CLI argument.
+        """
         monkeypatch.setenv(WORKER_ENV, "1")
         monkeypatch.setattr(sys, "argv", ["corebytes", "--file", "sample.bin"])
         seen = []
@@ -99,7 +106,9 @@ class TestMain:
         assert parse_args.calls == []
 
     def test_happy_path_hands_over_to_pipeline(self, capture, monkeypatch, tmp_path):
-        """A valid, compatible file is passed to the pipeline."""
+        """
+        A valid, compatible file is passed to the pipeline.
+        """
         target = _real_file(tmp_path)
         harness = Harness(monkeypatch, _args(), target)
         capture(main)
@@ -112,7 +121,9 @@ class TestMain:
         assert path == target
 
     def test_show_policy_only_prints_the_policy(self, capture, monkeypatch, tmp_path):
-        """--show-policy prints the policy and never runs analysis."""
+        """
+        --show-policy prints the policy and never runs analysis.
+        """
         show_policy = Recorder(None)
         monkeypatch.setattr(main, "show_policy", show_policy)
         harness = Harness(monkeypatch, _args(show_policy=True), _real_file(tmp_path))
@@ -123,7 +134,9 @@ class TestMain:
         assert show_policy.calls and harness.run_pipeline.calls == []
 
     def test_missing_file_exits(self, capture, monkeypatch):
-        """A file that does not exist exits with status 1."""
+        """
+        A file that does not exist exits with status 1.
+        """
         from pathlib import Path
 
         harness = Harness(monkeypatch, _args(), Path("/no/such/file"))
@@ -134,7 +147,9 @@ class TestMain:
         assert "File not found" in harness.show_error.calls[0][0][0]
 
     def test_directory_is_not_a_regular_file(self, capture, monkeypatch, tmp_path):
-        """A directory is rejected with a distinct message."""
+        """
+        A directory is rejected with a distinct message.
+        """
         harness = Harness(monkeypatch, _args(), tmp_path)
         capture(main)
         with pytest.raises(SystemExit) as exc:
@@ -143,7 +158,9 @@ class TestMain:
         assert "Not a regular file" in harness.show_error.calls[0][0][0]
 
     def test_unresolvable_launcher_exits(self, capture, monkeypatch, tmp_path):
-        """A launcher whose target is missing exits with status 1."""
+        """
+        A launcher whose target is missing exits with status 1.
+        """
         target = _real_file(tmp_path)
         harness = Harness(monkeypatch, _args(), target, resolved=None)
         capture(main)
@@ -153,7 +170,9 @@ class TestMain:
         assert harness.run_pipeline.calls == []
 
     def test_os_mismatch_exits(self, capture, monkeypatch, tmp_path):
-        """An incompatible file exits before the pipeline runs."""
+        """
+        An incompatible file exits before the pipeline runs.
+        """
         target = _real_file(tmp_path)
         harness = Harness(monkeypatch, _args(), target, os_ok=False)
         capture(main)
@@ -163,14 +182,18 @@ class TestMain:
         assert harness.run_pipeline.calls == []
 
     def test_human_gate_runs_when_stage_skipped(self, capture, monkeypatch, tmp_path):
-        """--no-vt triggers the human verification gate."""
+        """
+        --no-vt triggers the human verification gate.
+        """
         harness = Harness(monkeypatch, _args(no_vt=True), _real_file(tmp_path))
         capture(main)
         run_main()
         assert len(harness.human_gate.calls) == 1
 
     def test_human_gate_not_run_by_default(self, capture, monkeypatch, tmp_path):
-        """A normal run needs no human verification."""
+        """
+        A normal run needs no human verification.
+        """
         harness = Harness(monkeypatch, _args(), _real_file(tmp_path))
         capture(main)
         run_main()
@@ -178,7 +201,9 @@ class TestMain:
 
 
 class TestKillGuards:
-    """--kill must not be a confused deputy for a planted meta.json."""
+    """
+    --kill must not be a confused deputy for a planted meta.json.
+    """
 
     def _meta(self, root, name, pid):
         folder = root / name

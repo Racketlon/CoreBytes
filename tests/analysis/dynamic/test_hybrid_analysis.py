@@ -12,10 +12,14 @@ ENVIRONMENT_ID = 140
 
 
 class TestHybridAnalysis:
-    """Tests for HybridAnalysis class."""
+    """
+    Tests for HybridAnalysis class.
+    """
 
     def test_submit_file(self):
-        """Test file submission for analysis."""
+        """
+        Test file submission for analysis.
+        """
         analyzer = HybridAnalysis()
         result = analyzer.submit_file(
             environment_id=ENVIRONMENT_ID,
@@ -26,7 +30,9 @@ class TestHybridAnalysis:
         assert result["environment_id"] == ENVIRONMENT_ID
 
     def test_submit_and_wait_for_report(self):
-        """Test submitting a file and waiting for the report."""
+        """
+        Test submitting a file and waiting for the report.
+        """
         analyzer = HybridAnalysis()
 
         submit_result = analyzer.submit_file(

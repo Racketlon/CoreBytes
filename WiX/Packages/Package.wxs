@@ -1,44 +1,92 @@
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" 
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
 
-  <?define AppVersion = "0.1.0" ?>
-  <?define ProjectRoot = "FOLDER" ?>
-  
-  <Package Name="CoreBytes" 
-           Manufacturer="Slanp" 
-           Version="$(var.AppVersion)" 
+  <?define AppVersion = "0.2.0" ?>
+
+  <Package Name="CoreBytes"
+           Manufacturer="Slanp"
+           Version="$(var.AppVersion)"
            UpgradeCode="4e56789a-1234-5678-90ab-cdef12345678">
-    
-    <MajorUpgrade DowngradeErrorMessage="A newer version of CoreBytes is already installed." />
+
+    <!-- A new build carries a fresh ProductCode; allowing same-version
+         upgrades also covers rebuilds that keep AppVersion unchanged. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of CoreBytes is already installed." />
 
     <MediaTemplate EmbedCab="yes" />
 
-    <StandardDirectory Id="ProgramFiles64Folder">
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.ProjectRoot)/WiX/Packages/License.rtf" />
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
       <Directory Id="INSTALLFOLDER" Name="CoreBytes" />
     </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="CoreBytesMenu" Name="CoreBytes" />
+    </StandardDirectory>
+    <StandardDirectory Id="DesktopFolder" />
 
-    <WixVariable Id="WixUILicenseRtf" Value="$(var.ProjectRoot)\WiX\Packages\License.rtf" />
-    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
-    
     <ComponentGroup Id="MainComponents" Directory="INSTALLFOLDER">
       <Component Guid="12345678-1234-1234-1234-1234567890ab">
-        <File Source="$(var.ProjectRoot)\Wix\Packages\main.exe" 
-              KeyPath="yes" />
-        
-        <Shortcut Name="CoreBytes" 
-                  Directory="DesktopFolder" 
-                  WorkingDirectory="INSTALLFOLDER" 
+        <File Source="$(var.ProjectRoot)/WiX/Packages/main.exe" KeyPath="yes" />
+
+        <!-- Runtime bootstrap: these two files travel with the app so the
+             elevated custom action below can install Sandboxie-Plus,
+             Sysmon and Ollama (with gemma3:1b) at install time. -->
+        <File Source="$(var.ProjectRoot)/WiX/Packages/setup-dependencies.ps1" />
+        <File Source="$(var.ProjectRoot)/WiX/Packages/sysmon-corebytes.xml" />
+
+        <!-- Terminal CLI: a console-enabled companion to the GUI, with a
+             PATH shim so `corebytes` works in a new terminal. -->
+        <File Source="$(var.ProjectRoot)/WiX/Packages/corebytes.exe" />
+        <File Source="$(var.ProjectRoot)/WiX/Packages/corebytes.cmd" />
+        <Environment Id="CoreBytesPathEntry"
+                     Name="PATH"
+                     Value="[INSTALLFOLDER]"
+                     Part="last"
+                     Action="set"
+                     System="no" />
+
+        <Shortcut Name="CoreBytes"
+                  Directory="DesktopFolder"
+                  Target="[INSTALLFOLDER]main.exe"
+                  WorkingDirectory="INSTALLFOLDER"
                   Icon="AppIcon.ico"
-                  Advertise="yes" />
+                  Description="CoreBytes - Interactive Malware Analysis"
+                  Advertise="no" />
+        <Shortcut Name="CoreBytes"
+                  Directory="CoreBytesMenu"
+                  Target="[INSTALLFOLDER]main.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="AppIcon.ico"
+                  Description="CoreBytes - Interactive Malware Analysis"
+                  Advertise="no" />
       </Component>
     </ComponentGroup>
 
-    <Icon Id="AppIcon.ico" SourceFile="$(var.ProjectRoot)\Logo\Logo.ico" />
+    <Icon Id="AppIcon.ico" SourceFile="$(var.ProjectRoot)/Logo/Logo.ico" />
     <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
 
-    <Feature Id="Main">
+    <Feature Id="Main" Title="CoreBytes" Level="1"
+             ConfigurableDirectory="INSTALLFOLDER" AllowAbsent="no">
       <ComponentGroupRef Id="MainComponents" />
     </Feature>
+
+    <!-- Bootstrap the Windows sandbox/AI runtime after the files land.
+         The MSI is elevated, so the impersonated (admin) token can install
+         Sandboxie-Plus, Sysmon and Ollama without extra UAC prompts. The
+         script logs to %LOCALAPPDATA%\CoreBytes\dependency-install.log and
+         never fails the install: a missing dependency is reported there. -->
+    <CustomAction Id="InstallDependencies"
+                  Directory="INSTALLFOLDER"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]setup-dependencies.ps1&quot;"
+                  Execute="deferred"
+                  Impersonate="yes"
+                  Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="InstallDependencies" After="InstallFiles" Condition="NOT Installed" />
+    </InstallExecuteSequence>
 
   </Package>
 </Wix>

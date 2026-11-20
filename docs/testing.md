@@ -25,11 +25,16 @@ pytest tests/cli tests/sandbox tests/core tests/security tests/analysis/static \
           --ignore=tests/analysis/static/test_yara.py
 ```
 
-Current state: **258 passed, 3 collection-blocked suites** — those three
-require fixture files at `/tmp/test_*.exe` (built ELF/PE artifacts) that
-must be present first; they are excluded above so a regular run stays
-green while the fixtures are built as described in the notes in their
-headers.
+The full GUI/CLI suite currently reports **497 passed**. A few analysis
+suites need built sample fixtures at `/tmp/test_*.exe`; see the notes in
+their headers before enabling them.
+
+Windows path helpers are exercised on Linux too. On Linux a string like
+`C:\Sandbox` is an ordinary relative path, so the decoy planter would create
+a literal folder of that name in the checkout. `tests/conftest.py` redirects
+the planter's roots to `tmp_path` for every test and removes any older
+literal `C:\Sandbox` / `~` artifacts after the session. Never delete a real
+user's downloads folder to clean up tests.
 
 ## The fixtures and standards they enforce
 

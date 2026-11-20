@@ -12,6 +12,28 @@ chmod +x "${LIB_DIR}/corebytes"
 
 ln -sf "${LIB_DIR}/corebytes" "${INSTALL_DIR}/corebytes"
 
+# If this archive also carries the desktop app, install it and add a menu
+# entry. The public CLI-only archive simply skips this block.
+if [ -d "${ARCHIVE_DIR}/corebytes-gui" ]; then
+  cp -R "${ARCHIVE_DIR}/corebytes-gui/." "${LIB_DIR}/corebytes-gui/"
+  chmod +x "${LIB_DIR}/corebytes-gui/corebytes-gui" 2>/dev/null || true
+  ln -sf "${LIB_DIR}/corebytes-gui/corebytes-gui" "${INSTALL_DIR}/corebytes-gui"
+  if [ -d "${HOME}/.local/share/applications" ]; then
+    cat > "${HOME}/.local/share/applications/corebytes.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=CoreBytes
+Comment=Interactive Malware Analysis
+Exec=${INSTALL_DIR}/corebytes-gui
+Icon=${LIB_DIR}/corebytes-gui/_internal/Logo/Logo.png
+Terminal=false
+Categories=Utility;Security;
+EOF
+  fi
+else
+  echo "No desktop app in this archive - CLI installed."
+fi
+
 add_path() {
   local rc="$1"
   [ -f "${rc}" ] || touch "${rc}"

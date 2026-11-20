@@ -1,4 +1,5 @@
-"""Linux platform package of the detonation stack.
+"""
+Linux platform package of the detonation stack.
 
 Selected by the explicit platform branch in sandbox/handler.py; a
 future Windows or open-source platform folder plugs in the same way

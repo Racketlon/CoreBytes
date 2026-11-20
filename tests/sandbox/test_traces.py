@@ -1,6 +1,5 @@
 """
 Tests for the syscall trace wrapper, its signal table and the canaries.
-
 The trace flag turns the sandbox from "listen to what the sample says"
 into "listen to what the sample does": strace merges syscall lines into
 the evidence stream, the syscall signal table scans them, honeypot decoys
@@ -152,7 +151,9 @@ def test_an_honest_browser_connect_is_not_a_signal() -> None:
 
 
 def test_unknown_intent_keeps_only_the_always_rows() -> None:
-    """An unlisted intent inherits the wildcard rows, nothing more."""
+    """
+    An unlisted intent inherits the wildcard rows, nothing more.
+    """
     table = syscall_signals_for_platform("linux", intent="custom-app")
     assert table
     assert not any("connect" in pattern for pattern, _ in table)
@@ -284,7 +285,10 @@ def test_trace_command_wraps_the_sample_through_strace() -> None:
         Policy(name="t", intent="detonate"), "/tmp/sample", ["--flag"]
     )
 
-    traced_statement = 'strace -f -q -s 128 -o /proc/self/fd/0 "$@"'
+    traced_statement = (
+        "strace -f -q -s 128 -e inject=kill,tgkill:error=EPERM "
+        '-o /proc/self/fd/0 "$@"'
+    )
     assert traced[-6:] == [
         "/bin/sh",
         "-c",

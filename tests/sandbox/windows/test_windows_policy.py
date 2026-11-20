@@ -1,6 +1,5 @@
 """
 Tests for the Windows sandbox policy module.
-
 Same shape as the Linux policy tests: the built-ins per intent, the
 validation errors, the TOML round trip and the box-name sanitation
 checked as data, without any backend.
@@ -92,6 +91,8 @@ class TestToml:
 
 
 def test_shared_constants_match_the_linux_meter():
-    """The intent names are the monitor's row scope; they must not drift."""
+    """
+    The intent names are the monitor's row scope; they must not drift.
+    """
     assert INTENTS == ("detonate", "app", "browser")
     assert set(NETWORK_MODES) == {"none", "host"}

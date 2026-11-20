@@ -39,7 +39,9 @@ HOME_MODES = ("tmpfs", "persistent")
 
 
 class PolicyError(ValueError):
-    """Raised when a policy is invalid or inconsistent."""
+    """
+    Raised when a policy is invalid or inconsistent.
+    """
 
 
 # The TOML keys every platform policy understands. They are the fields
@@ -98,6 +100,7 @@ class PolicyBase:
         home_mode: "tmpfs" or "persistent" (see HOME_MODES).
         trace: Run the platform evidence stream (strace / Sysmon tail).
         timeout: Wall-clock cap in seconds, 0 means no cap.
+
     """
 
     name: str
@@ -115,6 +118,7 @@ class PolicyBase:
         starts a process, not somewhere in the middle of the run. The
         platform subclass validates its own fields first (its network
         vocabulary differs) and then chains into this check.
+
         """
         # A policy name also names the private home folder (Linux) and the
         # box section (Windows). Human-readable names are fine - spaces and
@@ -124,8 +128,10 @@ class PolicyBase:
         # this stops the dangerous string at the first common gate.
         if not isinstance(self.name, str) or not self.name:
             raise PolicyError("policy name must be a non-empty string")
-        if self.name in (".", "..") or any(
-            character in self.name for character in ("/", "\\", "\x00")
+        if (
+            self.name in (".", "..")
+            or any(character in self.name for character in ("/", "\\", "\x00"))
+            or any(ord(character) < 32 for character in self.name)
         ):
             raise PolicyError(
                 "policy name must not be a path: separators, '.' and '..' "
@@ -150,6 +156,7 @@ def _toml_string(value: str) -> str:
 
     Returns:
         str: The value inside double quotes with escapes applied.
+
     """
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
@@ -175,6 +182,7 @@ def read_policy_toml(path: Path, known_keys: Iterable[str]) -> dict:
     Raises:
         PolicyError: If the file contains unknown keys or misses a name.
         OSError: If the file cannot be read.
+
     """
     with Path(path).open("rb") as handle:
         raw = tomllib.load(handle)
@@ -185,6 +193,48 @@ def read_policy_toml(path: Path, known_keys: Iterable[str]) -> dict:
     if "name" not in raw:
         raise PolicyError(f"policy {Path(path).name} is missing 'name'")
     return raw
+
+
+# A companion TOML alone is not enough to grant a relaxed policy: a sample
+# could inherit one just by sharing a name. The CLI editor and the GUI's
+# "Save app policy" action write this marker next to the TOML, recording an
+# explicit human decision to trust that program.
+TRUSTED_MARKER_SUFFIX = ".trusted"
+
+
+def mark_policy_trusted(file_path: Path, config_folder: Path | None = None) -> Path:
+    """
+    Record that the user explicitly configured a policy for this file.
+
+    Args:
+        file_path (Path): The file the policy belongs to.
+        config_folder (Path | None): Policies folder; defaults to the user's.
+
+    Returns:
+        Path: The marker file that was written.
+
+    """
+    folder = Path(config_folder) if config_folder else SANDBOX_CONFIG_FOLDER
+    folder.mkdir(parents=True, exist_ok=True)
+    marker = folder / f"{Path(file_path).stem}{TRUSTED_MARKER_SUFFIX}"
+    marker.write_text("trusted by user configuration\n", encoding="utf-8")
+    return marker
+
+
+def is_policy_trusted(file_path: Path, config_folder: Path | None = None) -> bool:
+    """
+    Check whether the user explicitly trusted a file's companion policy.
+
+    Args:
+        file_path (Path): The file to check.
+        config_folder (Path | None): Policies folder; defaults to the user's.
+
+    Returns:
+        bool: True when the marker written by the editor exists.
+
+    """
+    folder = Path(config_folder) if config_folder else SANDBOX_CONFIG_FOLDER
+    return (folder / f"{Path(file_path).stem}{TRUSTED_MARKER_SUFFIX}").exists()
 
 
 def companion_policy_path(
@@ -204,6 +254,7 @@ def companion_policy_path(
 
     Returns:
         Path | None: The companion file, or None when there is none.
+
     """
     folder = Path(config_folder) if config_folder else SANDBOX_CONFIG_FOLDER
     candidate = folder / f"{Path(file_path).stem}.toml"
@@ -241,6 +292,7 @@ def save_policy_staged(
     Raises:
         PolicyError: If the saved file does not load back identical.
         OSError: If the file cannot be written.
+
     """
     folder = config_folder or SANDBOX_CONFIG_FOLDER
     folder = Path(folder)

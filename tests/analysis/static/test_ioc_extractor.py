@@ -1,6 +1,5 @@
 """
 Tests for IoC Extractor
-
 Verifies that IOCExtractor extracts socket structures (IP/port),
 DLLs, API names, file paths, and commands from decoded shellcode
 bytes. Empty data returns empty lists.
@@ -68,7 +67,9 @@ class TestIOCExtractor:
 
 
 class TestURLSchemes:
-    """Tests for scheme-generic URL extraction."""
+    """
+    Tests for scheme-generic URL extraction.
+    """
 
     def test_mettle_style_config_is_found(self):
         """
@@ -80,14 +81,18 @@ class TestURLSchemes:
         assert result.urls == ["tcp://192.168.56.1:13337"]
 
     def test_http_urls_still_match(self):
-        """The generic scheme keeps the classic http case working."""
+        """
+        The generic scheme keeps the classic http case working.
+        """
         data = b"report to https://c2.example.com/x now"
         result = IOCExtractor().extract(data)
         assert "https://c2.example.com/x" in result.urls
 
 
 class TestStructSanity:
-    """Tests that ASCII text is not mistaken for a sockaddr_in."""
+    """
+    Tests that ASCII text is not mistaken for a sockaddr_in.
+    """
 
     def test_debug_string_impostor_is_rejected(self):
         """

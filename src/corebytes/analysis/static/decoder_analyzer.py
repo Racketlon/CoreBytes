@@ -30,10 +30,13 @@ class DecoderAnalyzer:
 
     The caller (Engine) passes all decoded versions to IoC extractor
     which picks the one with the most indicators.
+
     """
 
     def __init__(self) -> None:
-        """Initialize all decoders."""
+        """
+        Initialize all decoders.
+        """
         self.math_decoder = MathDecoder()
         self.format_decoder = FormatDecoder()
         self.unicorn_decoder = UnicornDecoder()
@@ -58,6 +61,7 @@ class DecoderAnalyzer:
         Returns:
             dict[str, bytes | None]: Decoder name mapped to its decoded
                 bytes, or None when that decoder produced nothing.
+
         """
         versions: dict[str, bytes | None] = {
             "math_decoder": None,

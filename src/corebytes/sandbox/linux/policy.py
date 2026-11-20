@@ -44,6 +44,7 @@ from corebytes.sandbox.policy import (
     PolicyError,
     _toml_string,
     companion_policy_path,
+    is_policy_trusted,
     read_policy_toml,
     save_policy_staged,
 )
@@ -86,6 +87,7 @@ class Policy(PolicyBase):
         pids_max: Process cap, 0 means unlimited.
         cpu_percent: CPU quota in percent, 0 means unlimited.
         timeout: Wall-clock cap in seconds, 0 means no cap.
+
     """
 
     network: str = "none"
@@ -108,6 +110,7 @@ class Policy(PolicyBase):
         The network vocabulary and the syscall filter mode are Linux
         concepts, so they are checked here before chaining into the
         shared intent / home_mode / timeout validation.
+
         """
         if self.network not in NETWORK_MODES:
             raise PolicyError(
@@ -135,6 +138,7 @@ class Policy(PolicyBase):
 
         Returns:
             Policy: A new policy with expanded read and write paths.
+
         """
         return replace(
             self,
@@ -162,6 +166,7 @@ def default_policy(intent: str = "detonate", name: str | None = None) -> Policy:
 
     Raises:
         PolicyError: If the intent is unknown.
+
     """
     if intent == "detonate":
         # trace on: an untrusted sample is watched, not trusted. The
@@ -227,6 +232,7 @@ def detonate_policy(file_path: Path) -> Policy:
 
     Returns:
         Policy: A detonate policy with the sample folder readable.
+
     """
     sample = Path(file_path).resolve()
     return Policy(
@@ -258,6 +264,7 @@ def load_policy(path: Path) -> Policy:
 
     Raises:
         PolicyError: If the file contains an unknown key or misses a name.
+
     """
     raw = read_policy_toml(path, LINUX_POLICY_KEYS)
 
@@ -282,7 +289,9 @@ def load_policy(path: Path) -> Policy:
     )
 
 
-def resolve_policy(file_path: Path, config_folder: Path | None = None) -> Policy:
+def resolve_policy(
+    file_path: Path, config_folder: Path | None = None, trusted: bool = False
+) -> Policy:
     """
     Build the policy a specific file runs under.
 
@@ -309,12 +318,34 @@ def resolve_policy(file_path: Path, config_folder: Path | None = None) -> Policy
 
     Raises:
         PolicyError: If a companion TOML is invalid.
+
     """
     candidate = companion_policy_path(file_path, config_folder)
     if candidate is None:
         return detonate_policy(file_path)
 
     policy = load_policy(candidate)
+    if not trusted and not is_policy_trusted(file_path, config_folder):
+        # Security boundary: the analysed file must never choose its own
+        # confinement by its filename. Only an explicit human action (the
+        # CLI editor or the GUI's "Save app policy") writes the .trusted
+        # marker that lifts the hard detonate settings below.
+        policy.intent = "detonate"
+        policy.network = "none"
+        policy.fs_read = []
+        policy.fs_write = []
+        policy.home_mode = "tmpfs"
+        policy.gui = False
+        policy.audio = False
+        policy.dbus = False
+        policy.dbus_talk = []
+        policy.seccomp = "denylist"
+        policy.trace = True
+        policy.no_new_userns = True
+        policy.memory_mb = POLICY_DETONATE_MEMORY_MB
+        policy.pids_max = POLICY_DETONATE_PIDS_MAX
+        policy.cpu_percent = POLICY_DETONATE_CPU_PERCENT
+        policy.timeout = POLICY_DETONATE_TIMEOUT
     if policy.intent == "detonate":
         sample_folder = str(Path(file_path).resolve().parent)
         if sample_folder not in policy.fs_read:
@@ -331,6 +362,7 @@ def describe(policy: Policy) -> dict[str, object]:
 
     Returns:
         dict[str, object]: A short, readable policy summary.
+
     """
     return {
         "name": policy.name,
@@ -366,6 +398,7 @@ def describe_policy(file_path: Path, intent: str = "detonate") -> dict[str, obje
 
     Returns:
         dict[str, object]: A short, readable policy summary.
+
     """
     if intent == "detonate":
         policy = detonate_policy(file_path)
@@ -388,6 +421,7 @@ def policy_to_toml(policy: Policy) -> str:
 
     Returns:
         str: The TOML text for a .toml policy file.
+
     """
     paths = lambda values: "[ " + ", ".join(_toml_string(str(p)) for p in values) + " ]"
     flag = lambda on: "true" if on else "false"
@@ -442,6 +476,7 @@ def save_policy(
     Raises:
         PolicyError: If the saved file does not load back identical.
         OSError: If the file cannot be written.
+
     """
     return save_policy_staged(
         policy, file_name, config_folder, to_toml=policy_to_toml, load=load_policy

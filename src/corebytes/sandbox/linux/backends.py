@@ -50,6 +50,7 @@ def build_bwrap_command(
         streams its syscall lines to ``/proc/self/fd/0`` and the user
         only ever sees what the sample itself printed. The read end
         stays with the engine and feeds the monitored evidence stream.
+
     """
     command = [
         "bwrap",
@@ -101,7 +102,11 @@ def build_bwrap_command(
         # engine hands it a separate open pipe): strace re-opens
         # /proc/self/fd/0 and writes the syscall flood there, which
         # keeps that flood out of the user-visible sample stream.
-        trace_statement = 'strace -f -q -s 128 -o /proc/self/fd/0 "$@"'
+        trace_statement = (
+            "strace -f -q -s 128 "
+            "-e inject=kill,tgkill:error=EPERM "
+            '-o /proc/self/fd/0 "$@"'
+        )
         # The bare "sh" is $0 for the -c script: sh eats the first word
         # after the script, so without it the sample binary would be
         # swallowed and "$@" would start at the sample's argv.
@@ -118,6 +123,7 @@ def _bwrap_runtime_view(policy: Policy) -> list[str]:
 
     Returns:
         list[str]: The bubblewrap arguments for the filesystem view.
+
     """
     parts: list[str] = []
     for path in filesystem.runtime_readonly_paths():
@@ -177,6 +183,7 @@ def _base_environment(home: str = LINUX_SANDBOX_HOME_FOLDER) -> dict[str, str]:
 
     Returns:
         dict[str, str]: The environment variables to set.
+
     """
     environment = {
         "PATH": "/usr/local/bin:/usr/bin:/bin",
@@ -201,6 +208,7 @@ def _grant_gui(command: list[str], environment: dict[str, str]) -> None:
         command (list[str]): The command being built, modified in place.
         environment (dict[str, str]): Environment to update with the
             display variables.
+
     """
     command += ["--dev-bind-try", "/dev/dri", "/dev/dri"]
 
@@ -221,8 +229,15 @@ def _grant_gui(command: list[str], environment: dict[str, str]) -> None:
         command += ["--ro-bind-try", socket, socket]
         auth = os.environ.get("XAUTHORITY") or str(Path.home() / ".Xauthority")
         if Path(auth).exists():
-            command += ["--ro-bind", auth, auth]
-            environment["XAUTHORITY"] = auth
+            # Bind the cookie inside the in-sandbox home, NOT at its host
+            # path. Binding /home/andreas/.Xauthority at itself makes bwrap
+            # materialise /home/andreas inside the tmpfs /home, leaking the
+            # analyst's real username into the jail and breaking the fake
+            # identity (which only knows /home/corebytes). HOME is already
+            # the in-sandbox home view at this point.
+            sandbox_auth = f"{environment['HOME']}/.Xauthority"
+            command += ["--ro-bind", auth, sandbox_auth]
+            environment["XAUTHORITY"] = sandbox_auth
         environment["DISPLAY"] = display
 
 
@@ -232,6 +247,7 @@ def _grant_audio(command: list[str]) -> None:
 
     Args:
         command (list[str]): The bwrap command being extended.
+
     """
     for name in ("pipewire-0", "pipewire-0-manager"):
         socket = f"{RUNTIME_DIR}/{name}"

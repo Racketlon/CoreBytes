@@ -69,6 +69,7 @@ def run_pipeline(args, path: Path) -> None:
     Args:
         args: Parsed CLI arguments.
         path (Path): The file to analyse.
+
     """
     collected_data.clear()
 
@@ -138,7 +139,7 @@ def run_pipeline(args, path: Path) -> None:
             _sandbox_report(args, path, None, None, None, sandbox_output, wanted)
             return
 
-    collected_data.append(f"File name: {path}")
+    collected_data.append(f"File name: {str(path)!r}")
 
     # Stage 1: OSINT
     if args.no_vt:
@@ -264,6 +265,7 @@ def _sandbox_report(
         fallback_ai (str | None): Overview text, or None on a cache hit.
         digest (str | None): File hash, or None when it could not be taken.
         size (int): File size when the hash was taken.
+
     """
     sandbox_findings = sandbox_evidence(sandbox_output)
     if sandbox_findings:

@@ -75,59 +75,114 @@ if ($sandboxieStart) {
     else { Bad("Sandboxie-Plus still missing - sandbox runs will not work until it is installed") }
 }
 
-# The silent install never runs the Plus first-run wizard that creates
-# Sandboxie.ini. Plant the minimal default config so boxes can start.
+# The silent install never runs the Plus first-run wizard, and Plus may
+# write Sandboxie.ini as UTF-16. CoreBytes appends its box section as UTF-8,
+# which produces a mixed-encoding file Sandboxie rejects; the sandbox then
+# never starts (exit -1). Normalize ANY existing config to UTF-8 (no BOM)
+# before CoreBytes touches it, and plant a UTF-8 default when missing.
 $ini = Join-Path $env:SystemRoot 'Sandboxie.ini'
-if (-not (Test-Path $ini) -and -not (Test-Path (Join-Path $env:SystemRoot 'Sandboxie-Plus.ini'))) {
+$iniAlt = Join-Path $env:SystemRoot 'Sandboxie-Plus.ini'
+if (Test-Path $ini) {
+    $raw = [IO.File]::ReadAllBytes($ini)
+    if ($raw.Length -ge 2 -and $raw[0] -eq 0xFF -and $raw[1] -eq 0xFE) {
+        $text = [Text.Encoding]::Unicode.GetString($raw)
+        Note("Sandboxie.ini was UTF-16 - converting to UTF-8")
+    } elseif ($raw.Length -ge 2 -and $raw[0] -eq 0xFE -and $raw[1] -eq 0xFF) {
+        $text = [Text.Encoding]::BigEndianUnicode.GetString($raw)
+        Note("Sandboxie.ini was UTF-16BE - converting to UTF-8")
+    } else {
+        $text = [Text.Encoding]::UTF8.GetString($raw)
+    }
+    $text = $text.TrimStart([char]0xFEFF)
     try {
-        Set-Content -Path $ini -Value "[DefaultBox]`r`nEnabled=y`r`n" -Encoding Ascii
+        [IO.File]::WriteAllText($ini, $text.TrimEnd() + "`r`n", [Text.UTF8Encoding]::new($false))
+        if ($sandboxieStart) { & $sandboxieStart '/reload' | Out-Null }
+        Note("Sandboxie.ini normalized to UTF-8")
+    } catch { Bad("could not normalize Sandboxie.ini: $($_.Exception.Message)") }
+} elseif (-not (Test-Path $iniAlt)) {
+    try {
+        [IO.File]::WriteAllText($ini, "[DefaultBox]`r`nEnabled=y`r`n", [Text.UTF8Encoding]::new($false))
         if ($sandboxieStart) { & $sandboxieStart '/reload' | Out-Null; Note("planted $ini and reloaded the driver") }
         else { Note("planted $ini (reload skipped - no Start.exe yet)") }
     } catch { Bad("could not plant Sandboxie.ini: $($_.Exception.Message)") }
 }
 
 # ---------------------------------------------------------------------------
-# 2. Sysmon + the CoreBytes config
+# 2. Sysmon - user places the extracted folder, installer does the rest
 # ---------------------------------------------------------------------------
+# The user downloads Sysmon.zip, extracts it and moves the Sysmon folder to a
+# well-known location (see README). CoreBytes then installs it with -accepteula
+# and the shipped config - the user never runs a command or sees the EULA.
 Step "Sysmon64 (trace source)"
 $sysmonExe = Join-Path $env:SystemRoot 'Sysmon64.exe'
-$hasSysmon = (Get-Service Sysmon64 -ErrorAction SilentlyContinue) -or (Test-Path $sysmonExe)
-if (-not (Test-Path $SysmonXml)) { Bad("sysmon-corebytes.xml missing next to main.exe - Sysmon config will be skipped") }
-if (-not $hasSysmon) {
-    try {
-        $zip = Join-Path $Tools 'Sysmon.zip'
-        $sysDir = Join-Path $Tools 'Sysmon'
-        Invoke-WebRequest -UseBasicParsing -Uri 'https://download.sysinternals.com/files/Sysmon.zip' -OutFile $zip -TimeoutSec 300
-        if (Test-Path $sysDir) { Remove-Item -Recurse -Force $sysDir }
-        Expand-Archive -Path $zip -DestinationPath $sysDir -Force
-        $sysDirExe = Join-Path $sysDir 'Sysmon64.exe'
-        if (-not (Test-Path $sysDirExe)) { throw "Sysmon64.exe not in Sysmon.zip" }
-        $cfgArg = if (Test-Path $SysmonXml) { @('-accepteula','-i',"$SysmonXml") } else { @('-accepteula','-i') }
-        Start-Process -FilePath $sysDirExe -ArgumentList $cfgArg -Wait -Verb RunAs
-        Good("Sysmon installed from the Sysinternals download")
-    } catch {
-        Bad("Sysmon install failed: $($_.Exception.Message)")
-        Note("manual install: https://download.sysinternals.com/files/Sysmon.zip")
+$sysmonCandidates = @(
+    (Join-Path ${env:ProgramFiles} 'Sysmon\Sysmon64.exe'),
+    (Join-Path ${env:ProgramFiles(x86)} 'Sysmon\Sysmon64.exe'),
+    (Join-Path $env:SystemDrive 'Sysmon\Sysmon64.exe'),
+    (Join-Path $Tools 'Sysmon\Sysmon64.exe'),
+    $sysmonExe
+)
+$sysmonSource = $sysmonCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+$svc = Get-Service Sysmon64 -ErrorAction SilentlyContinue
+
+if (-not $svc) {
+    if (-not $sysmonSource) {
+        Bad("Sysmon64.exe not found - extract Sysmon.zip to C:\Program Files\Sysmon and re-run")
+        Note("download: https://download.sysinternals.com/files/Sysmon.zip")
+        Note("CoreBytes cannot monitor the sandbox until Sysmon is installed.")
+    } else {
+        try {
+            Note("installing Sysmon from $sysmonSource (EULA accepted automatically)")
+            # Use the call operator (&), NOT Start-Process -ArgumentList:
+            # the latter mangles the config path when it contains spaces
+            # ("Program Files (x86)"), producing rc=87. & passes it intact.
+            & $sysmonSource -accepteula -i "$SysmonXml" 2>&1 | ForEach-Object { Note("$_") }
+            $rc = $LASTEXITCODE
+            if ($rc -ne 0) {
+                Note("Sysmon install rc=$rc - retrying once")
+                Start-Sleep -Seconds 2
+                & $sysmonSource -accepteula -i "$SysmonXml" 2>&1 | ForEach-Object { Note("$_") }
+                $rc = $LASTEXITCODE
+            }
+            $svc = Get-Service Sysmon64 -ErrorAction SilentlyContinue
+            if ($rc -eq 0 -and $svc) { Good("Sysmon64 installed with the CoreBytes config") }
+            else { Bad("Sysmon install failed (rc=$rc) - sandbox tracing unavailable") }
+        } catch {
+            Bad("Sysmon install failed: $($_.Exception.Message)")
+            Note("install manually: Sysmon64.exe -accepteula -i sysmon-corebytes.xml")
+        }
     }
 } else {
     Good("Sysmon64 already installed")
 }
+
 $svc = Get-Service Sysmon64 -ErrorAction SilentlyContinue
-if ($svc -and (Test-Path $SysmonXml)) {
-    try {
-        $exe = if (Test-Path $sysmonExe) { $sysmonExe } else { (Get-CimInstance Win32_Service -Filter "Name='Sysmon64'" -ErrorAction SilentlyContinue).PathName }
-        if ($exe) {
-            & $exe -c "$SysmonXml" 2>&1 | ForEach-Object { Note("$_") }
-            if ($svc.Status -ne 'Running') { Start-Service Sysmon64 -ErrorAction SilentlyContinue }
-            Good("Sysmon64 running with the CoreBytes config")
-        }
-    } catch { Bad("could not apply the Sysmon config: $($_.Exception.Message)") }
+if ($svc) {
+    if ($svc.Status -ne 'Running') {
+        Start-Service Sysmon64 -ErrorAction SilentlyContinue
+        $svc = Get-Service Sysmon64 -ErrorAction SilentlyContinue
+    }
+    if (Test-Path $SysmonXml) {
+        try {
+            $exe = if (Test-Path $sysmonExe) { $sysmonExe } else { (Get-CimInstance Win32_Service -Filter "Name='Sysmon64'" -ErrorAction SilentlyContinue).PathName }
+            $exe = ($exe -replace '^"([^"]+)".*$', '$1')
+            if ($exe -and (Test-Path $exe)) {
+                & $exe -c "$SysmonXml" 2>&1 | ForEach-Object { Note("$_") }
+                Good("Sysmon64 running with the CoreBytes config")
+            }
+        } catch { Bad("could not apply the Sysmon config: $($_.Exception.Message)") }
+    }
+    if ($svc.Status -ne 'Running') { Bad("Sysmon64 service is not running") }
 }
 
-# ---------------------------------------------------------------------------
 # 3. Ollama + gemma3:1b (local AI verdict model)
 # ---------------------------------------------------------------------------
 Step "Ollama + gemma3:1b (local AI verdicts)"
+# A deferred MSI custom action starts with the MACHINE PATH only; winget is
+# a per-user App Installer alias under %LOCALAPPDATA%\Microsoft\WindowsApps.
+# Refresh PATH from Machine+User BEFORE probing for winget, otherwise the
+# check silently fails and the script always falls back to Invoke-WebRequest.
+$env:Path = [System.Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path','User')
 $ollamaCmd = Get-Command ollama -ErrorAction SilentlyContinue
 $ollamaExe = Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama.exe'
 if (-not $ollamaCmd -and -not (Test-Path $ollamaExe)) {
@@ -166,7 +221,6 @@ if (-not (Get-Command ollama -ErrorAction SilentlyContinue) -and -not (Test-Path
         Note("manual install: https://ollama.com/download")
     }
 }
-$env:Path = [System.Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path','User')
 $ollamaCmd = Get-Command ollama -ErrorAction SilentlyContinue
 $ollamaBin = if ($ollamaCmd) { $ollamaCmd.Source } elseif (Test-Path $ollamaExe) { $ollamaExe } else { $null }
 if ($ollamaBin) {

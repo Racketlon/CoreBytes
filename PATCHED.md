@@ -54,6 +54,22 @@ before the release.
 - **Patch**: The marker is removed entirely. Box identity comes from the hash already embedded in the box name, so no extra ini content is needed. A regression test asserts that CoreBytes writes no policy comment and no `;` line inside a section body.
 - **Status**: **PATCHED**
 
+- **Vulnerability**: A sandbox-only run that stopped a sample wrote no cache entry, so the file could be detonated again on the next run. The GUI skipped cache writes entirely for sandbox-only runs ("the user only asked to run the file").
+- **Patch**: When a sandbox-only run produces a behaviour finding, `run_sandbox()` now writes a cache record with `blocked: true`, the sandbox findings and the verdict, preserving any existing analysis stages so a prior full analysis is not downgraded. A later run is refused from cache.
+- **Status**: **PATCHED**
+
+- **Vulnerability**: Ransomware went undetected in the hardened box. Once writes are blocked at the Sandboxie driver level, Sysmon never emits the `file_create`/rename events the monitor used as evidence, so a sample like WannaCry produced `findings: []`, `stopped: false` and no cache block even though its writes were denied.
+- **Patch**: Added a detonate-only monitor rule for the observable permission-tampering chain (`icacls.exe`/`attrib.exe`/`cacls.exe` process events), which WannaCry-class ransomware always spawns. Verified: the rule matches the real captured trace and fires a finding; benign processes do not trigger it.
+- **Status**: **PATCHED**
+
+- **Vulnerability**: Reused Sandboxie box kept a stale sample grant. The box section is created once per policy and reused, but `OpenFilePath` was written only at creation. Running a different sample (e.g. after moving the file into a subfolder) left the old path open and the new sample unreadable, so the launch was refused with exit `-1` and the sandbox appeared broken.
+- **Patch**: `ensure_box()` now repairs an existing section: it replaces any stale `OpenFilePath` with exactly one grant for the current sample file and reloads the driver. Regression test `test_reuse_box_refreshes_stale_sample_grant` covers the reuse case.
+- **Status**: **PATCHED**
+
+- **Vulnerability**: Real user folder writable during a Windows detonation (`home_mode = "tmpfs"`). On Windows, `tmpfs` only maps to Sandboxie `AutoDelete=y`, which deletes the box *after* the run — it does not hide the host profile during it. CoreBytes closed a hand-maintained list of profile folders (Documents, Desktop, …) but omitted Downloads, and granted the sample's **entire parent folder** via `OpenFilePath`, so a sample stored directly in Downloads could encrypt real files there.
+- **Patch**: `box.py` closes the user's data folders with `ClosedFilePath` **except the sample's own parent folder**, which is re-opened **read-only** (`ReadFilePath=<sample parent>`). Sandboxie denies execution of any binary under a `ClosedFilePath` (code 5) — including when a `ReadFilePath` for the same path is present — so closing the sample's parent (e.g. Downloads) made every launch fail. `ReadFilePath` alone keeps that folder read-only, so ransomware cannot write there. The repair path also removes a stale colliding `ClosedFilePath` from boxes created by older versions. Verified in the VM: sample launches, boxed write into Downloads blocked. Regression tests cover creation and reuse.
+- **Status**: **PATCHED**
+
 - **Vulnerability**: CFG/Unicorn packaging. Unicorn raises internal access violations benignly, but in a Control Flow Guard process its internal `longjmp` fails validation and the frozen executable dies silently with `0xC0000409`.
 - **Patch**: The build strips `IMAGE_DLLCHARACTERISTICS_GUARD_CF` from the frozen executable's PE header, turning CFG off for that image only.
 - **Status**: **PATCHED**

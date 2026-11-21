@@ -69,13 +69,28 @@ chmod +x install_corebytes_all.sh
 ./install_corebytes_all.sh        # asks: CLI / GUI / both
 ```
 
-For scripted installs: `COREKBYTES_INSTALL_MODE=cli|gui|both ./install_corebytes_all.sh`.
+For scripted installs: `COREBYTES_INSTALL_MODE=cli|gui|both ./install_corebytes_all.sh`.
 
 **Windows**
 
-Run `CoreBytes.msi`. It installs the GUI, a `corebytes` command on your PATH,
-Sandboxie-Plus, Sysmon with the CoreBytes config, Ollama and `gemma3:1b`.
-Open a new terminal and run `corebytes --help`.
+> [!IMPORTANT]
+> **Prepare Sysmon first (2 minutes, no command line).** The Windows sandbox
+> uses Sysmon to observe process, file and network events. Microsoft does not
+> allow installing it silently, so you just place the extracted files — the
+> CoreBytes installer does the rest (accepts the EULA, applies the config,
+> starts the service).
+>
+> 1. Download <https://download.sysinternals.com/files/Sysmon.zip>.
+> 2. Extract the ZIP and **move the whole `Sysmon` folder to
+>    `C:\Program Files\Sysmon`** (it must contain `Sysmon64.exe`).
+> 3. Run `CoreBytes.msi` as Administrator. The installer finds
+>    `C:\Program Files\Sysmon\Sysmon64.exe`, installs it with the bundled
+>    `sysmon-corebytes.xml`, accepts the EULA and starts the service — you do
+>    not run any Sysmon command yourself.
+
+`CoreBytes.msi` installs the GUI, a `corebytes` command on your PATH,
+Sandboxie-Plus, Ollama and `gemma3:1b`. Open a new terminal and run
+`corebytes --help`.
 
 Separate archives (`corebytes-installer.tar.gz`, `corebytes-gui-installer.tar.gz`,
 `corebytes-installer-windows.zip`) are available if you only want one interface.

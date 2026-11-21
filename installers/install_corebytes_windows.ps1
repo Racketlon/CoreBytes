@@ -187,50 +187,73 @@ if (-not (Test-Path $sandboxieIni)) {
 }
 
 # ---------------------------------------------------------------------------
-# 4. Trace source: Sysmon + the CoreBytes config (the Windows strace)
+# 4. Sysmon - user places the extracted folder, installer does the rest
 # ---------------------------------------------------------------------------
-Step "Checking the trace source (Sysmon64 + CoreBytes config)"
+# The user downloads Sysmon.zip, extracts it and moves the Sysmon folder to a
+# well-known location (see README). CoreBytes then installs it with -accepteula
+# and the shipped config - the user never runs a command or sees the EULA.
+Step "Checking the trace source (Sysmon64)"
 $sysmonExe = Join-Path $env:SystemRoot 'Sysmon64.exe'
-$hasSysmon = (Get-Service Sysmon64 -ErrorAction SilentlyContinue) -or (Test-Path $sysmonExe)
+$sysmonCandidates = @(
+    (Join-Path ${env:ProgramFiles} 'Sysmon\Sysmon64.exe'),
+    (Join-Path ${env:ProgramFiles(x86)} 'Sysmon\Sysmon64.exe'),
+    (Join-Path $env:SystemDrive 'Sysmon\Sysmon64.exe'),
+    (Join-Path $Tools 'Sysmon\Sysmon64.exe'),
+    $sysmonExe
+)
+$sysmonSource = $sysmonCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+$svc = Get-Service Sysmon64 -ErrorAction SilentlyContinue
 if (-not (Test-Path $SysmonXml)) { Die("sysmon-corebytes.xml not found next to this script - unpack the whole archive") }
-if (-not $hasSysmon) {
-    Note("Sysmon missing - downloading from Sysinternals (free, no admin prompt beyond UAC)")
-    New-Item -ItemType Directory -Force -Path $Tools | Out-Null
-    $zip = Join-Path $Tools 'Sysmon.zip'
-    try {
-        Invoke-WebRequest -UseBasicParsing -Uri 'https://download.sysinternals.com/files/Sysmon.zip' -OutFile $zip -TimeoutSec 300
-        $sysDir = Join-Path $Tools 'Sysmon'
-        Expand-Archive -Path $zip -DestinationPath $sysDir -Force
-        $sysDirExe = Join-Path $sysDir 'Sysmon64.exe'
-        if (-not (Test-Path $sysDirExe)) { throw "Sysmon64.exe not in the Sysmon.zip extract" }
-        Start-Process -FilePath $sysDirExe -ArgumentList @('-accepteula','-i',"$SysmonXml") -Wait -Verb RunAs
-        Good("Sysmon installed from the Sysinternals download")
-    } catch {
-        Bad("Sysmon install failed: $($_.Exception.Message)")
-        Note("install manually: https://download.sysinternals.com/files/Sysmon.zip then Sysmon64.exe -accepteula -i sysmon-corebytes.xml")
+
+if (-not $svc) {
+    if (-not $sysmonSource) {
+        Bad("Sysmon64.exe not found - extract Sysmon.zip to C:\Program Files\Sysmon and re-run")
+        Note("download: https://download.sysinternals.com/files/Sysmon.zip")
+        Note("CoreBytes cannot monitor the sandbox until Sysmon is installed.")
+    } else {
+        try {
+            Note("installing Sysmon from $sysmonSource (EULA accepted automatically)")
+            # Use the call operator (&), NOT Start-Process -ArgumentList:
+            # the latter mangles the config path when it contains spaces
+            # ("Program Files (x86)"), producing rc=87. & passes it intact.
+            & $sysmonSource -accepteula -i "$SysmonXml" 2>&1 | ForEach-Object { Note("$_") }
+            $rc = $LASTEXITCODE
+            if ($rc -ne 0) {
+                Note("Sysmon install rc=$rc - retrying once")
+                Start-Sleep -Seconds 2
+                & $sysmonSource -accepteula -i "$SysmonXml" 2>&1 | ForEach-Object { Note("$_") }
+                $rc = $LASTEXITCODE
+            }
+            $svc = Get-Service Sysmon64 -ErrorAction SilentlyContinue
+            if ($rc -eq 0 -and $svc) { Good("Sysmon64 installed with the CoreBytes config") }
+            else { Bad("Sysmon install failed (rc=$rc) - sandbox tracing unavailable") }
+        } catch {
+            Bad("Sysmon install failed: $($_.Exception.Message)")
+            Note("install manually: Sysmon64.exe -accepteula -i sysmon-corebytes.xml")
+        }
     }
 } else {
     Good("Sysmon64 already installed")
 }
-# Either way, make sure the service runs the CoreBytes config.
 $svc = Get-Service Sysmon64 -ErrorAction SilentlyContinue
 if ($svc) {
-    $exe = if (Test-Path $sysmonExe) { $sysmonExe } else { $null }
-    if (-not $exe) {
-        $exe = (Get-CimInstance Win32_Service -Filter "Name='Sysmon64'" -ErrorAction SilentlyContinue).PathName
-        $exe = ($exe -replace '^"([^"]+)".*$', '$1')
-    }
-    if ($exe -and (Test-Path $exe)) {
-        & $exe -c "$SysmonXml" 2>&1 | ForEach-Object { Note("$_") }
-        if ($svc.Status -ne 'Running') { Start-Service Sysmon64 -ErrorAction SilentlyContinue }
+    if ($svc.Status -ne 'Running') {
+        Start-Service Sysmon64 -ErrorAction SilentlyContinue
         $svc = Get-Service Sysmon64 -ErrorAction SilentlyContinue
-        Good("Sysmon64 $($svc.Status), CoreBytes config applied")
     }
-} else {
-    Bad("Sysmon64 service not present - tracing stays off until it is installed")
+    if (Test-Path $SysmonXml) {
+        try {
+            $exe = if (Test-Path $sysmonExe) { $sysmonExe } else { (Get-CimInstance Win32_Service -Filter "Name='Sysmon64'" -ErrorAction SilentlyContinue).PathName }
+            $exe = ($exe -replace '^"([^"]+)".*$', '$1')
+            if ($exe -and (Test-Path $exe)) {
+                & $exe -c "$SysmonXml" 2>&1 | ForEach-Object { Note("$_") }
+                Good("Sysmon64 running with the CoreBytes config")
+            }
+        } catch { Bad("could not apply the Sysmon config: $($_.Exception.Message)") }
+    }
+    if ($svc.Status -ne 'Running') { Bad("Sysmon64 service is not running") }
 }
 
-# ---------------------------------------------------------------------------
 # 5. Ollama (optional) - the local AI that writes the verdict reports
 # ---------------------------------------------------------------------------
 if (-not $NoOllama) {

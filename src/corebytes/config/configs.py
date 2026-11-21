@@ -495,6 +495,20 @@ WINDOWS_SANDBOX_SYSCALLS: list[tuple[str, str, tuple[str, ...]]] = [
         "installs itself so that it comes back after a reboot",
         ("always",),
     ),
+    # Ransomware permission-tampering. When file writes are blocked at the
+    # driver level (the hardened detonate box), Sysmon never emits the
+    # file_create/renamed rows the rules above look for - the sample looks
+    # innocent even though its writes were refused. WannaCry-class samples
+    # still spawn icacls.exe / attrib.exe / cacls.exe to reset permissions
+    # on the files they are about to encrypt; those process rows ARE
+    # observable. Flag that combo in detonate runs only, so a normal app
+    # that legitimately fixes permissions cannot produce a false positive.
+    (
+        r"(?m:^[^\n]*sysmon_process_(?:create|terminate)\([^\n]*"
+        r'(?:\\|/)icacls\.exe|attrib\.exe|cacls\.exe)',
+        "tried to change file permissions to lock your files",
+        ("detonate",),
+    ),
     # Anti-recovery state is its own class of damage on Windows: once
     # the sample deleted the shadow copies and killed recovery, the
     # encrypted files are beyond the user's reach by design.
@@ -715,9 +729,11 @@ SANDBOXIE_COPY_ROOT_CANDIDATES = (
 
 # Folders a detonate run must not read. Sandboxie shows the whole host
 # filesystem read-only through the box view by default, so tmpfs alone would
-# only delete writes later - it would not hide these files during the run.
-# Downloads stays open: that is where samples are normally launched from.
-# Names are relative to the user profile and expanded when the box is written.
+# User folders closed for detonate runs. Downloads is included: the sample
+# lives there, but Sandboxie cannot execute a binary under a ClosedFilePath,
+# so the sample's parent is re-opened READ-ONLY (ReadFilePath in box.py) and
+# only that folder - never a writable OpenFilePath grant. Verified in the VM:
+# the sample launches and writes into Downloads are blocked.
 SANDBOXIE_CLOSED_PROFILE_PATHS = (
     "Documents",
     "Desktop",

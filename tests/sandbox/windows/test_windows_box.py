@@ -148,8 +148,33 @@ class TestIni:
         )
         text = ini.read_text(encoding="utf-8")
         assert "ClosedFilePath=" in text
-        assert "Documents" in text
-        assert f"OpenFilePath={tmp_path}" in text
+        # data folders closed, but NEVER the sample's own parent (collision
+        # with ReadFilePath would deny execution); Downloads read-only instead
+        assert f"ClosedFilePath={Path.home() / 'Downloads'}" not in text
+        assert f"ReadFilePath={tmp_path}" in text
+        assert f"ReadFilePath={tmp_path}" in text
+        assert "OpenFilePath=" not in text
+
+    def test_reuse_box_refreshes_stale_sample_grant(self, monkeypatch, tmp_path):
+        """A reused box must re-open the CURRENT sample, not a previous file."""
+        ini, runs = self._fake_config(
+            monkeypatch,
+            tmp_path,
+            "[DefaultBox]\n\n[corebytes-same]\nEnabled=y\n"
+            "OpenFilePath=C:\\old\\first.exe\n",
+        )
+        ensure_box(
+            "corebytes-same",
+            offline=True,
+            auto_delete=True,
+            intent="detonate",
+            sample_path=tmp_path / "second.exe",
+        )
+        text = ini.read_text(encoding="utf-8")
+        assert "OpenFilePath=C:\\old\\first.exe" not in text
+        assert f"ReadFilePath={tmp_path}" in text
+        assert "OpenFilePath=" not in text
+        assert runs  # config was reloaded after the repair
 
     def test_app_box_keeps_the_normal_view(self, monkeypatch, tmp_path):
         ini, _runs = self._fake_config(monkeypatch, tmp_path, "[DefaultBox]\n")

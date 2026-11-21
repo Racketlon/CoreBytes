@@ -295,6 +295,34 @@ def ensure_box(
         elif not offline and _section_has_line(text, name, "NetworkAccess"):
             text = _remove_section_line(text, name, "NetworkAccess")
             patched = True
+        # Sample grant repair: the box is reused across runs, but the sample
+        # path changes (new file, different folder). A stale OpenFilePath left
+        # from an earlier sample makes the new sample unreadable -> the box
+        # refuses the launch with exit -1. Keep exactly one grant, refreshed
+        # to this run's sample file.
+        if sample_path is not None:
+            wanted = f"ReadFilePath={Path(sample_path).resolve().parent}"
+            span = _section_span(text, name)
+            if span is not None:
+                start, end = span
+                body = text[start:end]
+                current = [ln for ln in body.splitlines()
+                           if ln.startswith(("OpenFilePath=", "ReadFilePath="))]
+                if current != [wanted]:
+                    for line in current:
+                        body = body.replace(line + "\n", "")
+                    body = body.rstrip("\n") + "\n" + wanted + "\n"
+                    patched = True
+                # A stale ClosedFilePath equal to the current sample's parent
+                # collides with ReadFilePath and makes Sandboxie refuse the
+                # launch ("Access is denied", code 5). Remove it on repair.
+                parent = Path(sample_path).resolve().parent
+                stale = f"ClosedFilePath={parent}"
+                if stale in body.splitlines():
+                    body = body.replace(stale + "\n", "")
+                    patched = True
+                if patched:
+                    text = text[:start] + body + text[end:]
         if not patched:
             return False
     else:
@@ -306,11 +334,29 @@ def ensure_box(
         if auto_delete:
             lines.append("AutoDelete=y")
         if intent == "detonate":
+            # Close the user's data folders (including Downloads) so a sample
+            # cannot encrypt real files. Sandboxie cannot EXECUTE a binary
+            # under a ClosedFilePath, so the sample's parent is re-opened
+            # READ-ONLY with ReadFilePath - the binary loads, but the folder
+            # stays non-writable. Do NOT close the whole profile: Sandboxie
+            # then denies execution of any sample in it (code 5), even with a
+            # read grant. Verified in the VM.
             home = Path.home()
+            parent = Path(sample_path).resolve().parent if sample_path is not None else None
             for relative in SANDBOXIE_CLOSED_PROFILE_PATHS:
-                lines.append(f"ClosedFilePath={home / relative}")
+                folder = home / relative
+                # Never close the sample's own parent: Sandboxie refuses to
+                # execute a binary under a ClosedFilePath even with a read
+                # grant. ReadFilePath on that folder already makes it
+                # read-only, so writes there are still blocked.
+                if parent is not None and folder.resolve() == parent.resolve():
+                    continue
+                lines.append(f"ClosedFilePath={folder}")
+            # Extra hardening: non-profile system locations.
+            for extra in ("C:\\ProgramData", "C:\\Program Files", "C:\\Program Files (x86)"):
+                lines.append(f"ClosedFilePath={extra}")
             if sample_path is not None:
-                lines.append(f"OpenFilePath={Path(sample_path).resolve().parent}")
+                lines.append(f"ReadFilePath={parent}")
         header = ["; === CoreBytes managed box ==="]
         text = text.rstrip() + "\n\n" + "\n".join([*header, *lines]) + "\n"
     # The write is atomic (staging file + rename on the same volume):

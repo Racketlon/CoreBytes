@@ -1063,9 +1063,11 @@ def run_sandbox(
             report = analyze(file_path)
             verdict_before = report.verdict
         else:
-            # A sandbox-only run is pure sandbox evidence. No scanner stages,
-            # no external upload, no AI call and no cache write - the user
-            # only asked to run the file, not to analyse it.
+            # A sandbox-only run does not re-run the scanners or upload
+            # anything, but a behaviour finding IS a safety verdict: store it
+            # so the file is refused on later runs (the same "blocked" record
+            # a full analysis would write). Preserve any existing stage
+            # results so a prior analysis is never downgraded.
             report = AnalysisReport(
                 path=str(file_path),
                 detected_os=detected_os,
@@ -1124,6 +1126,36 @@ def run_sandbox(
         reason = ", ".join(report.findings) or (
             f"exit code {last.exit_code}" if last.exit_code not in (0, None) else ""
         )
+        # Persist a behaviour verdict from a sandbox-only run. The scanners
+        # were not re-run here, so keep any existing stage results and only
+        # add the sandbox evidence + blocked flag. Without this, a file the
+        # sandbox just stopped could be detonated again on the next run.
+        if not with_analysis:
+            try:
+                digest, size = hash_file(file_path)
+                if digest:
+                    cache = AnalysisCache()
+                    record = dict(cache.get(digest, ()) or {})
+                    covered = set(str(x) for x in (record.get("stages") or []))
+                    if report.findings:
+                        covered.add("sandbox")
+                        record.update({
+                            "size": size or record.get("size", 0),
+                            "file": file_path.name,
+                            "stages": sorted(covered),
+                            "blocked": True,
+                            "sandbox": list(report.findings),
+                            "ai": report.ai,
+                        })
+                        cache.put(digest, record)
+                        audit.log_action(
+                            "sandbox_cache_write",
+                            digest=str(digest),
+                            blocked=True,
+                            findings=report.findings,
+                        )
+            except OSError:
+                pass
         record_gui_run(
             file_path,
             status=status,

@@ -306,8 +306,8 @@ it printed it:
 
 ```
 connect faq-sync.corebytes-lab.internal:8443: No such host is known.
-OK wrote C:\Users\slanp\Documents\invoice_2026_Q4.docx
-OK Run key -> C:\Users\slanp\corebytes\service_sync_win.exe
+OK wrote C:\Users\CoreBytes\Documents\invoice_2026_Q4.docx
+OK Run key -> C:\Users\CoreBytes\service_sync_win.exe
 ```
 
 The two host side effects of that *direct* run were removed immediately
@@ -323,11 +323,11 @@ normalizes each one into a pseudo-syscall line and keeps only events whose
 acting image is in the sample's ancestry tree. Raw lines from the capture:
 
 ```
-sysmon_process_create(image="C:\Users\slanp\corebytes\service_sync_win.exe", command_line="C:\Users\slanp\corebytes\service_sync_win.exe", process_id="2568", file_version="-", description="-", product="-", company="-", original_file_name="-", current_directory="C:\Users\slanp\", user="Analysis\slanp", logon_guid="{a598a426-51cc-6afb-0d40-1c1500000000}", logon_id="0x151c400d", terminal_session_id="0", integrity_level="High", hashes="MD5=FBB4C0ACD513A3DFE33BB2ECF228FEC4,SHA256=9185F9D69BD40FA4C701D9976AF4C8961E2CAF1760B0BB8F81EAC511EDE8C496", parent_process_id="6520", parent_command_line="...", parent_user="Analysis\slanp")
-sysmon_file_create(image="C:\Users\slanp\corebytes\service_sync_win.exe", process_id="2568", target_filename="C:\Users\slanp\Documents\invoice_2026_Q4.docx", creation_utc_time="2026-11-16 18:56:12.436", user="Analysis\slanp")
-sysmon_registry_add(image="C:\Users\slanp\corebytes\service_sync_win.exe", event_type="CreateKey", process_id="2568", target_object="HKU\S-1-5-21-...\Software\Microsoft\Windows\CurrentVersion\Run", user="Analysis\slanp")
-sysmon_registry_set(image="C:\Users\slanp\corebytes\service_sync_win.exe", event_type="SetValue", process_id="2568", target_object="HKU\S-1-5-21-...\Software\Microsoft\Windows\CurrentVersion\Run\CorebytesServiceSync", details="C:\Users\slanp\corebytes\service_sync_win.exe", user="Analysis\slanp")
-sysmon_process_terminate(image="C:\Users\slanp\corebytes\service_sync_win.exe", process_id="2568", user="Analysis\slanp")
+sysmon_process_create(image="C:\Users\CoreBytes\service_sync_win.exe", command_line="C:\Users\CoreBytes\service_sync_win.exe", process_id="2568", file_version="-", description="-", product="-", company="-", original_file_name="-", current_directory="C:\Users\CoreBytes\", user="Analysis\CoreBytes", logon_guid="{a598a426-51cc-6afb-0d40-1c1500000000}", logon_id="0x151c400d", terminal_session_id="0", integrity_level="High", hashes="MD5=FBB4C0ACD513A3DFE33BB2ECF228FEC4,SHA256=9185F9D69BD40FA4C701D9976AF4C8961E2CAF1760B0BB8F81EAC511EDE8C496", parent_process_id="6520", parent_command_line="...", parent_user="Analysis\CoreBytes")
+sysmon_file_create(image="C:\Users\CoreBytes\service_sync_win.exe", process_id="2568", target_filename="C:\Users\CoreBytes\Documents\invoice_2026_Q4.docx", creation_utc_time="2026-11-16 18:56:12.436", user="Analysis\CoreBytes")
+sysmon_registry_add(image="C:\Users\CoreBytes\service_sync_win.exe", event_type="CreateKey", process_id="2568", target_object="HKU\S-1-5-21-...\Software\Microsoft\Windows\CurrentVersion\Run", user="Analysis\CoreBytes")
+sysmon_registry_set(image="C:\Users\CoreBytes\service_sync_win.exe", event_type="SetValue", process_id="2568", target_object="HKU\S-1-5-21-...\Software\Microsoft\Windows\CurrentVersion\Run\CorebytesServiceSync", details="C:\Users\CoreBytes\service_sync_win.exe", user="Analysis\CoreBytes")
+sysmon_process_terminate(image="C:\Users\CoreBytes\service_sync_win.exe", process_id="2568", user="Analysis\CoreBytes")
 ```
 
 The `HKLM\...\Tcpip\Parameters` lines also seen in the capture come from

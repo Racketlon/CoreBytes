@@ -511,14 +511,14 @@ self-invented sentence with the scanner's verdict **word for word**. The
 panel:
 
 ```
-╭────────────────────────────────────────────────── AI Overview ──────────────────────────────────────────────────╮
-│ The file service_sync was checked and nothing dangerous was found. I suggest not to run this file. DISCLAIMER:  │
-│ CoreBytes cannot give a 100% guarantee. Have the file checked again before you run it.                          │
-╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭────────────────────────────────────────────────── AI Overview ───────────────────────────────────────────────────╮
+│ The file 'service_sync' was flagged by the scanners. I suggest not to run this file. DISCLAIMER: CoreBytes       │
+│ cannot give a 100% guarantee. Have the file checked again before you run it.                                     │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
-The model could say "nothing dangerous" — that is it describing the
-*static* facts honestly; the scanner owned the decision. This is the payoff
+The model says "flagged by the scanners" — that is it describing the
+*scanner* facts honestly; the rule layer owned the decision. This is the payoff
 of the ordering guarantee: at decision time nothing local has executed yet.
 
 ---
@@ -533,7 +533,7 @@ orchestrator built underneath it, raw:
 ```python
 {"name": "sample-service_sync", "intent": "detonate", "network": "none",
  "home": "tmpfs", "seccomp": "denylist", "userns": "disabled",
- "fs_read": "/home/user/corebytes/docs/reference/samples",
+ "fs_read": "/home/corebytes",
  "fs_write": "none", "memory_mb": 1024, "pids_max": 128, "timeout": 30}
 ```
 
@@ -553,7 +553,7 @@ bwrap --unshare-all --unshare-user --die-with-parent --new-session --clearenv \
       --ro-bind-try /bin /bin  --ro-bind-try /sbin /sbin \
       --ro-bind-try /etc/ld.so.cache /etc/ld.so.cache  … (24 /etc entries) … \
       --tmpfs /home --dir /home/corebytes \
-      --ro-bind-try /home/user/corebytes/docs/reference/samples /home/user/… \
+      --ro-bind-try /home/corebytes /home/corebytes \
       --tmpfs /run/user/1000 \
       --seccomp @SECCOMP_FD@ \
       --setenv PATH /usr/local/bin:/usr/bin:/bin \
@@ -561,7 +561,7 @@ bwrap --unshare-all --unshare-user --die-with-parent --new-session --clearenv \
       --setenv TERM xterm-256color \
       --setenv XDG_RUNTIME_DIR /run/user/1000 \
       --setenv LANG en_GB.UTF-8 \
-      docs/reference/samples/service_sync
+      /home/corebytes/service_sync
 ```
 
 (`@SECCOMP_FD@` is swapped for a real descriptor with `pass_fds` at spawn
@@ -628,13 +628,13 @@ connect faq-sync.corebytes-lab.internal:8443: Temporary failure in name resoluti
 ```
 
 Regex #1 matched ("temporary failure in name resolution"), the whole process
-group received SIGTERM, and the run died in **0.024 s** — before the sample
+group received SIGTERM, and the run died in **0.03 s** — before the sample
 could try anything else. Keep reading that moment as it really is: the
 sandbox turned a hidden intent (connect to C2) into an observable fact
-(resolver error in a networkless box) within 24 milliseconds. The user sees:
+(resolver error in a networkless box) within 30 milliseconds. The user sees:
 
 ```
-[sandbox] backend=bwrap limits=cgroup2 seccomp=denylist stopped=True timed_out=False duration=0.024s
+[sandbox] backend=bwrap limits=cgroup2 seccomp=denylist stopped=True timed_out=False duration=0.03s
 Sandbox result: -15
 ╭─────────────────────────────────────────── Sandbox stopped this file ──────────────────────────────────────────╮
 │ The file service_sync tried to open a connection to the internet. I suggest not to run this file.               │
@@ -717,7 +717,7 @@ that file to hide from all six at once:
 | 3 static | 9 fully-inventoried panels | offline triage independent of clouds; the endpoint/domain calls attest to intent even when every classic scanner stays quiet |
 | 4 dynamic | cloud-sandbox ATT&CK reads | how the sample behaves in the wild (T1016 `/etc/resolv.conf`, T1018 `/etc/hosts` — all the cloud saw, all the cloud reported) |
 | 5 AI | narration under verdict control | human-readable summary for the operator owes its words to scanner facts, not model creativity |
-| 6 sandbox | monitored detonation | the definitive fact-of-run: the C2 intent reached out, in 0.024 s, in a box with four layers of independent enforcement |
+| 6 sandbox | monitored detonation | the definitive fact-of-run: the C2 intent reached out, in 0.03 s, in a box with four layers of independent enforcement |
 | 7 cache | memory | reproducible verdicts + `blocked` semantics + IR-ready verbatim facts stored |
 
 Where this lands from basic work to server infrastructure:

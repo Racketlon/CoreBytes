@@ -250,11 +250,10 @@ Numbered, with the verbatim `service_sync` output at every step:
    from the `.data` panel above), then the model's prose under the decision:
 
 ```
-╭────────────────────────────────────────────────── AI Overview ──────────────────────────────────────────────────╮
-│ The file service_sync is a small piece of data, so it seems safe to open. Carefully examine the information     │
-│ associated with this file before you try to run it. You may run this file. DISCLAIMER: CoreBytes cannot give a  │
-│ 100% guarantee. Have the file checked again before you run it.                                                  │
-╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭────────────────────────────────────────────────── AI Overview ───────────────────────────────────────────────────╮
+│ The file 'service_sync' was flagged by the scanners. I suggest not to run this file. DISCLAIMER: CoreBytes       │
+│ cannot give a 100% guarantee. Have the file checked again before you run it.                                     │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
    Statically it looks harmless — and the pipeline still hands the decision
@@ -278,7 +277,7 @@ Numbered, with the verbatim `service_sync` output at every step:
 │ network: none                                                                                                   │
 │ home: tmpfs                                                                                                     │
 │ seccomp: denylist   user namespaces: disabled                                                                   │
-│ readable: /home/user/corebytes/docs/reference/samples                                      │
+│ readable: /home/corebytes                                                                                      │
 │ writable: none                                                                                                  │
 │ limits: 1024 MB, 128 processes, 30 s                                                                            │
 ╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -307,16 +306,17 @@ Numbered, with the verbatim `service_sync` output at every step:
    exit code never is.
 
 Here the designed sample does exactly what a stageless payload does — resolve
-its C2 to connect, 0.017 s inside the networkless sandbox:
+its C2 to connect, 0.03 s inside the networkless sandbox:
 
 ```
 Do you want to run the sandbox (y/n)?: y
-Running sandbox for /home/user/corebytes/docs/reference/samples/service_sync
+Running sandbox for /home/corebytes/service_sync
 connect faq-sync.corebytes-lab.internal:8443: Temporary failure in name resolution
-[sandbox] backend=bwrap limits=cgroup2 seccomp=denylist stopped=True timed_out=False duration=0.017s
+[sandbox] backend=bwrap limits=cgroup2 seccomp=denylist stopped=True timed_out=False duration=0.03s
 Sandbox result: -15
 ╭─────────────────────────────────────────── Sandbox stopped this file ───────────────────────────────────────────╮
-│ The file service_sync tried to open a connection to the internet. I suggest not to run this file.               │
+│ The file 'service_sync' tried to open an internet connection from a raw socket call. I suggest not to run       │
+│ this file.                                                                                                      │
 ╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 

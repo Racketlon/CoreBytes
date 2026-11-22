@@ -68,7 +68,7 @@ round trip):
 name = "sample-service_sync"
 intent = "detonate"
 network = "none"
-fs_read = [ "/home/user/samples" ]
+fs_read = [ "/home/corebytes" ]
 fs_write = [  ]
 home_mode = "tmpfs"
 gui = false

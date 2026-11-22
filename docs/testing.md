@@ -25,7 +25,7 @@ pytest tests/cli tests/sandbox tests/core tests/security tests/analysis/static \
           --ignore=tests/analysis/static/test_yara.py
 ```
 
-The full GUI/CLI suite currently reports **497 passed**. A few analysis
+The full GUI/CLI suite currently reports **540 passed**. A few analysis
 suites need built sample fixtures at `/tmp/test_*.exe`; see the notes in
 their headers before enabling them.
 

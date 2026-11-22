@@ -16,7 +16,7 @@ echo "Installing CoreBytes GUI to ${APP_DIR}"
 mkdir -p "${APP_DIR}" "${BIN_DIR}"
 cp -R "${ARCHIVE_DIR}/corebytes-gui/." "${APP_DIR}/"
 chmod +x "${APP_DIR}/corebytes-gui" 2>/dev/null || true
-ln -sf "${APP_DIR}/corebytes-gui" "${BIN_DIR}/corebytes-gui"
+ln -sfn "${APP_DIR}/corebytes-gui" "${BIN_DIR}/corebytes-gui"
 
 APPS_DIR="${HOME}/.local/share/applications"
 mkdir -p "${APPS_DIR}"

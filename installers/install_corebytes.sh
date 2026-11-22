@@ -10,14 +10,14 @@ mkdir -p "${LIB_DIR}" "${INSTALL_DIR}"
 cp -R "${ARCHIVE_DIR}/corebytes/." "${LIB_DIR}/"
 chmod +x "${LIB_DIR}/corebytes"
 
-ln -sf "${LIB_DIR}/corebytes" "${INSTALL_DIR}/corebytes"
+ln -sfn "${LIB_DIR}/corebytes" "${INSTALL_DIR}/corebytes"
 
 # If this archive also carries the desktop app, install it and add a menu
 # entry. The public CLI-only archive simply skips this block.
 if [ -d "${ARCHIVE_DIR}/corebytes-gui" ]; then
   cp -R "${ARCHIVE_DIR}/corebytes-gui/." "${LIB_DIR}/corebytes-gui/"
   chmod +x "${LIB_DIR}/corebytes-gui/corebytes-gui" 2>/dev/null || true
-  ln -sf "${LIB_DIR}/corebytes-gui/corebytes-gui" "${INSTALL_DIR}/corebytes-gui"
+  ln -sfn "${LIB_DIR}/corebytes-gui/corebytes-gui" "${INSTALL_DIR}/corebytes-gui"
   if [ -d "${HOME}/.local/share/applications" ]; then
     cat > "${HOME}/.local/share/applications/corebytes.desktop" <<EOF
 [Desktop Entry]
@@ -53,6 +53,23 @@ echo "A new shell will be able to run 'corebytes'. Continuing in this shell:"
 echo
 
 # ---------------------------------------------------------------------------
+# bubblewrap is the actual confinement backend; strace alone cannot sandbox.
+if command -v bwrap >/dev/null 2>&1; then
+  echo "bubblewrap already installed."
+elif command -v apt-get >/dev/null 2>&1; then
+  sudo apt-get update -qq && sudo apt-get install -y bubblewrap
+elif command -v pacman >/dev/null 2>&1; then
+  sudo pacman -Sy --noconfirm bubblewrap
+elif command -v dnf >/dev/null 2>&1; then
+  sudo dnf install -y bubblewrap
+elif command -v zypper >/dev/null 2>&1; then
+  sudo zypper install -y bubblewrap
+elif command -v apk >/dev/null 2>&1; then
+  sudo apk add bubblewrap
+else
+  echo "Install bubblewrap manually (apt/pacman/dnf/zypper/apk): the sandbox needs it."
+fi
+
 # strace: the sandbox runtime monitor needs it to see syscalls. Install it
 # automatically with the distribution's package manager.
 # ---------------------------------------------------------------------------

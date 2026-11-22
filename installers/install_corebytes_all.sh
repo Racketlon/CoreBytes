@@ -44,7 +44,7 @@ install_cli() {
   rm -rf "${LIB_DIR}/corebytes"
   cp -R "${ARCHIVE_DIR}/corebytes/." "${LIB_DIR}/corebytes/"
   chmod +x "${LIB_DIR}/corebytes/corebytes" 2>/dev/null || true
-  ln -sf "${LIB_DIR}/corebytes/corebytes" "${BIN_DIR}/corebytes"
+  ln -sfn "${LIB_DIR}/corebytes/corebytes" "${BIN_DIR}/corebytes"
 }
 
 install_gui() {
@@ -57,7 +57,7 @@ install_gui() {
   mkdir -p "${app_dir}" "${BIN_DIR}" "${APPS_DIR}"
   cp -R "${ARCHIVE_DIR}/corebytes-gui/." "${app_dir}/"
   chmod +x "${app_dir}/corebytes-gui" 2>/dev/null || true
-  ln -sf "${app_dir}/corebytes-gui" "${BIN_DIR}/corebytes-gui"
+  ln -sfn "${app_dir}/corebytes-gui" "${BIN_DIR}/corebytes-gui"
 
   local icon="${app_dir}/_internal/Logo/Logo.png"
   if [ ! -f "${icon}" ]; then icon="${app_dir}/Logo/Logo.png"; fi
@@ -94,6 +94,23 @@ add_path "${HOME}/.bashrc"
 add_path "${HOME}/.zshrc"
 add_path "${HOME}/.profile"
 export PATH="${BIN_DIR}:${PATH}"
+
+# bubblewrap is the actual confinement backend; strace alone cannot sandbox.
+if command -v bwrap >/dev/null 2>&1; then
+  echo "bubblewrap already installed."
+elif command -v apt-get >/dev/null 2>&1; then
+  sudo apt-get update -qq && sudo apt-get install -y bubblewrap
+elif command -v pacman >/dev/null 2>&1; then
+  sudo pacman -Sy --noconfirm bubblewrap
+elif command -v dnf >/dev/null 2>&1; then
+  sudo dnf install -y bubblewrap
+elif command -v zypper >/dev/null 2>&1; then
+  sudo zypper install -y bubblewrap
+elif command -v apk >/dev/null 2>&1; then
+  sudo apk add bubblewrap
+else
+  echo "Install bubblewrap manually (apt/pacman/dnf/zypper/apk): the sandbox needs it."
+fi
 
 # The sandbox monitor needs strace; both interfaces use it for detonations.
 if command -v strace >/dev/null 2>&1; then

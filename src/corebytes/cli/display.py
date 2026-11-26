@@ -31,7 +31,7 @@ def welcome() -> None:
     banner = Text(
         """
 ╔══════════════════════════════════════════╗
-║              CoreBytes v1.0              ║
+║              CoreBytes v1.0.0            ║
 ║       Interactive Malware Analysis       ║
 ╚══════════════════════════════════════════╝
 """,

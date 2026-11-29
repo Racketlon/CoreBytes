@@ -160,6 +160,16 @@ plus one under `sandbox/`; see
 
 ---
 
+## Matura snapshot
+
+The branch `Matura_Arbeit` and the tag `matura-arbeit-final` are a frozen
+reference for the submitted Matura thesis. Both point to commit `31ad48b`.
+Please do not push to `Matura_Arbeit`, rewrite it, delete it, merge it, or move
+and delete the tag. Continue development on `master` or in a new branch. No
+thesis files are published in this repository.
+
+---
+
 ## Security
 
 CoreBytes handles untrusted code. Please read

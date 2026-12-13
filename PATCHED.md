@@ -98,6 +98,10 @@ before the release.
 - **Patch**: The sandbox stop panel is rendered unconditionally whenever the sandbox stopped the run, independent of AI output. The AI overview is only a summary layer, never the safety decision.
 - **Status**: **PATCHED**
 
+- **Vulnerability**: Startup cache repair erased a behaviour-earned block. `repair_cache_flags()` re-derives each `blocked` flag with `_verdict_from_cache()`, which called `required_verdict()` with only the static/osint/dynamic stages and dropped the stored sandbox findings. A file analysed clean by the scanners and then stopped by the sandbox monitor carried both a benign static stage and real behaviour findings; on the next GUI start the repair recomputed a clean verdict from the static stage alone and flipped `blocked` back to `False`, so a sample the sandbox had already stopped became runnable again. (§5: observed behaviour must beat any static guess.)
+- **Patch**: `_verdict_from_cache()` now feeds the stored sandbox findings into `required_verdict()` as its `sandbox_findings` argument, so a recorded behaviour finding forces the block through the same rule the live pipeline uses. Genuinely stale flags with no behaviour evidence still self-heal. Regression test `test_repair_cache_flags_keeps_behaviour_block_over_clean_static`.
+- **Status**: **PATCHED**
+
 ---
 
 ## 4. Malware Analysis (Static & Dynamic, cross-platform)

@@ -201,6 +201,13 @@ def create_exe_file() -> bool:
                 "--hidden-import=corebytes.monitoring.windows",
                 "--hidden-import=PySide6.QtNetwork",
                 "--collect-all=unicorn",
+                # The oletools import in document_analyzer is lazy, so
+                # PyInstaller's static analysis misses it; collect it explicitly
+                # or the frozen MSI loses macro execution-indicator detection.
+                "--collect-all=oletools",
+                # Bundle the distribution metadata so importlib.metadata can
+                # resolve the version inside the frozen app (--version).
+                "--copy-metadata=corebytes",
                 "--collect-submodules=corebytes.analysis",
                 "--collect-submodules=corebytes.ai",
                 "--collect-submodules=corebytes.cli",
@@ -282,6 +289,13 @@ def create_cli_exe_file() -> bool:
                 "--hidden-import=corebytes.monitoring.windows",
                 "--hidden-import=PySide6.QtNetwork",
                 "--collect-all=unicorn",
+                # The oletools import in document_analyzer is lazy, so
+                # PyInstaller's static analysis misses it; collect it explicitly
+                # or the frozen MSI loses macro execution-indicator detection.
+                "--collect-all=oletools",
+                # Bundle the distribution metadata so importlib.metadata can
+                # resolve the version inside the frozen app (--version).
+                "--copy-metadata=corebytes",
                 "--collect-submodules=corebytes.analysis",
                 "--collect-submodules=corebytes.ai",
                 "--collect-submodules=corebytes.cli",

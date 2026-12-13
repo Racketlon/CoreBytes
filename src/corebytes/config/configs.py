@@ -137,6 +137,63 @@ UNICORN_MAX_INSTRUCTIONS = 200000
 YARA_THREAT_HIGH_MATCHES = 3
 YARA_THREAT_SUSPICIOUS_MATCHES = 1
 
+# Document analysis (PDF / Office / RTF static inspection).
+# Everything here produces HINTS only (§2.5): a suspicious PDF action or an
+# Office macro is shown to the user and gives a later detonation its context,
+# but — exactly like an embedded endpoint — it never flips the verdict on its
+# own. Only a YARA / VirusTotal / Hybrid Analysis hit or an observed sandbox
+# behaviour yields "do not run". These are tunable patterns, so they live here
+# and not in constants.py.
+
+# Upper bound on the bytes scanned for document markers, so a crafted,
+# very large document cannot exhaust memory during static inspection.
+DOCUMENT_MAX_SCAN_BYTES = 16 * 1024 * 1024  # 16 MiB
+
+# PDF name tokens worth surfacing, mapped to a short human reason. The scan
+# counts raw occurrences (pdfid-style); compressed object streams can still
+# hide names, so a quiet result means "nothing seen", never "clean".
+PDF_SUSPICIOUS_TOKENS = {
+    "/OpenAction": "runs an action when the file is opened",
+    "/AA": "additional automatic actions",
+    "/JavaScript": "embedded JavaScript",
+    "/JS": "embedded JavaScript",
+    "/Launch": "launches an external program",
+    "/EmbeddedFile": "carries an embedded file",
+    "/URI": "links out to a URL",
+    "/SubmitForm": "submits form data to a URL",
+    "/GoToR": "jumps into a remote document",
+    "/GoToE": "jumps into an embedded document",
+    "/RichMedia": "embeds Flash / rich media",
+    "/XFA": "XFA form (historically exploited)",
+    "/JBIG2Decode": "JBIG2 stream (historically exploited)",
+    "/ObjStm": "object streams (content may be hidden from this scan)",
+}
+
+# PDF tokens that mark the document as worth a closer look in the report
+# heading. Still a hint, never a verdict.
+PDF_HIGH_INTEREST_TOKENS = (
+    "/OpenAction",
+    "/AA",
+    "/JavaScript",
+    "/JS",
+    "/Launch",
+    "/EmbeddedFile",
+)
+
+# OOXML (docx/xlsx/pptx) zip-member / markers. A ``vbaProject.bin`` member is
+# the unambiguous "this document carries VBA macros" signal.
+OOXML_MACRO_MEMBER = "vbaProject.bin"
+OOXML_EXTERNAL_TARGET_MODE = 'TargetMode="External"'  # remote template / link
+OOXML_DDE_MARKERS = ("DDEAUTO", "ddeauto")  # DDE command-execution fields
+
+# Legacy OLE (.doc/.xls/.ppt) raw markers that hint at VBA macros without a
+# full OLE parse (deep extraction needs oletools; deferred). Bytes, because the
+# OLE directory stores stream names as ASCII / UTF-16.
+OLE_VBA_MARKERS = (b"VBA", b"_VBA_PROJECT", b"Macros", b"vbaProject")
+
+# RTF markers for embedded OLE objects and classic maldoc tricks.
+RTF_OBJECT_MARKERS = ("\\objdata", "\\objupdate", "\\objemb", "\\objocx")
+
 # IoC extraction/display caps (prevent false-positive floods).
 IOC_FP_IP_THRESHOLD = 5
 IOC_SHORT_VERDICT_LINE_LIMIT = 140

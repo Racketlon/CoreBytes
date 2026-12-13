@@ -34,6 +34,7 @@ from corebytes.analysis.static.decoder_analyzer import (
     DecoderAnalyzer,
 )
 from corebytes.analysis.static.detect_os import DetectOS
+from corebytes.analysis.static.document_analyzer import DocumentAnalyzer
 from corebytes.analysis.static.elf_analyzer import ELFAnalyzer
 from corebytes.analysis.static.ioc_extractor import IOCExtractor
 from corebytes.analysis.static.pefile_analyzer import PEFileAnalyzer
@@ -80,6 +81,7 @@ class Engine:
         """
         self.decoder_analyzer = DecoderAnalyzer()
         self.detect_os = DetectOS()
+        self.document_analyzer = DocumentAnalyzer()
         self.elf_analyzer = ELFAnalyzer()
         self.ioc_extractor = IOCExtractor()
         self.pefile_analyzer = PEFileAnalyzer()
@@ -441,6 +443,16 @@ class Engine:
                 yara_malicious,
             )
             results.extend(section_results)
+            return results[1:] if not ai else results
+
+        # Not a PE/ELF: try the document inspector. YARA already ran above and
+        # its trusted marker is in ``results``, so a real maldoc signature still
+        # moves the verdict; the document panels only add structural context
+        # (auto-actions, macros, remote links) and never a verdict of their own
+        # (§2.5). A file that is no known document falls through to unsupported.
+        document = self.document_analyzer.analyze(file_path)
+        if document.get("format"):
+            results.extend(self.document_analyzer.finding_panels(document))
             return results[1:] if not ai else results
 
         return ["Unsupported file format"]

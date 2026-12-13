@@ -43,6 +43,7 @@ immediately visible in the other through `~/.corebytes`.
 | | Feature | What it gives you |
 |---|---|---|
 | 🧪 | **Static engine** | OS detection, entropy scoring, YARA rules, a three-decoder pipeline and IOC extraction (IPs, URLs, domains, ports, socket structures, DLLs, APIs, paths, commands) |
+| 📄 | **Document inspection** | PDF, Office (docx/xlsx/pptx), legacy OLE and RTF scanned for auto-actions, embedded JavaScript, VBA macros, DDE fields, remote-template links and embedded objects — structural *hints*, never a stand-alone verdict |
 | 🌐 | **Reputation** | VirusTotal hash lookup and optional Hybrid Analysis submission |
 | 🛡️ | **Local sandbox** | Namespaces, read-only view, fake identity, seccomp denylist, cgroup caps and a syscall monitor that stops the sample the moment it misbehaves |
 | 🎣 | **Behaviour evidence** | Honeypot decoys and signal tables; printed output is shown but never trusted as evidence |

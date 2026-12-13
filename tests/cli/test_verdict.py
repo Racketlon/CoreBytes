@@ -149,6 +149,60 @@ class TestRequiredVerdict:
             == "I suggest not to run this file."
         )
 
+    def test_document_structural_hints_do_not_block_by_themselves(self):
+        """
+        §2.5: a document's structural features (an /OpenAction, embedded
+        JavaScript, a /Launch, a macro) and a carried URL are hints, never a
+        verdict. With a clean YARA marker and no VT/HA/sandbox hit, a very
+        suspicious-looking PDF must still verdict "You may run this file" —
+        only observed behaviour or network reputation yields "do not run".
+        """
+        from corebytes.config.constants import STATIC_YARA_MARKER_KEY
+
+        clean_marker = {
+            STATIC_YARA_MARKER_KEY: {
+                "is_malicious": False,
+                "threat_level": "CLEAN",
+                "matched_rules": [],
+            }
+        }
+        doc_panel = [
+            "Document: PDF [structural hints - context only, not a verdict]:\n"
+            "Suspicious features:\n"
+            "  - /OpenAction: runs an action when the file is opened\n"
+            "  - /JavaScript: embedded JavaScript\n"
+            "  - /Launch: launches an external program\n"
+            "IoC: IOCResult(urls=['http://evil.example/c2)'], "
+            "domains=['evil.example'], ips=[], ports=[])"
+        ]
+        assert (
+            required_verdict(None, None, [clean_marker, doc_panel])
+            == "You may run this file."
+        )
+
+    def test_maldoc_yara_match_still_blocks(self):
+        """
+        The companion to the above: when YARA matches a real maldoc signature
+        on the document bytes, the trusted marker legitimately moves the
+        verdict to "do not run" — document support does not weaken YARA.
+        """
+        from corebytes.config.constants import STATIC_YARA_MARKER_KEY
+
+        mal_marker = {
+            STATIC_YARA_MARKER_KEY: {
+                "is_malicious": True,
+                "threat_level": "HIGH",
+                "matched_rules": ["maldoc_vba_autoopen"],
+            }
+        }
+        doc_panel = [
+            "Document: Office Open XML (docx/xlsx/pptx):\nSuspicious features:\n  - VBA macros: the document carries VBA macros"
+        ]
+        assert (
+            required_verdict(None, None, [mal_marker, doc_panel])
+            == "I suggest not to run this file."
+        )
+
     def test_enforce_investigation_verdict_overrides_the_model(self):
         """
         Finding #20: the investigation chat may never decide. An invented

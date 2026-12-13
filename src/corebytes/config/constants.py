@@ -194,6 +194,18 @@ TERMINAL_STATUSES = frozenset(
 # section names and decoded indicator strings that could forge or hide a match.
 STATIC_YARA_MARKER_KEY = "__yara_verdict__"
 
+# Document format magic signatures. Fixed identifiers the static document
+# inspector reads from a file's first bytes to route it to the right parser,
+# so they belong with the other fixed structural constants, not in configs.py.
+# A PDF header may legally sit a few bytes in, so the inspector searches for
+# PDF_MAGIC within the opening window rather than requiring it at offset 0.
+PDF_MAGIC = b"%PDF-"
+ZIP_MAGIC = b"PK\x03\x04"  # OOXML (docx/xlsx/pptx) containers are ZIP archives
+OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"  # legacy compound documents
+RTF_MAGIC = b"{\\rtf"
+# Bytes to read when sniffing a PDF header (the spec allows leading bytes).
+DOCUMENT_MAGIC_WINDOW = 1024
+
 # The exit code the sandbox reports whenever it throws the box out
 # from under the sample: Sandboxie's own /terminate returns this
 # DBG_TERMINATE_PROCESS code through Start.exe, so "the run did not

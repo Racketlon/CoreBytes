@@ -21,7 +21,8 @@ corebytes/
 ├── ai/                local Ollama verdict writer (never the decider)
 ├── analysis/
 │   ├── static/        offline scanner: OS detect, ELF/PE parsers, entropy,
-│   │                  YARA, decoder pipeline, IoC extraction
+│   │                  YARA, decoder pipeline, IoC extraction, document
+│   │                  inspection (PDF/OOXML/OLE/RTF — hints only)
 │   └── dynamic/       Hybrid Analysis (Falcon Sandbox) cloud client
 ├── cli/               entry point, pipeline orchestration, verdict rules
 ├── config/            central tuning (configs.py) + fixed ABI (constants.py)

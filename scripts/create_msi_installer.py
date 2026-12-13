@@ -186,6 +186,15 @@ def create_exe_file() -> bool:
                 *PYINSTALLER,
                 "--clean",
                 "-F",
+                # Both onefile targets have a main.py entry; without an explicit
+                # name they both default to "main" and share the build/ work
+                # dir, which cross-contaminates the second build (the CLI then
+                # silently loses recent code, e.g. --version). Give each a
+                # distinct name and work path so the two builds stay isolated.
+                "--name",
+                "main",
+                "--workpath",
+                "build/gui",
                 "-i",
                 "Logo/Logo.ico",
                 "--add-data",
@@ -274,6 +283,12 @@ def create_cli_exe_file() -> bool:
                 *PYINSTALLER,
                 "--clean",
                 "-F",
+                # Distinct name + work path from the GUI build above; see the
+                # note there. This produces corebytes.exe directly.
+                "--name",
+                "corebytes",
+                "--workpath",
+                "build/cli",
                 "-i",
                 "Logo/Logo.ico",
                 "--add-data",

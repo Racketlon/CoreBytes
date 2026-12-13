@@ -158,7 +158,12 @@ IOC_MIN_STRING_LENGTH = 4
 # over HTTP: a stageless meterpreter (mettle) stores its configuration in
 # plain text as tcp://c2.host:port. The www. alternative still matches
 # bare web addresses.
-IOC_URL_PATTERN = r'[a-zA-Z][a-zA-Z0-9+.\-]*://[^\s<>"]+|www\.[^\s<>"]+'
+# The scheme run is bounded ({0,31}) rather than unbounded (*). An
+# unbounded greedy scheme backtracks O(n) at every start position when a
+# long run of scheme-legal bytes is not followed by "://", so extracting
+# IOCs from a large binary full of such runs was quadratic (ReDoS). Real
+# URI schemes are a handful of characters, so 32 is ample.
+IOC_URL_PATTERN = r'[a-zA-Z][a-zA-Z0-9+.\-]{0,31}://[^\s<>"]+|www\.[^\s<>"]+'
 
 # Endpoint pattern for the user-awareness line in the AI overview.
 # Deliberately narrow: scheme://dotted-quad-IPv4:port only, so version
@@ -166,7 +171,10 @@ IOC_URL_PATTERN = r'[a-zA-Z][a-zA-Z0-9+.\-]*://[^\s<>"]+|www\.[^\s<>"]+'
 # file contains an embedded endpoint") shown to the user; it never
 # changes the verdict, because a legitimate app may embed its own
 # update server and the sandbox run is what reveals the truth.
-IOC_ENDPOINT_PATTERN = r"\b[a-zA-Z][a-zA-Z0-9+.\-]*://(?:\d{1,3}\.){3}\d{1,3}:\d{1,5}\b"
+# Scheme run bounded ({0,31}) for the same ReDoS reason as IOC_URL_PATTERN.
+IOC_ENDPOINT_PATTERN = (
+    r"\b[a-zA-Z][a-zA-Z0-9+.\-]{0,31}://(?:\d{1,3}\.){3}\d{1,3}:\d{1,5}\b"
+)
 
 # Section names whose sizeable symbol/debug tables are decoded-noise
 # factories: their "socket structures" and "paths" are ASCII strings,
@@ -505,7 +513,7 @@ WINDOWS_SANDBOX_SYSCALLS: list[tuple[str, str, tuple[str, ...]]] = [
     # that legitimately fixes permissions cannot produce a false positive.
     (
         r"(?m:^[^\n]*sysmon_process_(?:create|terminate)\([^\n]*"
-        r'(?:\\|/)icacls\.exe|attrib\.exe|cacls\.exe)',
+        r"(?:\\|/)icacls\.exe|attrib\.exe|cacls\.exe)",
         "tried to change file permissions to lock your files",
         ("detonate",),
     ),

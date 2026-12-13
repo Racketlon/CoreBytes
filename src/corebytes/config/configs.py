@@ -301,6 +301,10 @@ TRACE_LINE_HEAD = r"^[\t ]*(?:\[pid[\t ]+\d+\][\t ]+|\d+[\t ]+)?"
 TRACE_FILE_SYSCALLS = (
     "open",
     "openat",
+    # openat2 is a real alternative to openat (it is in the seccomp
+    # allowlist), so the file monitor must see it too or a decoy opened
+    # through it would be missed (finding #13).
+    "openat2",
     "creat",
     "stat",
     "lstat",
@@ -319,6 +323,9 @@ TRACE_FILE_SYSCALLS = (
     "renameat",
     "renameat2",
     "execve",
+    # execveat executes a file like execve but by fd/path pair, so an
+    # exec through it must still register in the trace (finding #13).
+    "execveat",
     "chdir",
 )
 TRACE_FILE_SYSCALL_HEAD = (
@@ -330,7 +337,7 @@ LINUX_SANDBOX_SYSCALLS: list[tuple[str, str, tuple[str, ...]]] = [
     (
         r"(?m:"
         + TRACE_LINE_HEAD
-        + r")openat?\([^)]*(?:Documents|Photos|Downloads)[^)]*O_WRONLY",
+        + r")open(?:at2?)?\([^)]*(?:Documents|Photos|Downloads)[^)]*O_WRONLY",
         "wrote into one of the decoy user folders",
         ("always",),
     ),
@@ -859,6 +866,15 @@ SANDBOX_SECCOMP_DENYLIST = (
     "nfsservctl",
     "unshare",
     "setns",
+    # io_uring submits file and network I/O through a shared ring buffer
+    # instead of individual syscalls, so operations on it never appear in
+    # the strace file monitor - an untraced path a sample could use to read
+    # a decoy or exfiltrate unseen (finding #13). It is also a frequent
+    # source of kernel LPE bugs. Denied so every I/O stays on a traced
+    # syscall.
+    "io_uring_setup",
+    "io_uring_enter",
+    "io_uring_register",
 )
 
 # Syscalls allowed in seccomp "allowlist" mode: everything else is denied.

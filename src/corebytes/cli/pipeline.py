@@ -55,7 +55,7 @@ from corebytes.cli.verdict import (
 from corebytes.core.analysis_cache import AnalysisCache, hash_file
 
 
-def run_pipeline(args, path: Path) -> None:
+def run_pipeline(args, path: Path, can_detonate: bool = True) -> None:
     """
     Run every needed analysis stage for one file and store the verdict.
 
@@ -66,9 +66,17 @@ def run_pipeline(args, path: Path) -> None:
     before the other scanners run. --background skips the analysis stages
     entirely and only detaches the sandbox run.
 
+    When ``can_detonate`` is False the host cannot natively execute the file
+    (a document, or a binary built for the other OS). Every analysis stage
+    still runs, but the sandbox detonation is skipped and the verdict rests on
+    reputation and static evidence alone. Skipping a run the host cannot
+    confine is strictly safer; §2.5 still holds, as static suspicion never
+    blocks on its own.
+
     Args:
         args: Parsed CLI arguments.
         path (Path): The file to analyse.
+        can_detonate (bool): Whether the host can natively detonate the file.
 
     """
     collected_data.clear()
@@ -105,6 +113,15 @@ def run_pipeline(args, path: Path) -> None:
     # detached run has no verdict of its own until its findings are read
     # back from meta.json / the log.
     if args.background:
+        if not can_detonate:
+            # --background only detaches a detonation; there is nothing to run
+            # in the background when the host cannot execute the file.
+            console.print(
+                "[yellow]--background detonates the file in the background, "
+                "but the host cannot natively execute this file, so there is "
+                "nothing to run. Drop --background for a static analysis.[/]"
+            )
+            return
         console.print(
             "[yellow]--background: skipping the analysis stages; the "
             "sandbox policy and the output monitor are the confinement "
@@ -129,6 +146,11 @@ def run_pipeline(args, path: Path) -> None:
                     "[red]Blocked: this file was already identified as "
                     "malicious and is not executed.[/]"
                 )
+                return
+            # A non-detonatable file (document / foreign-OS binary) that was
+            # already analysed has nothing to re-run: the stored facts above
+            # are the whole answer.
+            if not can_detonate:
                 return
             # A file the previous run did not flag as malicious runs
             # again; the y/n prompt below stays the gate, the policy panel
@@ -240,14 +262,24 @@ def run_pipeline(args, path: Path) -> None:
 
     # Stage 5/6: the user decides, then the sandbox detonates under the
     # output monitor. Malicious behaviour ends the run early and the AI
-    # explains why; a clean run needs no second assessment.
-    sandbox_output = sandbox_stage(
-        path,
-        sample_arguments(args.sample_args),
-        debug=args.debug,
-        log=args.log,
-        background=args.background,
-    )
+    # explains why; a clean run needs no second assessment. When the host
+    # cannot execute the file, detonation is skipped and the verdict stands
+    # on the static and reputation evidence already gathered.
+    if can_detonate:
+        sandbox_output = sandbox_stage(
+            path,
+            sample_arguments(args.sample_args),
+            debug=args.debug,
+            log=args.log,
+            background=args.background,
+        )
+    else:
+        console.print(
+            "[yellow]Static analysis only: the host cannot natively execute "
+            "this file, so it is not detonated. The verdict below rests on "
+            "reputation and static evidence.[/]"
+        )
+        sandbox_output = None
     _sandbox_report(
         args,
         path,

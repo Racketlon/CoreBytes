@@ -14,6 +14,7 @@ from rich.text import Text
 
 from corebytes.cli.context import console
 from corebytes.sandbox.handler import policy_for_host
+from corebytes.version import __version__
 
 # The policy the panel shows is the one the sandbox of THIS host
 # resolves: on Linux the bwrap/strace policy, on Windows the
@@ -24,17 +25,35 @@ describe = _platform.describe
 resolve_policy = _platform.resolve_policy
 
 
+# Inner width of the welcome box, in columns between the vertical borders.
+# The version line is centred into this width so any version string (longer
+# than a release number, e.g. a source placeholder) still fits the frame.
+_BANNER_WIDTH = 42
+
+
 def welcome() -> None:
     """
     Print the CoreBytes welcome banner.
+
+    The version shown is the single resolved ``corebytes.version.__version__``,
+    not a literal, so the banner can never drift from the packaged version.
     """
+
+    def row(text: str) -> str:
+        """Centre one line inside the box borders."""
+        return f"║{text.center(_BANNER_WIDTH)}║"
+
     banner = Text(
-        """
-╔══════════════════════════════════════════╗
-║              CoreBytes v1.0.0            ║
-║       Interactive Malware Analysis       ║
-╚══════════════════════════════════════════╝
-""",
+        "\n".join(
+            [
+                "",
+                f"╔{'═' * _BANNER_WIDTH}╗",
+                row(f"CoreBytes v{__version__}"),
+                row("Interactive Malware Analysis"),
+                f"╚{'═' * _BANNER_WIDTH}╝",
+                "",
+            ]
+        ),
         style="bold cyan",
     )
     console.print(banner)

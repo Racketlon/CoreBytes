@@ -116,9 +116,11 @@ class TestMain:
         run_main()
 
         assert harness.human_gate.calls == []
-        (args, path), _ = harness.run_pipeline.calls[0]
+        (args, path, can_detonate), _ = harness.run_pipeline.calls[0]
         assert args.file == "sample.bin"
         assert path == target
+        # A compatible file can be detonated on this host.
+        assert can_detonate is True
 
     def test_show_policy_only_prints_the_policy(self, capture, monkeypatch, tmp_path):
         """
@@ -169,17 +171,22 @@ class TestMain:
         assert exc.value.code == 1
         assert harness.run_pipeline.calls == []
 
-    def test_os_mismatch_exits(self, capture, monkeypatch, tmp_path):
+    def test_os_mismatch_analyses_without_detonation(
+        self, capture, monkeypatch, tmp_path
+    ):
         """
-        An incompatible file exits before the pipeline runs.
+        An incompatible file is no longer aborted. It is handed to the pipeline
+        for static analysis with detonation disabled (``can_detonate`` False),
+        so documents and foreign-OS binaries are still inspected.
         """
         target = _real_file(tmp_path)
         harness = Harness(monkeypatch, _args(), target, os_ok=False)
         capture(main)
-        with pytest.raises(SystemExit) as exc:
-            run_main()
-        assert exc.value.code == 1
-        assert harness.run_pipeline.calls == []
+        run_main()
+        assert len(harness.run_pipeline.calls) == 1
+        (_args_passed, path, can_detonate), _ = harness.run_pipeline.calls[0]
+        assert path == target
+        assert can_detonate is False
 
     def test_human_gate_runs_when_stage_skipped(self, capture, monkeypatch, tmp_path):
         """

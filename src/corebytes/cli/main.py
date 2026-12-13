@@ -236,6 +236,11 @@ def main() -> None:
         sys.exit(run_worker(sys.argv[1:]))
 
     args = parse_args()
+    if getattr(args, "version", False):
+        from corebytes.version import __version__
+
+        console.print(f"CoreBytes {__version__}")
+        sys.exit(0)
     if getattr(args, "profiles", False):
         from corebytes.cli.profiles import list_profiles
 
@@ -312,8 +317,13 @@ def main() -> None:
         sys.exit(1)
     path = resolved
 
-    if not check_os(path):
-        sys.exit(1)
+    # The OS check no longer aborts the run. A file the host cannot natively
+    # execute (a document, or a binary built for the other OS) is still worth
+    # analysing statically; it simply is not detonated here. check_os reports
+    # the compatibility and returns whether host detonation is possible, and
+    # the pipeline skips the sandbox stage when it is not. This keeps the CLI
+    # in parity with the GUI, which already inspects any file type.
+    can_detonate = check_os(path)
 
     if args.policy:
         configure_policy(path)
@@ -323,7 +333,7 @@ def main() -> None:
         show_policy(path)
         return
 
-    run_pipeline(args, path)
+    run_pipeline(args, path, can_detonate)
 
 
 if __name__ == "__main__":

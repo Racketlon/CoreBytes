@@ -72,6 +72,56 @@ class TestParseArgs:
         """
         assert build_parser().prog == "corebytes"
 
+    def test_boolean_flag_after_file_is_applied(self):
+        """
+        A boolean CoreBytes flag typed *after* the file path takes effect.
+
+        Regression: ``argparse.REMAINDER`` on the sample arguments swallowed
+        any flag placed after the file, so ``corebytes sample.elf --no-cache``
+        left ``no_cache`` False and silently did nothing.
+        """
+        args = parse_args(["sample.elf", "--no-cache"])
+        assert args.file == "sample.elf"
+        assert args.no_cache is True
+        assert args.sample_args == []
+
+    def test_flag_after_file_keeps_sample_positionals(self):
+        """
+        Lifting a flag out of the tail preserves the sample's own arguments.
+        """
+        args = parse_args(["calculator", "--no-cache", "7", "x", "6"])
+        assert args.no_cache is True
+        assert args.file == "calculator"
+        assert args.sample_args == ["7", "x", "6"]
+
+    def test_separator_protects_the_sample_from_flag_lifting(self):
+        """
+        A CoreBytes-looking token after ``--`` is NOT captured as our own flag.
+
+        The separator is the escape hatch: ``runner -- --no-cache`` leaves
+        CoreBytes' ``no_cache`` off, so the token is the sample's business, not
+        a misplaced CoreBytes flag that the lift would otherwise apply.
+        """
+        args = parse_args(["runner", "--", "--no-cache"])
+        assert args.no_cache is False
+        assert args.file == "runner"
+
+    def test_separator_passes_sample_flags_through(self):
+        """
+        Non-colliding flags after ``--`` reach the sample unchanged.
+        """
+        args = parse_args(["runner", "--", "--verbose", "7"])
+        assert sample_arguments(args.sample_args) == ["--verbose", "7"]
+
+    def test_version_flag(self):
+        """
+        ``--version`` and ``-v`` set the version destination, in any position.
+        """
+        assert parse_args(["--version"]).version is True
+        assert parse_args(["-v"]).version is True
+        assert parse_args(["sample.elf", "--version"]).version is True
+        assert parse_args(["sample.elf"]).version is False
+
 
 class TestSampleArguments:
     """

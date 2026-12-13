@@ -218,13 +218,20 @@ def _spawn_background(path: Path, argv: list[str]) -> str | None:
 
 def check_os(path: Path) -> bool:
     """
-    Check host OS compatibility with the target file and show the result.
+    Report host/target OS compatibility and whether the file can be detonated.
+
+    The check never aborts the analysis: a document or a binary built for the
+    other OS is still inspected statically (and via OSINT and the cloud
+    sandbox). It only governs the *host detonation* stage - a file the host
+    cannot natively execute is reported and then analysed without being run,
+    which is strictly safer (nothing unconfinable is executed).
 
     Args:
         path (Path): The file to analyse.
 
     Returns:
-        bool: True when the host can run the file, False otherwise.
+        bool: True when the host can natively detonate the file, False when the
+        run should proceed as static-only analysis.
 
     """
     with Status("[bold blue]Checking OS compatibility...", spinner="dots"):
@@ -239,10 +246,17 @@ def check_os(path: Path) -> bool:
         console.print(panel)
         return True
 
+    # Not a native match. Say so, but make clear analysis continues: the file
+    # is examined statically and is simply not detonated on this host.
     panel = Panel(
-        Text(result[1], style="red"),
+        Text(
+            f"{result[1]}.\n"
+            "The host cannot natively execute this file, so it will be "
+            "analysed statically and not detonated here.",
+            style="yellow",
+        ),
         title="OS Compatibility",
-        border_style="red",
+        border_style="yellow",
     )
     console.print(panel)
     return False

@@ -7,6 +7,7 @@ the pipeline free of argument parsing.
 """
 
 import argparse
+import sys
 
 # CoreBytes-owned options. If one lands in the sample-argument tail (because
 # it was placed after the file path) it is dropped rather than passed to the
@@ -36,9 +37,77 @@ CLI_FLAGS = {
     "--cleanup",
     "--check",
     "--setup",
+    "--version",
+    "-v",
     "-h",
     "--help",
 }
+
+# The boolean CoreBytes options that a user naturally types *after* the file
+# path (e.g. ``corebytes sample.elf --no-cache``). The ``file`` positional is
+# followed by ``argparse.REMAINDER`` so the sample can receive arbitrary
+# arguments, but REMAINDER also swallows any CoreBytes flag placed after the
+# file - it would land in ``sample_args`` and be silently dropped, so the
+# option never took effect. These store-true flags take no value, so lifting
+# them ahead of the file path before parsing is unambiguous and makes them
+# work in either position. Value-taking and management options (``--profile``,
+# ``--kill`` ...) are standalone commands that do not combine with a sample,
+# so they are intentionally not lifted. To pass one of these tokens to the
+# sample itself, place it after an explicit ``--`` separator.
+_LIFTABLE_FLAGS = {
+    "--no-vt",
+    "--skip-osint",
+    "--no-ha",
+    "--skip-dynamic",
+    "--no-cache",
+    "--long-ai",
+    "--verbose-ai",
+    "--policy",
+    "--profiles",
+    "--policies",
+    "--cached",
+    "--show-policy",
+    "--debug",
+    "--log",
+    "--background",
+    "-b",
+    "--cleanup",
+    "--setup",
+    "--version",
+    "-v",
+}
+
+
+def _lift_corebytes_flags(argv: list[str]) -> list[str]:
+    """
+    Move boolean CoreBytes flags ahead of the file path before parsing.
+
+    ``argparse.REMAINDER`` on the sample arguments would otherwise capture any
+    CoreBytes flag typed after the file path and hand it to the sample (where
+    it is dropped), so the flag silently did nothing. Everything after an
+    explicit ``--`` separator belongs to the sample verbatim and is left
+    untouched; only recognised store-true flags in the head are reordered,
+    which cannot change the meaning of a value-taking option.
+
+    Args:
+        argv (list[str]): The raw argument vector (without the program name).
+
+    Returns:
+        list[str]: The vector with liftable flags moved to the front, the
+        file path and sample positionals preserved in order, and the
+        post-``--`` tail unchanged.
+
+    """
+    if "--" in argv:
+        cut = argv.index("--")
+        head, tail = argv[:cut], argv[cut:]
+    else:
+        head, tail = argv, []
+    lifted: list[str] = []
+    rest: list[str] = []
+    for token in head:
+        (lifted if token in _LIFTABLE_FLAGS else rest).append(token)
+    return lifted + rest + tail
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -52,6 +121,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="corebytes",
         description="CoreBytes - interactive malware analysis.",
+    )
+    parser.add_argument(
+        "--version",
+        "-v",
+        dest="version",
+        action="store_true",
+        help="print the CoreBytes version and exit",
     )
     parser.add_argument("file", nargs="?", help="path of the file to analyse")
     parser.add_argument(
@@ -211,15 +287,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         argparse.Namespace: Parsed arguments.
 
     """
-    return build_parser().parse_args(argv)
+    tokens = list(sys.argv[1:] if argv is None else argv)
+    return build_parser().parse_args(_lift_corebytes_flags(tokens))
 
 
 def sample_arguments(tokens: list[str] | None) -> list[str]:
     """
     Return the arguments that belong to the sample itself.
 
-    CoreBytes flags that ended up after the file path, and a leading ``--``
-    separator, are dropped so they are not handed to the sample.
+    Two cases, matching the standard ``--`` convention:
+
+      - With a leading ``--`` separator the user has explicitly said the rest
+        is the sample's, so every following token is passed through verbatim,
+        even one that shares a CoreBytes flag name.
+      - Without the separator, a token that is one of CoreBytes' own flags only
+        reached this tail by being misplaced after the file path (a boolean one
+        is lifted and applied before parsing); any that remain are dropped
+        rather than handed to the sample.
 
     Args:
         tokens (list[str] | None): Everything after the file path.
@@ -228,11 +312,7 @@ def sample_arguments(tokens: list[str] | None) -> list[str]:
         list[str]: The cleaned sample arguments.
 
     """
-    out: list[str] = []
-    for index, token in enumerate(tokens or []):
-        if index == 0 and token == "--":
-            continue
-        if token in CLI_FLAGS:
-            continue
-        out.append(token)
-    return out
+    tokens = tokens or []
+    if tokens and tokens[0] == "--":
+        return list(tokens[1:])
+    return [token for token in tokens if token not in CLI_FLAGS]

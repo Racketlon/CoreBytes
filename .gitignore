@@ -34,6 +34,7 @@ buildpy/
 
 # Real malware samples and VM artifacts must never be published
 Malwares/
+Malware/
 ~/
 
 # Literal Windows-style path created by tests on Linux

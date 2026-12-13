@@ -490,3 +490,54 @@ class TestFullRun:
 
         assert cache.puts == []
         assert len(rec["run_osint"].calls) == 1
+
+
+class TestNonDetonatable:
+    """
+    When the host cannot natively execute the file (``can_detonate`` False:
+    a document, or a binary for the other OS), every analysis stage still
+    runs but the sandbox detonation is skipped. This is what makes the CLI
+    analyse PDFs/Office files and foreign-OS binaries instead of aborting.
+    """
+
+    def test_fresh_run_analyses_but_skips_detonation(self, capture, wire, tmp_path):
+        """
+        The scanners and the AI overview run; the sandbox stage does not.
+        """
+        cache, rec = wire(entry=None)
+        rec["run_static_analysis"].value = [["Document: PDF", "body"]]
+        capture(pipeline)
+        pipeline.run_pipeline(_args(no_ha=True), _path(tmp_path), can_detonate=False)
+
+        assert len(rec["run_static_analysis"].calls) == 1
+        assert len(rec["run_ai_assessment"].calls) == 1
+        # The detonation never happened ...
+        assert rec["sandbox_stage"].calls == []
+        # ... and the stored verdict is not a block (static hints never block).
+        assert len(cache.puts) == 1
+        assert cache.puts[0][1]["blocked"] is False
+
+    def test_cache_hit_does_not_redetonate(self, capture, wire, tmp_path):
+        """
+        A previously-analysed non-detonatable file serves its facts and stops.
+        """
+        cache, rec = wire(entry={"stages": ["static"], "file": "old"})
+        capture(pipeline)
+        pipeline.run_pipeline(_args(), _path(tmp_path), can_detonate=False)
+
+        assert len(rec["show_cache_hit"].calls) == 1
+        assert rec["sandbox_stage"].calls == []
+        assert cache.puts == []
+
+    def test_background_refuses_when_not_detonatable(self, capture, wire, tmp_path):
+        """
+        --background only detaches a run; with nothing to execute it refuses.
+        """
+        cache, rec = wire(entry=None)
+        capture(pipeline)
+        pipeline.run_pipeline(
+            _args(background=True), _path(tmp_path), can_detonate=False
+        )
+
+        assert rec["sandbox_stage"].calls == []
+        assert cache.puts == []

@@ -12,9 +12,17 @@
 3. banner (`display.welcome`)
 4. `get_file_path` / `locate_file`
 5. `follow_launcher`
-6. OS-support check
+6. OS-support check — reports host/target compatibility and returns whether the
+   host can natively **detonate** the file. It never aborts: a document or a
+   binary built for the other OS is still analysed statically (and via OSINT /
+   the cloud sandbox), only not detonated here. The result is passed to the
+   pipeline as `can_detonate`, which skips the sandbox stage when it is False.
 7. mode switch: `--policy` → interactive editor, `--show-policy` → print
-   resolved policy, otherwise → `run_pipeline(args, path)`.
+   resolved policy, otherwise → `run_pipeline(args, path, can_detonate)`.
+
+`--version` / `-v` is handled right after `parse_args`: it prints the single
+`corebytes.version.__version__` (resolved from the installed metadata, with a
+`pyproject.toml` fallback) and exits, so the banner and the flag never drift.
 
 After the handover `main()` never touches the file again.
 
@@ -23,6 +31,7 @@ After the handover `main()` never touches the file again.
 | Flag | Effect |
 |---|---|
 | `file` (positional, optional) | the binary; bare names are resolved via `PATH` |
+| `--version` / `-v` | print the CoreBytes version and exit |
 | `--no-vt` / `--skip-osint` | skip VirusTotal (raises the human gate) |
 | `--no-ha` / `--skip-dynamic` | skip Hybrid Analysis (raises the human gate) |
 | `--no-cache` | ignore cached results, analyse again |
@@ -45,9 +54,13 @@ After the handover `main()` never touches the file again.
 | `--setup` | interactively configure VirusTotal and Hybrid Analysis API keys |
 | `sample_args…` | everything after the flags is passed to the sample inside the sandbox |
 
-`sample_arguments()` drops CoreBytes-owned flags (`CLI_FLAGS`) and a leading
-`--` from the tail, so `corebytes file -- --verbose` hands only `--verbose`
-to the sample.
+Boolean CoreBytes flags work **before or after** the file path: `parse_args`
+lifts them out of the `argparse.REMAINDER` tail first (`_lift_corebytes_flags`),
+so `corebytes sample.elf --no-cache` takes effect instead of being swallowed
+into the sample's arguments. Anything after an explicit `--` separator is the
+sample's, verbatim; `sample_arguments()` returns the post-`--` tail unchanged
+and otherwise drops any stray CoreBytes-owned flag (`CLI_FLAGS`), so
+`corebytes file -- --verbose` hands only `--verbose` to the sample.
 
 ## `cli/launcher.py`
 

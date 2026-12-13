@@ -11,12 +11,15 @@ weakest:
                 and CPUQuota is a rate instead of a budget.
     rlimits     the classic setrlimit fallback when there is no user
                 manager. Only a safe subset is applied: core dumps off
-                always, and a coarse CPU and file-size cap for the
-                detonate intent only.
+                always, and a coarse CPU, file-size and virtual-memory
+                (RLIMIT_AS) cap for the detonate intent only.
 
 rlimits like RLIMIT_CPU, RLIMIT_FSIZE and RLIMIT_NPROC are deliberately
 avoided for normal apps: they are cumulative or per-UID and would kill a
-browser or race with other programs on the machine.
+browser or race with other programs on the machine. RLIMIT_NPROC is never
+set even for detonate: it counts per host UID rather than per sandbox, so
+it would count the analyst's own processes - a per-tree process cap needs
+the cgroup path, not an rlimit.
 """
 
 import shutil
@@ -151,6 +154,17 @@ def limit_preexec(policy: Policy, cgroup_used: bool) -> Callable[[], None]:
                 # Coarse budget: cpu_percent of one core for 60 seconds.
                 _set_limit(resource.RLIMIT_CPU, max(1, policy.cpu_percent * 60 // 100))
             _set_limit(resource.RLIMIT_FSIZE, 512 * MIB)
+            if policy.memory_mb:
+                # Without a cgroup there is no MemoryMax, so the policy's
+                # memory cap would otherwise go unenforced (finding #12).
+                # RLIMIT_AS caps each process's virtual address space - a
+                # per-process fallback for a memory bomb. RLIMIT_NPROC is
+                # deliberately NOT set as a process cap: it counts per host
+                # UID, not per sandbox, so it would count the analyst's own
+                # processes and could refuse the run (bwrap fails to create
+                # its namespace) or starve the desktop. A per-tree process
+                # cap genuinely needs the cgroup path.
+                _set_limit(resource.RLIMIT_AS, policy.memory_mb * MIB)
 
     return apply
 

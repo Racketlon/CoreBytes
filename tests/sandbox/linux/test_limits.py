@@ -5,6 +5,8 @@ policy is wrapped in a cgroup scope when the user manager is available,
 and that the fallback preexec function is always callable.
 """
 
+from pathlib import Path
+
 from corebytes.sandbox.linux import limits
 from corebytes.sandbox.linux.policy import Policy, default_policy
 
@@ -76,3 +78,54 @@ class TestLimitPreexec:
         """
         function = limits.limit_preexec(default_policy("app"), cgroup_used=False)
         function()
+
+    def _captured_limits(self, monkeypatch, policy, cgroup_used):
+        import resource
+
+        applied: dict[int, int] = {}
+        monkeypatch.setattr(
+            limits, "_set_limit", lambda rid, value: applied.__setitem__(rid, value)
+        )
+        limits.limit_preexec(policy, cgroup_used=cgroup_used)()
+        return applied, resource
+
+    def test_detonate_without_cgroup_caps_memory_via_rlimit_as(self, monkeypatch):
+        """
+        Finding #12: with no cgroup MemoryMax, the detonate memory cap is
+        enforced through RLIMIT_AS instead of going unenforced.
+        """
+        from corebytes.config.constants import MIB
+        from corebytes.sandbox.linux.policy import detonate_policy
+
+        policy = detonate_policy(Path("/usr/bin/echo"))
+        applied, resource = self._captured_limits(monkeypatch, policy, False)
+        assert applied.get(resource.RLIMIT_AS) == policy.memory_mb * MIB
+
+    def test_rlimit_nproc_is_never_set(self, monkeypatch):
+        """
+        Finding #12: RLIMIT_NPROC counts per host UID, so it must never be
+        applied - neither for an app nor for a detonate run.
+        """
+        import resource
+
+        from corebytes.sandbox.linux.policy import detonate_policy
+
+        for cgroup_used in (True, False):
+            applied, _ = self._captured_limits(
+                monkeypatch, detonate_policy(Path("/usr/bin/echo")), cgroup_used
+            )
+            assert resource.RLIMIT_NPROC not in applied
+
+    def test_cgroup_run_does_not_duplicate_the_memory_cap(self, monkeypatch):
+        """
+        When the cgroup owns MemoryMax, the rlimit fallback must not also
+        cap address space (it would race with the stronger mechanism).
+        """
+        import resource
+
+        from corebytes.sandbox.linux.policy import detonate_policy
+
+        applied, _ = self._captured_limits(
+            monkeypatch, detonate_policy(Path("/usr/bin/echo")), True
+        )
+        assert resource.RLIMIT_AS not in applied

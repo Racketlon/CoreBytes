@@ -152,6 +152,27 @@ def test_extract_pid_from_sysmon_and_strace():
     assert service.extract_pid("no pid here") is None
 
 
+def test_investigate_appends_the_computed_verdict(monkeypatch):
+    # Finding #20: the investigation chat never decides. A model answer that
+    # invents a run verdict is corrected: the invented sentence is stripped
+    # and the report's computed verdict is appended authoritatively.
+    report = service.AnalysisReport(
+        path=Path("sample.bin"),
+        detected_os="Linux",
+        verdict="I suggest not to run this file.",
+    )
+    monkeypatch.setattr(service, "load_settings", lambda: {"ai_model": "stub"})
+    monkeypatch.setattr(
+        service,
+        "answer_question",
+        lambda *a, **k: "Looks fine. You may run this file.",
+    )
+
+    answer = service.investigate("is it safe?", report)
+    assert "You may run this file." not in answer
+    assert answer.rstrip().endswith("I suggest not to run this file.")
+
+
 def test_resolve_auto_policy_clamps_untrusted_companion(tmp_path, monkeypatch):
     # An untrusted companion TOML (no .trusted marker) must never let the
     # sample choose host network / seccomp off: the GUI auto-policy has to

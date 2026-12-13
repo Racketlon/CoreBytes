@@ -291,6 +291,51 @@ def apply_required_verdict(
     return short_verdict(f"{body} {required}".strip(), with_disclaimer=with_disclaimer)
 
 
+def investigation_verdict_footer(required: str) -> str:
+    """
+    Build the authoritative verdict line appended to an investigation answer.
+
+    Args:
+        required (str): CoreBytes' computed verdict sentence.
+
+    Returns:
+        str: A clearly labelled, trusted verdict line.
+
+    """
+    return (
+        "CoreBytes verdict (computed from the collected evidence, not written "
+        f"by the model): {required}"
+    )
+
+
+def enforce_investigation_verdict(answer: str, required: str | None) -> str:
+    """
+    Keep the investigation chat from inventing its own run/stop verdict.
+
+    The local model only phrases facts (§2.4): it never decides whether a
+    file may run. Any canonical verdict sentence it emitted is stripped, and
+    CoreBytes' computed verdict is appended as the single authoritative
+    statement, so a chat answer can neither stand in place of nor contradict
+    the real verdict with a decision of its own.
+
+    Args:
+        answer (str): The model's raw chat answer.
+        required (str | None): CoreBytes' computed verdict for this analysis.
+
+    Returns:
+        str: The answer with any invented verdict sentence removed and the
+            computed verdict appended. Unchanged when there is no computed
+            verdict to enforce (e.g. the user has not analysed a file yet).
+
+    """
+    if not required:
+        return answer
+    body = _VERDICT_SENTENCE.sub(" ", answer)
+    body = re.sub(r"[ \t]{2,}", " ", body).strip()
+    footer = investigation_verdict_footer(required)
+    return f"{body}\n\n{footer}".strip() if body else footer
+
+
 def brief_for_short(
     path: Path,
     osint_result,

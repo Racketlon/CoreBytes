@@ -148,11 +148,41 @@ class TestIni:
         )
         text = ini.read_text(encoding="utf-8")
         assert "ClosedFilePath=" in text
-        # data folders closed, but NEVER the sample's own parent (collision
-        # with ReadFilePath would deny execution); Downloads read-only instead
-        assert f"ClosedFilePath={Path.home() / 'Downloads'}" not in text
+        # Finding #24: Downloads is a closed user folder like the rest. The
+        # sample here lives in tmp_path (not Downloads), so Downloads is fully
+        # closed; the sample's own parent is never closed (that would deny
+        # execution) and is re-opened read-only instead.
+        assert f"ClosedFilePath={Path.home() / 'Downloads'}" in text
+        assert f"ClosedFilePath={Path.home() / 'Documents'}" in text
+        assert f"ClosedFilePath={tmp_path}" not in text
         assert f"ReadFilePath={tmp_path}" in text
-        assert f"ReadFilePath={tmp_path}" in text
+        assert "OpenFilePath=" not in text
+
+    def test_detonate_sample_in_downloads_keeps_it_readonly(
+        self, monkeypatch, tmp_path
+    ):
+        """
+        Finding #24: a sample that lives in Downloads must still launch -
+        Downloads is not closed for it (Sandboxie cannot exec under a
+        ClosedFilePath) but is re-opened READ-ONLY, so writes there are
+        still blocked.
+        """
+        downloads = Path.home() / "Downloads"
+        monkeypatch.setattr(box, "find_config_folder", lambda folder=None: tmp_path)
+        ini, _runs = self._fake_config(monkeypatch, tmp_path, "[DefaultBox]\n")
+        ensure_box(
+            "corebytes-det",
+            offline=True,
+            auto_delete=True,
+            intent="detonate",
+            sample_path=downloads / "sample.exe",
+        )
+        text = ini.read_text(encoding="utf-8")
+        # Downloads is the sample's parent here: not closed, but read-only.
+        assert f"ClosedFilePath={downloads}" not in text
+        assert f"ReadFilePath={downloads}" in text
+        # Other user folders stay fully closed.
+        assert f"ClosedFilePath={Path.home() / 'Documents'}" in text
         assert "OpenFilePath=" not in text
 
     def test_reuse_box_refreshes_stale_sample_grant(self, monkeypatch, tmp_path):

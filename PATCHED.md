@@ -98,6 +98,10 @@ before the release.
 - **Patch**: The sandbox stop panel is rendered unconditionally whenever the sandbox stopped the run, independent of AI output. The AI overview is only a summary layer, never the safety decision.
 - **Status**: **PATCHED**
 
+- **Vulnerability**: Quadratic URL IOC regex (ReDoS). `IOC_URL_PATTERN` used an unbounded greedy scheme (`[a-zA-Z0-9+.\-]*://`). A long run of scheme-legal bytes that never reaches `://` - common filler in a large binary - made the engine backtrack O(n) at every start position, so IOC extraction was O(n^2) (≈0.6 s for 80 KB of such bytes, growing ~4x per doubling). A crafted or merely large sample could stall the analysis.
+- **Patch**: The scheme run is bounded to `{0,31}` in both `IOC_URL_PATTERN` and `IOC_ENDPOINT_PATTERN` (real URI schemes are a handful of characters), making extraction linear (the same 80 KB input drops from ≈600 ms to ≈1.6 ms). Real URLs and `tcp://IP:port` endpoints still match. Regression test `TestUrlPatternIsLinear`.
+- **Status**: **PATCHED**
+
 - **Vulnerability**: Sample output could drive the analyst's terminal. The sandbox printed the sample's captured stdout verbatim (`print(result.output)` on both platforms) and wrote it to the transcript log. A sample fully controls its stdout, so an ANSI escape (ESC, `0x1b`) in that output could clear the screen, move the cursor, rewrite an earlier line to forge a "Sandbox result: clean", set the terminal title, or exploit a terminal bug - and a carriage return could overwrite a line in place. The kill-marker stripper removed marker-shaped lines but not control characters.
 - **Patch**: `strip_control_codes()` removes ESC and the other C0/C1 control characters and normalises carriage returns to newlines (keeping only tab and newline) from the sample's output before it is shown or logged, on both platforms. `last_output` (which feeds the transcript and the verdict helpers) is sanitised at the source, so the sample's text is still shown but can never drive the terminal. Regression tests in `TestStripControlCodes`.
 - **Status**: **PATCHED**

@@ -115,3 +115,33 @@ class TestStructSanity:
         ports = [s["port"] for s in result.socket_structures]
         assert ips == ["192.168.56.1"]
         assert ports == [13337]
+
+
+class TestUrlPatternIsLinear:
+    """
+    Finding #22: the URL IOC pattern must not backtrack quadratically on a
+    long run of scheme-legal bytes that never reaches "://".
+    """
+
+    def test_pathological_run_is_fast(self):
+        import re
+        import time
+
+        from corebytes.config.configs import IOC_URL_PATTERN
+
+        pattern = re.compile(IOC_URL_PATTERN)
+        # ~200k scheme-legal bytes, no "://": the unbounded scheme used to
+        # make this O(n^2) (seconds); the bounded scheme keeps it linear.
+        blob = "a" + ("a0+.-" * 40000)
+        start = time.perf_counter()
+        list(pattern.finditer(blob))
+        assert time.perf_counter() - start < 0.5
+
+    def test_real_urls_still_match(self):
+        import re
+
+        from corebytes.config.configs import IOC_URL_PATTERN
+
+        pattern = re.compile(IOC_URL_PATTERN)
+        for url in ("http://evil.com/x", "tcp://c2.host:4444", "www.foo.com/p"):
+            assert pattern.findall(url) == [url]

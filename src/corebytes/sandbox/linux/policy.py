@@ -223,15 +223,18 @@ def detonate_policy(file_path: Path) -> Policy:
     """
     Build a detonate policy that exposes only the sample's own folder.
 
-    The sample folder is mounted read-only so the binary itself is
-    visible inside the sandbox. The real home directory, secrets and the
-    network stay absent.
+    Only the sample file itself is mounted read-only so the binary is
+    visible inside the sandbox; its sibling files are not. Binding the
+    whole parent folder would expose everything next to the sample - other
+    downloads, or the secrets and policies under ~/.corebytes when the
+    sample sits there (finding #23). The real home directory, secrets and
+    the network stay absent.
 
     Args:
         file_path (Path): The sample that will be run.
 
     Returns:
-        Policy: A detonate policy with the sample folder readable.
+        Policy: A detonate policy with the sample file readable.
 
     """
     sample = Path(file_path).resolve()
@@ -239,7 +242,7 @@ def detonate_policy(file_path: Path) -> Policy:
         name=f"sample-{sample.stem}",
         intent="detonate",
         network="none",
-        fs_read=[str(sample.parent)],
+        fs_read=[str(sample)],
         fs_write=[],
         home_mode="tmpfs",
         seccomp="denylist",
@@ -347,9 +350,11 @@ def resolve_policy(
         policy.cpu_percent = POLICY_DETONATE_CPU_PERCENT
         policy.timeout = POLICY_DETONATE_TIMEOUT
     if policy.intent == "detonate":
-        sample_folder = str(Path(file_path).resolve().parent)
-        if sample_folder not in policy.fs_read:
-            policy.fs_read.append(sample_folder)
+        # Bind only the sample file, never its parent folder: a detonating
+        # sample must not be able to read its siblings (finding #23).
+        sample_file = str(Path(file_path).resolve())
+        if sample_file not in policy.fs_read:
+            policy.fs_read.append(sample_file)
     return policy
 
 

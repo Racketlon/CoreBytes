@@ -287,7 +287,8 @@ def test_trace_command_wraps_the_sample_through_strace() -> None:
 
     traced_statement = (
         "strace -f -q -s 128 -e inject=kill,tgkill:error=EPERM "
-        '-o /proc/self/fd/0 "$@"'
+        "-o /proc/self/fd/0 "
+        '/bin/sh -c \'exec "$@" 0</dev/null\' corebytes-trace-shim "$@"'
     )
     assert traced[-6:] == [
         "/bin/sh",
@@ -297,5 +298,9 @@ def test_trace_command_wraps_the_sample_through_strace() -> None:
         "/tmp/sample",
         "--flag",
     ]
+    # Finding #4: the sample's own stdin is redirected to /dev/null, so it
+    # never inherits the trace pipe (the wrapper's fd 0) and cannot inject
+    # into the trusted trace stream.
+    assert "0</dev/null" in traced_statement
     assert untraced[-2:] == ["/tmp/sample", "--flag"]
     assert "strace" not in " ".join(untraced)

@@ -353,10 +353,13 @@ class LinuxSandbox:
             try:
                 process = subprocess.Popen(
                     command,
-                    # In trace mode the sample's stdin is the write end
-                    # of the trace pipe, so the strace wrapper can send
-                    # its syscall stream to /proc/self/fd/0; the sample
-                    # itself shares the terminal keyboard otherwise.
+                    # In trace mode the *wrapper's* stdin is the write end
+                    # of the trace pipe, so the strace wrapper can send its
+                    # syscall stream to /proc/self/fd/0. The wrapper then
+                    # re-points the sample's own stdin at /dev/null (see
+                    # backends.build_bwrap_command), so the sample never
+                    # inherits the trace pipe and cannot inject into the
+                    # trusted trace stream (finding #4).
                     stdin=trace_w_fd if trace_w_fd >= 0 else None,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,

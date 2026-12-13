@@ -12,6 +12,30 @@ import pytest
 from corebytes.sandbox.linux import seccomp
 
 
+class TestTraceSyscalls:
+    """
+    Finding #27: the tracer's un-blocked syscalls are applied tree-wide, so
+    they must stay minimal. Only ptrace is required; the cross-process memory
+    primitives must not be handed to the sample.
+    """
+
+    def test_trace_allow_is_only_ptrace(self):
+        from corebytes.config.configs import SANDBOX_TRACE_SYSCALLS
+
+        assert SANDBOX_TRACE_SYSCALLS == ("ptrace",)
+
+    def test_process_vm_primitives_are_not_unblocked(self):
+        from corebytes.config.configs import (
+            SANDBOX_SECCOMP_DENYLIST,
+            SANDBOX_TRACE_SYSCALLS,
+        )
+
+        for name in ("process_vm_readv", "process_vm_writev"):
+            # Denied by default and never re-opened by the trace allow set.
+            assert name in SANDBOX_SECCOMP_DENYLIST
+            assert name not in SANDBOX_TRACE_SYSCALLS
+
+
 class TestSeccompAvailable:
     """
     Tests for the libseccomp availability probe.

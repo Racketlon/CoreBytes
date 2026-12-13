@@ -238,6 +238,31 @@ class TestRunLoop:
         assert "[sandbox] signal:" not in result.output
         assert "real output" in result.output
 
+    def test_timeout_marks_the_run_inconclusive(self, wiring, tmp_path, monkeypatch):
+        """
+        Finding #16: a sample still alive at the policy timeout must leave an
+        inconclusive marker, not read clean.
+        """
+        from corebytes.cli.verdict import sandbox_evidence, sandbox_inconclusive
+
+        # A process that never exits, with pids always present, so the only
+        # way the run ends is the policy timeout.
+        monkeypatch.setattr(
+            std_subprocess, "Popen", lambda *a, **k: FakeProcess(exit_after=10**9)
+        )
+        wiring["calls"]["pids_result"] = [4242]
+        sandbox = WindowsSandbox(monitor=FakeMonitor())
+        result = sandbox.run(
+            _sample(tmp_path),
+            policy=Policy(name="to", trace=False, timeout=0.05),
+            argv=[],
+        )
+        assert result.timed_out is True
+        assert "verdict is inconclusive" in result.output
+        # The verdict layer reads it as inconclusive, never as a finding.
+        assert sandbox_inconclusive(result.output)
+        assert sandbox_evidence(result.output) == []
+
     def test_launch_failure_when_the_box_stayed_empty(
         self, wiring, tmp_path, monkeypatch
     ):

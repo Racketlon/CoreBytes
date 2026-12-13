@@ -717,6 +717,20 @@ def test_real_behaviour_finding_is_still_reported():
     assert "tried to get root or kernel access" in sandbox_evidence(text)
 
 
+def test_timeout_marker_is_inconclusive_not_a_finding():
+    """
+    Finding #16: a run killed by the policy timeout is inconclusive (not
+    clean), and the timeout marker is never itself a malicious finding.
+    """
+    text = (
+        "sample ran for a while\n"
+        "[sandbox] signal: sample still running at the policy timeout; "
+        "verdict is inconclusive\n"
+    )
+    assert sandbox_inconclusive(text)
+    assert sandbox_evidence(text) == []
+
+
 def test_sample_printed_inconclusive_phrase_is_not_trusted():
     """
     Finding #10: a sample that prints "monitoring lost" in its own output

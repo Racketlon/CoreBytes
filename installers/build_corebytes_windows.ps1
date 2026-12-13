@@ -99,14 +99,14 @@ if ((Test-Path $venvPy) -and (Test-Path $marker) -and -not $Force) {
     # Everything pyinstaller must be able to FIND at analysis time has to
     # be importable here: the analysis extras (lief/pefile/unicorn/yara)
     # and the CLI set (ollama/rich/requests) land in the bundle.
-    $pkgs = 'pyinstaller lief unicorn yara-python pefile ollama rich requests python-dotenv'.Split(' ')
+    $pkgs = 'pyinstaller lief unicorn yara-python pefile oletools ollama rich requests python-dotenv'.Split(' ')
     if ($uv) {
         & $uv pip install --python $venvPy --no-index --find-links $Wheels $pkgs
     } else {
         & $venvPy -m pip install --no-index --find-links $Wheels $pkgs
     }
     if ($LASTEXITCODE -ne 0) { Die("wheel install failed (rc=$LASTEXITCODE)") }
-    & $venvPy -c "import PyInstaller, lief, pefile, unicorn, yara, ollama, rich, requests"
+    & $venvPy -c "import PyInstaller, lief, pefile, unicorn, yara, oletools.olevba, ollama, rich, requests"
     if ($LASTEXITCODE -ne 0) { Die("bundle dependencies not all importable in the build venv") }
     Set-Content -Path $marker -Value "ok"
 }
@@ -138,7 +138,9 @@ Push-Location $Root
     --hidden-import=corebytes.monitoring.linux `
     --hidden-import=corebytes.monitoring.windows `
     --exclude-module=corebytes.gui `
+    --copy-metadata=corebytes `
     --collect-all=unicorn `
+    --collect-all=oletools `
     --collect-submodules=corebytes.analysis `
     --collect-submodules=corebytes.ai `
     --collect-submodules=corebytes.cli `
@@ -234,7 +236,9 @@ if ($WithGui) {
         --hidden-import=PySide6.QtNetwork `
         --collect-all=PySide6 `
         --collect-all=shiboken6 `
-        --collect-all=unicorn `
+        --copy-metadata=corebytes `
+    --collect-all=unicorn `
+    --collect-all=oletools `
         --collect-submodules=corebytes.analysis `
         --collect-submodules=corebytes.ai `
         --collect-submodules=corebytes.cli `

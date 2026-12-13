@@ -13,7 +13,10 @@ import re
 from PySide6.QtGui import QTextDocument, QTextDocumentFragment
 
 from corebytes.cli.verdict import display_static_finding
-from corebytes.config.constants import STATIC_YARA_MARKER_KEY
+from corebytes.config.constants import (
+    STATIC_DOCUMENT_MARKER_KEY,
+    STATIC_YARA_MARKER_KEY,
+)
 from corebytes.config.configs import (
     GUI_COLOR_DANGER,
     GUI_COLOR_SAFE,
@@ -195,7 +198,7 @@ def _has_suppressed_iocs(item) -> bool:
         bool: True when at least one IOCResult block is a false positive.
 
     """
-    if _is_yara_marker(item):
+    if _is_trusted_marker(item):
         return False
     text = _finding_text(item)
     return display_static_finding(text) != text
@@ -204,6 +207,17 @@ def _has_suppressed_iocs(item) -> bool:
 def _is_yara_marker(item) -> bool:
     """Tell whether a ``report.static`` entry is the trusted YARA marker."""
     return isinstance(item, dict) and STATIC_YARA_MARKER_KEY in item
+
+
+def _is_trusted_marker(item) -> bool:
+    """
+    Tell whether a ``report.static`` entry is a trusted verdict marker (YARA or
+    document). These dict elements carry no displayable text of their own - the
+    verdict reads them, and they must not be rendered as a raw finding card.
+    """
+    return isinstance(item, dict) and (
+        STATIC_YARA_MARKER_KEY in item or STATIC_DOCUMENT_MARKER_KEY in item
+    )
 
 
 def static_finding_html(
@@ -236,9 +250,9 @@ def static_finding_html(
         str: HTML fragment.
 
     """
-    # The trusted marker entry carries no displayable text of its own; its
-    # data is rendered on the section cards via ``trusted_yara``.
-    if _is_yara_marker(item):
+    # A trusted marker entry (YARA or document) carries no displayable text of
+    # its own; its data is rendered on the section cards / read by the verdict.
+    if _is_trusted_marker(item):
         return ""
 
     # Unwrap the list-of-strings repr before parsing so escaped quotes and

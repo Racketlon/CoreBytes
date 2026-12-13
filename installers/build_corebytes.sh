@@ -2,8 +2,14 @@
 set -euo pipefail
 
 echo "Building standalone CoreBytes executable..."
-uv sync --extra cli --extra analysis --extra dev
-uv pip install --system pyinstaller >/dev/null 2>&1 || uv add --dev pyinstaller
+# The analysis extra (lief/pefile/unicorn/yara/oletools) plus the default dev
+# group (which carries pyinstaller) make a from-source checkout buildable; this
+# sync never mutates pyproject.
+uv sync --extra cli --extra analysis
+uv run --no-sync pyinstaller --version >/dev/null 2>&1 || {
+  echo "pyinstaller not available in the build env (dev group)" >&2
+  exit 1
+}
 uv run pyinstaller --noconfirm --onedir --name corebytes \
   --add-data "src/corebytes/analysis/static/yara:corebytes/analysis/static/yara" \
   --hidden-import=corebytes.config.constants \
@@ -12,7 +18,9 @@ uv run pyinstaller --noconfirm --onedir --name corebytes \
   --hidden-import=corebytes.monitoring.linux \
   --hidden-import=corebytes.monitoring.windows \
   --exclude-module=corebytes.gui \
+  --copy-metadata=corebytes \
   --collect-all=unicorn \
+  --collect-all=oletools \
   --collect-submodules=corebytes.analysis \
   --collect-submodules=corebytes.ai \
   --collect-submodules=corebytes.cli \
@@ -51,7 +59,9 @@ if [[ "${1:-}" == "--gui" ]]; then
     --hidden-import=corebytes.monitoring.linux \
     --hidden-import=corebytes.monitoring.windows \
     --hidden-import=PySide6.QtNetwork \
+    --copy-metadata=corebytes \
     --collect-all=unicorn \
+    --collect-all=oletools \
     --collect-submodules=corebytes.analysis \
     --collect-submodules=corebytes.ai \
     --collect-submodules=corebytes.cli \

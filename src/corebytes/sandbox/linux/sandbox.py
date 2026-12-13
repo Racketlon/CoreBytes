@@ -486,6 +486,17 @@ class LinuxSandbox:
                 # mystery kill and the model could still call the file
                 # clean.
                 output += f"\n[sandbox] signal: {stop_reason}\n"
+            elif timed_out and not trace_lost:
+                # A sample still alive at the policy timeout was never
+                # observed to finish: it may be stalling its payload past
+                # the watchdog, so the run is inconclusive, never clean
+                # (finding #16). Trusted runtime event, like monitoring
+                # lost - only appended when no behaviour finding already
+                # stopped the run (a real finding outranks the timeout).
+                output += (
+                    "\n[sandbox] signal: sample still running at the policy "
+                    "timeout; verdict is inconclusive\n"
+                )
             # Drain the trace stream the same way: after the process dies
             # the tracer stops writing, so the reader reaches EOF quickly.
             while trace_r_fd >= 0 and select.select([trace_r_fd], [], [], 0.1)[0]:

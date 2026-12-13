@@ -483,6 +483,15 @@ class WindowsSandbox:
                 # without the marker a stop would look like a mystery
                 # exit (comment in the Linux _spawn carries over).
                 raw_output += f"\n[sandbox] signal: {signal_reason}\n"
+            elif timed_out:
+                # A sample still alive at the policy timeout was never
+                # observed to finish, so the run is inconclusive, never
+                # clean (finding #16) - the same trusted marker the Linux
+                # sandbox appends. Only when no behaviour finding stopped it.
+                raw_output += (
+                    "\n[sandbox] signal: sample still running at the policy "
+                    "timeout; verdict is inconclusive\n"
+                )
             output_chunks.append(raw_output.encode("utf-8", errors="replace"))
 
             if launch_failed:

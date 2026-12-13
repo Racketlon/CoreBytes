@@ -251,47 +251,75 @@ class SysmonTrace:
         lines: list[str] = []
         if not xml_text.strip():
             return lines
+        # XML 1.0 forbids most C0 control characters, but wevtutil can render
+        # a sample's command line (a child spawned with e.g. \x01 in its
+        # argv) straight into the event XML. That used to make the whole
+        # batch unparseable, and the swallowed ParseError dropped every event
+        # in the poll - the malicious ones included - for a falsely clean
+        # verdict (finding #15). Strip the illegal characters first so the
+        # events still parse.
+        cleaned = _strip_illegal_xml_chars(xml_text.strip())
         # wevtutil glues the <Event> elements together without a root
         # element; wrapping keeps one parse for the whole batch.
         try:
-            rendered = ElementTree.fromstring(
-                "<events>" + xml_text.strip() + "</events>"
-            )
+            rendered = ElementTree.fromstring("<events>" + cleaned + "</events>")
         except ElementTree.ParseError:
+            # Fail closed on evidence loss: parse each event on its own so a
+            # single malformed event can never hide the rest of the batch.
+            for block in _EVENT_BLOCK.findall(cleaned):
+                try:
+                    element = ElementTree.fromstring(block)
+                except ElementTree.ParseError:
+                    continue
+                self._process_event(element, lines)
             return lines
         for event_element in _iter_any(rendered, "Event"):
-            event = _event_data(event_element)
-            try:
-                event_id = int(event.system.get("EventID") or 0)
-                record_id = int(event.system.get("EventRecordID") or 0)
-            except ValueError:
-                continue
-            name = SYSMON_EVENT_NAMES.get(event_id)
-            if record_id > self._bookmark:
-                with self._lock:
-                    self._bookmark = record_id
-            if name is None:
-                continue
-            image = event.data.get("Image") or event.data.get("SourceImage") or ""
-            if self._focus(event_id, image, event.data):
-                # Cross-process events carry the opened target; the
-                # verdict layer needs what the kernel row cannot see:
-                # whether the target is the sample's own descendant
-                # (a parent opening the shell it just spawned is child
-                # management, not a dump) or a foreign process (the
-                # dump/inject tell). The membership annotation rides
-                # on the line so the tables can anchor on it.
-                if "TargetImage" in event.data:
-                    # The annotation leads the line so the signal rows
-                    # can anchor with one plain pass
-                    # (target_in_tree="n" before granted_access="...").
-                    target = (event.data.get("TargetImage") or "").lower()
-                    annotated = {"TargetInTree": "y" if target in self._tree else "n"}
-                    annotated.update(event.data)
-                    lines.append(_render_line(name, image, annotated))
-                else:
-                    lines.append(_render_line(name, image, event.data))
+            self._process_event(event_element, lines)
         return lines
+
+    def _process_event(self, event_element: "ElementTree.Element", lines: list) -> None:
+        """
+        Normalize one parsed <Event> element and append its line, if kept.
+
+        Advances the bookmark and, for an in-tree event, appends the
+        rendered pseudo-syscall line to ``lines``. Out-of-tree events and
+        unknown ids are dropped (no return value).
+
+        Args:
+            event_element (ElementTree.Element): One parsed <Event>.
+            lines (list): The accumulator the rendered line is added to.
+
+        """
+        event = _event_data(event_element)
+        try:
+            event_id = int(event.system.get("EventID") or 0)
+            record_id = int(event.system.get("EventRecordID") or 0)
+        except ValueError:
+            return
+        name = SYSMON_EVENT_NAMES.get(event_id)
+        if record_id > self._bookmark:
+            with self._lock:
+                self._bookmark = record_id
+        if name is None:
+            return
+        image = event.data.get("Image") or event.data.get("SourceImage") or ""
+        if self._focus(event_id, image, event.data):
+            # Cross-process events carry the opened target; the verdict layer
+            # needs what the kernel row cannot see: whether the target is the
+            # sample's own descendant (a parent opening the shell it just
+            # spawned is child management, not a dump) or a foreign process
+            # (the dump/inject tell). The membership annotation rides on the
+            # line so the tables can anchor on it.
+            if "TargetImage" in event.data:
+                # The annotation leads the line so the signal rows can anchor
+                # with one plain pass (target_in_tree="n" before
+                # granted_access="...").
+                target = (event.data.get("TargetImage") or "").lower()
+                annotated = {"TargetInTree": "y" if target in self._tree else "n"}
+                annotated.update(event.data)
+                lines.append(_render_line(name, image, annotated))
+            else:
+                lines.append(_render_line(name, image, event.data))
 
     def _focus(self, event_id: int, image: str, data: dict[str, str]) -> bool:
         """
@@ -438,6 +466,30 @@ def _render_line(name: str, image: str, data: dict[str, str]) -> str:
 # "t (1).exe", so a ) in an image path is a realistic evasion, not a corner
 # case.
 _UNSAFE_RENDER_CHARS = {ord(c): None for c in '()"'}
+
+# Characters that are not legal in an XML 1.0 document: everything outside
+# tab, newline, carriage return and the valid Unicode ranges. wevtutil may
+# render a sample-controlled command line containing such a byte straight
+# into the event XML, so they are stripped before parsing (finding #15).
+_ILLEGAL_XML_CHARS = re.compile("[^\x09\x0a\x0d\x20-퟿-�\U00010000-\U0010ffff]")
+
+# One <Event ...>...</Event> block, for parsing a batch event-by-event when
+# the whole-batch parse fails, so one bad event cannot drop the rest.
+_EVENT_BLOCK = re.compile(r"<Event\b.*?</Event>", re.DOTALL)
+
+
+def _strip_illegal_xml_chars(text: str) -> str:
+    """
+    Remove characters that would make an XML 1.0 parse fail.
+
+    Args:
+        text (str): The rendered event XML.
+
+    Returns:
+        str: The text with XML-illegal control characters removed.
+
+    """
+    return _ILLEGAL_XML_CHARS.sub("", text)
 
 
 def _sanitize_value(value: str) -> str:

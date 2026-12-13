@@ -301,3 +301,54 @@ class TestRenderSanitisation:
         assert "t 1.exe" in line
         detectors = detectors_for_platform("windows", intent="detonate")
         assert any(d.scan(line) is not None for d in detectors)
+
+
+class TestParseFailFastClosed:
+    """
+    Finding #15: a malformed event must not drop the whole poll's evidence.
+    """
+
+    def test_control_char_event_does_not_hide_the_batch(self):
+        trace = SysmonTrace(sample_path="C:\\Users\\slanp\\Downloads\\sample.exe")
+        trace._tree.add("c:\\users\\slanp\\downloads\\sample.exe")
+        batch = (
+            '<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">'
+            "<System><EventID>1</EventID><EventRecordID>9001</EventRecordID></System>"
+            "<EventData>"
+            '<Data Name="Image">C:\\Users\\slanp\\Downloads\\sample.exe</Data>'
+            '<Data Name="CommandLine">cmd /c evil\x01payload</Data>'
+            '<Data Name="ParentImage">C:\\Users\\slanp\\Downloads\\sample.exe</Data>'
+            "</EventData></Event>"
+            '<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">'
+            "<System><EventID>11</EventID><EventRecordID>9002</EventRecordID></System>"
+            "<EventData>"
+            '<Data Name="Image">C:\\Users\\slanp\\Downloads\\sample.exe</Data>'
+            '<Data Name="TargetFilename">'
+            "C:\\Users\\slanp\\Documents\\invoice_2026_Q4.docx</Data>"
+            "</EventData></Event>"
+        )
+        lines = trace._normalize(batch)
+        # Both events survive the control character, decoy write included.
+        assert any("invoice_2026_Q4" in line for line in lines)
+        assert len(lines) == 2
+
+    def test_one_broken_event_does_not_drop_its_neighbours(self, monkeypatch):
+        # Force the whole-batch parse to fail, then confirm per-event parsing
+        # still recovers the well-formed events.
+        import xml.etree.ElementTree as ET
+
+        from corebytes.sandbox.windows import sysmon
+
+        real = ET.fromstring
+        calls = {"n": 0}
+
+        def flaky(text):
+            calls["n"] += 1
+            if calls["n"] == 1 and "<events>" in text:
+                raise ET.ParseError("forced batch failure")
+            return real(text)
+
+        monkeypatch.setattr(sysmon.ElementTree, "fromstring", flaky)
+        trace = SysmonTrace(sample_path="C:\\Malware\\sample.exe")
+        lines = trace._normalize(_FILE_CREATE)
+        assert any("invoice_2026_Q4" in line for line in lines)

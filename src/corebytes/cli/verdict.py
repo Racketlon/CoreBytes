@@ -575,6 +575,14 @@ def sandbox_inconclusive(output: str | None) -> bool:
     """
     Tell whether a run ended because monitoring was lost, not by behaviour.
 
+    The inconclusive state is read only from the sandbox's own trusted
+    kill-marker line (the runtime appends "[sandbox] signal: monitoring
+    lost ..." when it loses the tracer). It must never be read from a
+    sample-printed line: a sample that printed "monitoring lost" could
+    otherwise force an inconclusive verdict and mask its own behaviour
+    findings (finding #10). Sample-forged marker lines are already stripped
+    before the real one is appended, so only the trusted line survives here.
+
     Args:
         output (str | None): The captured sandbox output.
 
@@ -582,11 +590,12 @@ def sandbox_inconclusive(output: str | None) -> bool:
         bool: True when the trusted marker reports an inconclusive run.
 
     """
-    return any(
-        marker in line.lower()
-        for line in str(output or "").splitlines()
-        for marker in INCONCLUSIVE_REASONS
-    )
+    for line in str(output or "").splitlines():
+        if line.startswith(KILL_MARKER):
+            reason = line.split(":", 1)[1].lower()
+            if any(marker in reason for marker in INCONCLUSIVE_REASONS):
+                return True
+    return False
 
 
 def sandbox_evidence(output: str | None) -> list[str]:

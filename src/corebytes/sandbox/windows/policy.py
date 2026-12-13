@@ -87,11 +87,17 @@ class Policy(PolicyBase):
             tree becomes visible across the evidence stream (and the
             monitor chain can act on it).
         timeout: Wall-clock cap in seconds, 0 means no cap.
+        drop_admin: True strips the boxed sample's admin token
+            (DropAdminRights=y). A detonate sample should not run with the
+            analyst's elevation; app/browser policies leave it off so a
+            normal tool keeps the rights it expects. It is a policy field,
+            never a global, so one run's choice cannot leak into another.
 
     """
 
     network: str = "none"
     trace: bool = True
+    drop_admin: bool = False
 
     def __post_init__(self) -> None:
         """
@@ -155,6 +161,13 @@ def default_policy(intent: str = "detonate", name: str | None = None) -> Policy:
             home_mode="tmpfs",
             trace=True,
             timeout=POLICY_DETONATE_TIMEOUT,
+            # A detonated sample must not run with the analyst's admin token.
+            # DropAdminRights=y once wedged the launcher on build 26200/25H2
+            # (see box.DROP_ADMIN_RIGHTS); that wedge is gone on the shipped
+            # Sandboxie-Plus 1.19.1 - a boxed launch with the line completes
+            # (verified live on the FlareVM lab guest) - so detonate drops
+            # admin by default. App/browser policies keep it off (default).
+            drop_admin=True,
         )
     if intent == "app":
         return Policy(

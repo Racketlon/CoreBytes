@@ -222,8 +222,13 @@ class TestIni:
         assert "ClosedFilePath=" not in ini.read_text(encoding="utf-8")
 
     def test_existing_section_is_left_untouched(self, monkeypatch, tmp_path):
+        # Already in the fully-correct offline state: the box wall is up AND
+        # the global WFP switch is on (finding #25), so there is nothing to
+        # repair and no /reload storm.
         original = (
-            "[DefaultBox]\n\n[corebytes-sample-x]\nEnabled=y\n"
+            "[GlobalSettings]\n"
+            + box.BOX_WFP_GLOBAL_LINE
+            + "\n\n[DefaultBox]\n\n[corebytes-sample-x]\nEnabled=y\n"
             + box.BOX_OFFLINE_LINE
             + "\nTrustedUser=me\n"
         )
@@ -263,6 +268,71 @@ class TestIni:
         assert box.BOX_OFFLINE_LINE not in text
         assert "Enabled=y" in text
         assert runs and runs[0][1:] == ["/reload"]
+
+    def test_offline_box_enables_global_wfp(self, monkeypatch, tmp_path):
+        # finding #25: NetworkAccess=*,Block is only kernel-enforced with the
+        # global WFP switch on; without it a sample bypasses the user-mode
+        # hook with a direct syscall. A new offline box turns WFP on.
+        ini, runs = self._fake_config(monkeypatch, tmp_path, "[DefaultBox]\n")
+        ensure_box("corebytes-sample-x", offline=True, auto_delete=True)
+        text = ini.read_text(encoding="utf-8")
+        assert "[GlobalSettings]" in text
+        assert box.BOX_WFP_GLOBAL_LINE in text
+        assert box.BOX_OFFLINE_LINE in text
+
+    def test_global_wfp_is_forced_on_when_user_disabled(self, monkeypatch, tmp_path):
+        # Fail-closed: a stale/user NetworkEnableWFP=n must not leave the
+        # offline wall bypassable - CoreBytes forces it back to y.
+        original = "[GlobalSettings]\nNetworkEnableWFP=n\n\n[DefaultBox]\n"
+        ini, runs = self._fake_config(monkeypatch, tmp_path, original)
+        ensure_box("corebytes-sample-x", offline=True, auto_delete=True)
+        text = ini.read_text(encoding="utf-8")
+        assert "NetworkEnableWFP=y" in text
+        assert "NetworkEnableWFP=n" not in text
+
+    def test_host_policy_does_not_enable_wfp(self, monkeypatch, tmp_path):
+        # A network-granting policy has no wall to enforce, so it must not
+        # switch the global kernel wall on.
+        ini, runs = self._fake_config(monkeypatch, tmp_path, "[DefaultBox]\n")
+        ensure_box("corebytes-sample-x", offline=False, auto_delete=False)
+        text = ini.read_text(encoding="utf-8")
+        assert box.BOX_WFP_SETTING not in text
+
+    def test_detonate_box_renders_drop_admin(self, monkeypatch, tmp_path):
+        # finding #26: a detonate policy strips the boxed sample's admin
+        # token (the 1.19.1 launch wedge is gone), via the drop_admin field.
+        ini, runs = self._fake_config(monkeypatch, tmp_path, "[DefaultBox]\n")
+        ensure_box(
+            "corebytes-sample-x",
+            offline=True,
+            auto_delete=True,
+            intent="detonate",
+            drop_admin=True,
+        )
+        text = ini.read_text(encoding="utf-8")
+        assert "DropAdminRights=y" in text
+
+    def test_reused_box_gains_drop_admin_when_policy_asks(self, monkeypatch, tmp_path):
+        original = "[DefaultBox]\n\n[corebytes-sample-x]\nEnabled=y\n"
+        ini, runs = self._fake_config(monkeypatch, tmp_path, original)
+        ensure_box(
+            "corebytes-sample-x", offline=False, auto_delete=False, drop_admin=True
+        )
+        text = ini.read_text(encoding="utf-8")
+        assert "DropAdminRights=y" in text
+
+    def test_reused_box_loses_drop_admin_when_policy_declines(
+        self, monkeypatch, tmp_path
+    ):
+        original = (
+            "[DefaultBox]\n\n[corebytes-sample-x]\nEnabled=y\nDropAdminRights=y\n"
+        )
+        ini, runs = self._fake_config(monkeypatch, tmp_path, original)
+        ensure_box(
+            "corebytes-sample-x", offline=False, auto_delete=False, drop_admin=False
+        )
+        text = ini.read_text(encoding="utf-8")
+        assert "DropAdminRights=y" not in text
 
     def test_legacy_section_gets_enabled_line_patched_in(self, monkeypatch, tmp_path):
         # Box sections created before Enabled=y became a base setting

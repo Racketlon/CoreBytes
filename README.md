@@ -5,10 +5,10 @@
 **Interactive malware analysis — static decoding, local sandbox detonation and grounded AI verdicts.**
 
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-v1.0.0-brightgreen.svg)](https://github.com/Racketlon/CoreBytes/releases)
+[![Version](https://img.shields.io/badge/version-v1.1.0-brightgreen.svg)](https://github.com/Racketlon/CoreBytes/releases)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
 [![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20Windows-lightgrey.svg)](#install)
-[![Tests](https://img.shields.io/badge/tests-540%20passed-brightgreen.svg)](docs/testing.md)
+[![Tests](https://img.shields.io/badge/tests-580%20passed-brightgreen.svg)](docs/testing.md)
 
 [Analysis Guide](docs/CoreBytes-Analysis-Guide.md) ·
 [Documentation](docs/architecture.md) ·

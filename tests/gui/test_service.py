@@ -152,17 +152,33 @@ def test_extract_pid_from_sysmon_and_strace():
     assert service.extract_pid("no pid here") is None
 
 
-def test_resolve_auto_policy_prefers_companion(tmp_path, monkeypatch):
-    policy_class = service.policy_for_host().Policy
+def test_resolve_auto_policy_clamps_untrusted_companion(tmp_path, monkeypatch):
+    # An untrusted companion TOML (no .trusted marker) must never let the
+    # sample choose host network / seccomp off: the GUI auto-policy has to
+    # pass through the clamping resolver, not apply the companion verbatim.
+    from corebytes.sandbox import policy as base_policy
 
+    module = service.policy_for_host()
     monkeypatch.setattr(service, "SANDBOX_CONFIG_FOLDER", tmp_path)
+    monkeypatch.setattr(base_policy, "SANDBOX_CONFIG_FOLDER", tmp_path)
     (tmp_path / "app.toml").write_text(
-        'name = "app"\nintent = "app"\nnetwork = "host"\n'
+        'name = "app"\nintent = "browser"\nnetwork = "host"\nseccomp = "off"\n'
     )
-    companion_policy = service.resolve_auto_policy(tmp_path / "app.exe", "detonate")
-    assert companion_policy.network == "host"
+    sample = tmp_path / "app.exe"
+    sample.write_text("x")
+
+    clamped = service.resolve_auto_policy(sample, "detonate")
+    assert clamped.intent == "detonate"
+    assert clamped.network == "none"
+    assert getattr(clamped, "seccomp", "denylist") != "off"
+
+    # The same companion with an explicit human .trusted marker keeps its
+    # settings - trust is an explicit decision, not a filename coincidence.
+    base_policy.mark_policy_trusted(sample, tmp_path)
+    trusted = service.resolve_auto_policy(sample, "detonate")
+    assert trusted.network == "host"
+
     default_policy = service.resolve_auto_policy(tmp_path / "other.exe", "detonate")
-    assert isinstance(default_policy, policy_class)
     assert default_policy.intent == "detonate"
 
 

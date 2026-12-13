@@ -136,7 +136,7 @@ class TestCacheHit:
         """
         A re-run that misbehaves again is reported without an overview.
         """
-        _, rec = wire(entry={"stages": ["static"], "file": "old"})
+        cache, rec = wire(entry={"stages": ["static"], "file": "old"})
         rec["sandbox_stage"].value = (
             "[sandbox] signal: tried to get root or kernel access"
         )
@@ -147,17 +147,44 @@ class TestCacheHit:
         kwargs = rec["run_ai_assessment"].calls[0][1]
         assert kwargs["title"] == "Sandbox stopped this file"
         assert kwargs["findings"] == ["tried to get root or kernel access"]
+        # Finding #6: a stop earned on a cache-hit re-run must be persisted
+        # as a block, so the file is refused next time instead of re-run.
+        assert len(cache.puts) == 1
+        _, stored = cache.puts[0]
+        assert stored["blocked"] is True
 
-    def test_no_cache_flag_skips_lookup(self, capture, wire, tmp_path):
+    def test_no_cache_flag_reruns_scanners_but_still_checks_block(
+        self, capture, wire, tmp_path
+    ):
         """
-        --no-cache ignores a stored entry and re-runs the scanners.
+        --no-cache ignores a stored *clean* entry and re-runs the scanners,
+        but it still consults the cache for a standing block (finding #6): a
+        safety refusal is not a cached convenience that --no-cache can skip.
         """
         cache, rec = wire(entry={"stages": ["static"]})
         capture(pipeline)
         pipeline.run_pipeline(_args(no_cache=True, no_ha=True), _path(tmp_path))
 
-        assert cache.gets == []
+        # The clean entry was not served (scanners re-ran) ...
         assert len(rec["run_osint"].calls) == 1
+        assert rec["show_cache_hit"].calls == []
+        # ... but the block check still looked at the cache.
+        assert len(cache.gets) == 1
+
+    def test_no_cache_flag_still_refuses_a_blocked_entry(self, capture, wire, tmp_path):
+        """
+        Finding #6: --no-cache (even with --no-vt) must not run a file whose
+        bytes already carry a standing malicious verdict.
+        """
+        _, rec = wire(entry={"blocked": True, "stages": ["static"]})
+        capture(pipeline)
+        pipeline.run_pipeline(
+            _args(no_cache=True, no_vt=True, no_ha=True), _path(tmp_path)
+        )
+
+        assert rec["run_osint"].calls == []
+        assert rec["sandbox_stage"].calls == []
+        assert len(rec["show_cache_hit"].calls) == 1
 
 
 class TestBackgroundRun:
@@ -209,13 +236,16 @@ class TestBackgroundRun:
 
     def test_background_no_cache_still_skips_everything(self, capture, wire, tmp_path):
         """
-        --no-cache does not force analysis onto a detached run.
+        --no-cache does not force analysis onto a detached run, but the
+        standing-block check still runs first (finding #6).
         """
         cache, rec = wire(entry={"stages": ["static"]})
         capture(pipeline)
         pipeline.run_pipeline(_args(background=True, no_cache=True), _path(tmp_path))
 
-        assert cache.gets == []
+        # The block check consulted the cache; the entry is not blocked, so
+        # the detached run proceeds without re-running the scanners.
+        assert len(cache.gets) == 1
         assert len(rec["sandbox_stage"].calls) == 1
         assert rec["run_osint"].calls == []
 

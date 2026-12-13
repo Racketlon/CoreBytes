@@ -150,6 +150,10 @@ before the release.
 - **Patch**: `mark_policy_trusted()` records the SHA256 of the approved file's contents in the marker, and `is_policy_trusted()` grants trust only when the marker binds a hash that matches the file being checked right now. A different file with the same stem, a modified approved file, an unreadable file, or a legacy marker with no bound hash all fail closed (§2.8) to untrusted - the user re-approves to refresh the marker. Regression test `test_trust_marker_is_bound_to_file_contents`.
 - **Status**: **PATCHED**
 
+- **Vulnerability**: Standing block bypassed and not persisted on a re-run. Two cache gaps let known-malicious bytes run again. (1) The pre-run block refusal was gated by `not args.no_cache`, so `--no-cache` (especially with `--no-vt`) skipped the standing malicious verdict entirely: the file was re-analysed and executed, and a clean fresh run then overwrote the block. (2) On a cache *hit* that the monitor stopped this time, `_sandbox_report()` was called with no `digest`, so the new block was reported but never written - the same bytes could be detonated again next time.
+- **Patch**: The block refusal now runs whenever the file has a digest, independent of `--no-cache` (a standing block is a safety refusal, not a cached convenience; `--no-cache` still forces fresh analysis of files that are *not* blocked, and re-analysing a blocked file takes an explicit cache removal). A stop earned on a cache-hit re-run is now merged into the existing entry as `blocked: true` with the sandbox findings, preserving the earlier analysis stages instead of overwriting them. Regression tests `test_no_cache_flag_still_refuses_a_blocked_entry` and the cache-hit stop-persistence assertion in `test_cache_hit_with_behaviour_gets_a_stop_report`.
+- **Status**: **PATCHED**
+
 ---
 
 **Verdict**: All findings are patched. Rebuild the standalone binary and re-run the PoCs before release.

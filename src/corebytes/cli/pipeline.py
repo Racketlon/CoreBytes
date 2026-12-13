@@ -82,8 +82,13 @@ def run_pipeline(args, path: Path) -> None:
 
     # Cached malware may not slip into a detached run either: the block
     # is checked before the --background fast path is allowed to skip
-    # the analysis stages.
-    if digest and not args.no_cache:
+    # the analysis stages. A standing "blocked" verdict is a safety refusal,
+    # not a cached convenience, so --no-cache must NOT bypass it (otherwise
+    # --no-cache --no-vt would both run a known-malicious file and overwrite
+    # its block with a fresh clean result). --no-cache still forces fresh
+    # analysis of files that are not blocked; to re-analyse a blocked file a
+    # human removes its cache entry explicitly.
+    if digest:
         entry = cache.get(digest, wanted)
         if entry is not None and entry.get("blocked"):
             show_cache_hit(entry, digest, size)
@@ -137,6 +142,27 @@ def run_pipeline(args, path: Path) -> None:
                 background=args.background,
             )
             _sandbox_report(args, path, None, None, None, sandbox_output, wanted)
+            # Finding #6: persist a stop earned on this re-run. Without this
+            # a cache-hit file the monitor stops here was reported but never
+            # blocked, so it could be detonated again next time. The block is
+            # merged into the existing entry so the earlier analysis evidence
+            # (osint/static/dynamic stages) is preserved, not overwritten by
+            # a sparse cache-hit record.
+            findings = sandbox_evidence(sandbox_output)
+            if digest and findings:
+                record = dict(cache.get(digest, ()) or {})
+                stages = set(str(stage) for stage in (record.get("stages") or []))
+                stages.add("sandbox")
+                record.update(
+                    {
+                        "size": size or record.get("size", 0),
+                        "file": path.name,
+                        "stages": sorted(stages),
+                        "blocked": True,
+                        "sandbox": list(findings),
+                    }
+                )
+                cache.put(digest, record)
             return
 
     collected_data.append(f"File name: {str(path)!r}")

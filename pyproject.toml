@@ -58,10 +58,38 @@ requires = ["setuptools"]
 build-backend = "setuptools.build_meta"
 
 [dependency-groups]
+# The default dev toolchain for a from-source checkout. It mirrors the pieces
+# the ``dev``/``gui``/``installer`` extras publish for pip users and the
+# installer build (which calls ``uv sync --extra dev``); kept here as well
+# because uv prunes anything outside the default groups on every ``uv run``, so
+# a documented ``uv run pytest`` / ``uv run corebytes-gui`` needs them to be
+# default. Keep in step with those extras above.
 dev = [
     "pyinstaller>=6.22.3",
     "pyside6>=6.11.0",
+    "pytest>=9.1.1",
+    "black>=26.3.1",
 ]
+# The static engine's runtime deps live in the optional ``analysis`` extra so
+# the published package and the slim CLI-only installer stay separable. But a
+# from-source ``uv sync`` / ``uv run`` prunes anything outside the default set,
+# so without this group ``uv run corebytes`` re-syncs to the base deps only and
+# the CLI dies on ``import unicorn``. uv has no "default extra"; the idiomatic
+# lever is a dependency group marked default below. Groups are dev-only and are
+# never shipped, so ``analysis`` stays genuinely optional for packaging. Keep
+# this list in step with the ``analysis`` extra above.
+runtime = [
+    "lief>=0.17.6",
+    "pefile>=2024.8.26",
+    "python-magic>=0.4.27",
+    "unicorn>=2.1.4",
+    "yara-python>=4.5.4",
+]
+
+# Install ``dev`` (uv's default) and ``runtime`` on a plain ``uv sync`` / ``uv
+# run``, so a source checkout is runnable out of the box.
+[tool.uv]
+default-groups = ["dev", "runtime"]
 
 [tool.setuptools]
 package-dir = { "" = "src" }

@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.11"
 
 [[package]]
@@ -251,7 +251,7 @@ wheels = [
 
 [[package]]
 name = "corebytes"
-version = "1.0.0"
+version = "1.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "ollama" },
@@ -286,8 +286,17 @@ installer = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "black" },
     { name = "pyinstaller" },
     { name = "pyside6" },
+    { name = "pytest" },
+]
+runtime = [
+    { name = "lief" },
+    { name = "pefile" },
+    { name = "python-magic" },
+    { name = "unicorn" },
+    { name = "yara-python" },
 ]
 
 [package.metadata]
@@ -313,8 +322,17 @@ provides-extras = ["cli", "analysis", "gui", "dev", "installer"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "black", specifier = ">=26.3.1" },
     { name = "pyinstaller", specifier = ">=6.22.3" },
     { name = "pyside6", specifier = ">=6.11.0" },
+    { name = "pytest", specifier = ">=9.1.1" },
+]
+runtime = [
+    { name = "lief", specifier = ">=0.17.6" },
+    { name = "pefile", specifier = ">=2024.8.26" },
+    { name = "python-magic", specifier = ">=0.4.27" },
+    { name = "unicorn", specifier = ">=2.1.4" },
+    { name = "yara-python", specifier = ">=4.5.4" },
 ]
 
 [[package]]

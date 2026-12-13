@@ -23,7 +23,7 @@ refactor.
 git clone https://github.com/Racketlon/CoreBytes.git
 cd CoreBytes
 uv venv
-uv pip install -e ".[cli,analysis,gui,dev]"
+uv sync                               # CLI + GUI + analysis engine + dev tools
 ```
 
 Platform prerequisites are in [docs/Prerequisites.md](docs/Prerequisites.md).

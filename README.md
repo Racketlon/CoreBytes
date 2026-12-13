@@ -102,7 +102,7 @@ See [docs/Prerequisites.md](docs/Prerequisites.md) for platform details.
 git clone https://github.com/Racketlon/CoreBytes.git
 cd CoreBytes
 uv venv
-uv pip install -e ".[cli,analysis,gui,dev]"
+uv sync                               # CLI + GUI + analysis engine + dev tools
 uv run corebytes --help
 uv run python -m corebytes.gui.main   # or: uv run corebytes-gui
 ```

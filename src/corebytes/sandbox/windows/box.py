@@ -189,11 +189,21 @@ def boxed_image_paths(sample_path: str, box_name: str) -> tuple[str, ...]:
         return ()
     drive = parsed.drive[0]
     rest = str(parsed)[len(parsed.drive) :].lstrip("\\")
-    # Joined by hand with backslashes: pathlib would use the host
-    # platform's separator, and the seed must spell the Windows path
-    # exactly like the kernel reports it.
-    boxed = rf"C:\Sandbox\{getpass.getuser()}\{box_name}\Drive\{drive}\{rest}"
-    return (boxed.lower(),)
+    # One seed per copy-root candidate. Sandboxie's box lives under
+    # C:\Sandbox on most hosts but D:\Sandbox (or another candidate) when
+    # the box drive differs; a single hardcoded C:\Sandbox seed silently
+    # missed a box on another volume, leaving the sample's own
+    # process-create to fail the ancestry test and the whole run invisible
+    # (finding #9). Extra seeds are harmless - they only ever match the
+    # real boxed image path. Joined by hand with backslashes: pathlib would
+    # use the host platform's separator, and the seed must spell the
+    # Windows path exactly like the kernel reports it.
+    user = getpass.getuser()
+    seeds = tuple(
+        rf"{root}\{user}\{box_name}\Drive\{drive}\{rest}".lower()
+        for root in SANDBOXIE_COPY_ROOT_CANDIDATES
+    )
+    return seeds
 
 
 def find_config_folder(install_folder: Path | None = None) -> Path:

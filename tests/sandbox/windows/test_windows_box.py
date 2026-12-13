@@ -70,14 +70,24 @@ class TestBoxedImagePaths:
         # The trace tail needs this spelling or the sample's own
         # process-create never joins the ancestry tree.
         monkeypatch.setattr(box.getpass, "getuser", lambda: "slanp")
+        # Finding #9: one seed per copy-root candidate, so a box on any
+        # candidate volume is still admitted to the tree. Pin the candidates
+        # here (conftest otherwise redirects them to a temp folder).
+        from pathlib import PureWindowsPath
+
+        monkeypatch.setattr(
+            box,
+            "SANDBOXIE_COPY_ROOT_CANDIDATES",
+            (PureWindowsPath(r"C:\Sandbox"), PureWindowsPath(r"D:\Sandbox")),
+        )
         seeds = box.boxed_image_paths(
             r"C:\Users\slanp\Downloads\Malware\abc\abc.exe",
             "corebytes_sample_abc",
         )
-        assert seeds == (
-            r"C:\Sandbox\slanp\corebytes_sample_abc\Drive\C"
-            r"\Users\slanp\Downloads\Malware\abc\abc.exe".lower(),
-        )
+        tail = r"\slanp\corebytes_sample_abc\Drive\C\Users\slanp\Downloads\Malware\abc\abc.exe"
+        assert (r"C:\Sandbox" + tail).lower() in seeds
+        assert (r"D:\Sandbox" + tail).lower() in seeds
+        assert len(seeds) == 2
 
     def test_unc_path_yields_no_seed(self):
         assert box.boxed_image_paths(r"\\server\share\x.exe", "corebytes_x") == ()

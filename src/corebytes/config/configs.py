@@ -569,12 +569,16 @@ WINDOWS_SANDBOX_SYSCALLS: list[tuple[str, str, tuple[str, ...]]] = [
 
 # Syscalls the seccomp filter must allow *for the tracer* when the
 # strace wrapper is active: strace sits inside the jail and implements
-# its observation through (P)TRACE. These reaches stay confined to the
-# jail's own pid namespace only - the sample cannot touch any process
-# outside it, and a traced process can never remove its own seccomp
-# filter - so the tracer keeps its power while the blast radius stays
-# inside the fence.
-SANDBOX_TRACE_SYSCALLS = ("ptrace", "process_vm_readv", "process_vm_writev")
+# its observation through (P)TRACE. The single bwrap seccomp filter is
+# applied to the whole tree, so anything un-blocked here is un-blocked
+# for the SAMPLE too, not only strace. Only ptrace is genuinely required:
+# strace reads tracee memory with process_vm_readv as a fast path but
+# falls back to PTRACE_PEEK on EPERM (verified live), so those two stay
+# denied and the sample keeps no cross-process memory read/write
+# primitive (finding #27). ptrace itself stays reachable; its blast
+# radius is still the jail's own pid namespace, and a traced process can
+# never remove its own seccomp filter.
+SANDBOX_TRACE_SYSCALLS = ("ptrace",)
 
 # Honeypot files: planted decoys for the detonate intent. The backends
 # module bind mounts them read-only into the ephemeral home next to

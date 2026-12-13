@@ -41,6 +41,21 @@ from corebytes.sandbox.windows.hidden import hidden_kwargs
 # connect row when the policy asked for host access.
 BOX_OFFLINE_LINE = "NetworkAccess=*,Block"
 
+# Sandboxie enforces a NetworkAccess block in user mode (hooking WinSock)
+# unless the WFP network driver is switched on; a sample that reaches the
+# network through a direct syscall steps around the user-mode hook, so the
+# offline wall only truly holds with WFP kernel enforcement (finding #25).
+# NetworkEnableWFP is a GLOBAL ([GlobalSettings]) switch, default n: with it,
+# NetworkAccess=*,Block is enforced in the kernel for every boxed process.
+# CoreBytes turns it on whenever it raises an offline wall, and fails closed
+# (forces the value to y, never trusting a stale or user-disabled setting).
+# It is driver-level: the running Sandboxie service must have loaded with it,
+# so CoreBytes writes it at box setup and the installer seeds it - a freshly
+# added line takes effect once the driver reloads it.
+GLOBAL_SECTION = "GlobalSettings"
+BOX_WFP_SETTING = "NetworkEnableWFP"
+BOX_WFP_GLOBAL_LINE = "NetworkEnableWFP=y"
+
 # Settings written once into a *new* box section. Enabled=y
 # must lead every section: the driver's Conf_IsBoxEnabled treats a
 # section without it as an unenabled box and Start.exe then fails the
@@ -49,18 +64,20 @@ BOX_OFFLINE_LINE = "NetworkAccess=*,Block"
 # section.
 _BOX_BASE_SETTINGS = ("Enabled=y",)
 
-# The box would also drop admin rights from the boxed sample -
-# until 5.74.0's launch wedge was tracked to exactly this line: on
-# the benchmark Windows build (26200, 25H2) the boxed-process spawn
-# hangs inside the launcher handshake whenever DropAdminRights=y is
-# set; the launch call never completes and the sample process is
-# never created (fresh-reboot Sysmon cross-check: cbt1..cbt12
-# settings bisect on the analysis VM - every DA box froze the
-# launch, every non-DA box started its sample). So the line is a
-# deliberate switch rather than a default. The confinement is
-# unchanged without it: the box still virtualizes every write and
-# AutoDelete throws the remnants away; what the sample loses is its
-# in-box admin token, not the wall.
+# Dropping admin rights from the boxed sample (DropAdminRights=y) once
+# wedged the launcher: on the benchmark Windows build (26200, 25H2) with an
+# earlier Sandboxie the boxed-process spawn hung inside the launcher
+# handshake whenever the line was set (fresh-reboot Sysmon cross-check:
+# cbt1..cbt12 settings bisect - every DA box froze the launch, every non-DA
+# box started its sample). That wedge is gone on the shipped Sandboxie-Plus
+# 1.19.1: a boxed launch with DropAdminRights=y completes (verified live on
+# the FlareVM lab guest). So admin-drop is now a PER-POLICY field
+# (Policy.drop_admin), on by default for detonate and off for app/browser,
+# threaded into ensure_box. This constant is only the fallback default for a
+# caller that passes no policy value; the policy carries the real choice.
+# The confinement never depended on it: the box virtualizes every write and
+# AutoDelete throws the remnants away - what the sample loses is its in-box
+# admin token, not the wall.
 DROP_ADMIN_RIGHTS = False
 
 # /listpids never means "the sample" on this build: every running box
@@ -245,6 +262,7 @@ def ensure_box(
     start_exe: Path | None = None,
     intent: str | None = None,
     sample_path: Path | None = None,
+    drop_admin: bool = DROP_ADMIN_RIGHTS,
 ) -> bool:
     """
     Make sure the box section exists in Sandboxie.ini.
@@ -275,6 +293,11 @@ def ensure_box(
             app and browser keep the normal box view.
         sample_path (Path | None): Folder of the launched sample, left
             open so a detonate run can still execute it.
+        drop_admin (bool): True writes DropAdminRights=y into the box so
+            the boxed sample loses its admin token (the detonate default,
+            once proven safe on the running build). False strips the line
+            on repair. The value is the policy's, not a global - a
+            network-granting app policy and a detonate policy can differ.
 
     Returns:
         bool: True when the box needed creating (and got /reload'd),
@@ -296,11 +319,19 @@ def ensure_box(
             # box again.
             text = _insert_enabled(text, name)
             patched = True
-        if not DROP_ADMIN_RIGHTS and _section_has_line(text, name, "DropAdminRights"):
+        if not drop_admin and _section_has_line(text, name, "DropAdminRights"):
             # The launch-bricking line on the benchmark build: strip
             # it out of a CoreBytes-named box and /reload so the
-            # sample can start again.
+            # sample can start again. Only when this policy does NOT ask
+            # to drop admin - a detonate policy that does keeps the line.
             text = _remove_section_line(text, name, "DropAdminRights")
+            patched = True
+        elif drop_admin and not _section_has_line(text, name, "DropAdminRights"):
+            # This policy wants the boxed sample stripped of its admin
+            # token (detonate); a reused box from a non-dropping run must
+            # gain the line. CoreBytes owns the section, so the repair is
+            # safe in both directions, like the network wall below.
+            text = _insert_section_line(text, name, "DropAdminRights=y")
             patched = True
         # Network wall repair: the wall tracks the current policy, not
         # the section's history. A box from an earlier run must not
@@ -344,11 +375,19 @@ def ensure_box(
                     patched = True
                 if patched:
                     text = text[:start] + body + text[end:]
+        if offline:
+            # The offline wall is only kernel-enforced with WFP on; ensure
+            # the global switch even when the box section already existed,
+            # so a reused box does not run with a bypassable user-mode block.
+            wfp_text = _ensure_global_wfp(text)
+            if wfp_text != text:
+                text = wfp_text
+                patched = True
         if not patched:
             return False
     else:
         lines = [f"[{name}]", *_BOX_BASE_SETTINGS]
-        if DROP_ADMIN_RIGHTS:
+        if drop_admin:
             lines.append("DropAdminRights=y")
         if offline:
             lines.append(BOX_OFFLINE_LINE)
@@ -386,6 +425,10 @@ def ensure_box(
                 lines.append(f"ReadFilePath={parent}")
         header = ["; === CoreBytes managed box ==="]
         text = text.rstrip() + "\n\n" + "\n".join([*header, *lines]) + "\n"
+        if offline:
+            # A new offline box also needs the global WFP switch, or its
+            # NetworkAccess block is only a user-mode hook a sample can skip.
+            text = _ensure_global_wfp(text)
     # The write is atomic (staging file + rename on the same volume):
     # a crash or kill mid-write must never truncate Sandboxie.ini - the
     # file is the whole Sandboxie configuration, and a truncated copy
@@ -749,6 +792,33 @@ def _insert_section_line(text: str, name: str, line: str) -> str:
     if span is None:
         return text
     return text[: span[0]] + f"\n{line}" + text[span[0] :]
+
+
+def _ensure_global_wfp(text: str) -> str:
+    """
+    Force [GlobalSettings] to switch on WFP kernel network enforcement.
+
+    An offline wall that is not WFP-enforced is bypassable (finding #25),
+    so CoreBytes does not leave the value to a stale or user-disabled
+    setting: any existing NetworkEnableWFP line is replaced with the y
+    value, and the global section is created if absent. Fail-closed.
+
+    Args:
+        text (str): The ini text.
+
+    Returns:
+        str: The ini text with [GlobalSettings] NetworkEnableWFP=y present.
+
+    """
+    if _has_section(text, GLOBAL_SECTION):
+        # Drop any prior value (possibly =n) before inserting the y value,
+        # so the kernel wall is on regardless of what was there before.
+        if _section_has_line(text, GLOBAL_SECTION, BOX_WFP_SETTING):
+            text = _remove_section_line(text, GLOBAL_SECTION, BOX_WFP_SETTING)
+        return _insert_section_line(text, GLOBAL_SECTION, BOX_WFP_GLOBAL_LINE)
+    # No global section yet: Sandboxie reads it anywhere, but the top is the
+    # documented convention and keeps it above the box sections.
+    return f"[{GLOBAL_SECTION}]\n{BOX_WFP_GLOBAL_LINE}\n\n" + text
 
 
 def _insert_enabled(text: str, name: str) -> str:

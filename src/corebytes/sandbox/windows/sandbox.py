@@ -265,6 +265,9 @@ class WindowsSandbox:
             start_exe=start_exe,
             intent=policy.intent,
             sample_path=file_path,
+            # The admin-drop choice rides on the policy, not a global, so a
+            # detonate run strips the token while an app policy keeps it.
+            drop_admin=policy.drop_admin,
         )
         honeypots = -1
         if policy.trace:

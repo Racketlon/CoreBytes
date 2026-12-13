@@ -31,11 +31,20 @@ class TestDefaults:
         # Fail-closed: an untrusted sample gets no egress by default,
         # the same default the Linux detonate policy carries.
         assert policy.network == "none"
+        # finding #26: a detonated sample must not keep the analyst's admin
+        # token (the 1.19.1 launch wedge that forced this off is gone).
+        assert policy.drop_admin is True
 
     def test_app_keeps_persistent_contents(self):
         policy = default_policy("app")
         assert policy.home_mode == "persistent"
         assert policy.trace is False
+        # A normal tool keeps the rights it expects; only detonate drops them.
+        assert policy.drop_admin is False
+
+    def test_browser_keeps_admin_rights(self):
+        # A browser is a normal host program, not a detonation.
+        assert default_policy("browser").drop_admin is False
 
     def test_browser_grants_host_network(self):
         policy = default_policy("browser")

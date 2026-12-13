@@ -34,6 +34,14 @@ before the release.
 
 ## 2. Platform specific — Windows (sandbox: Sandboxie-Plus box / Sysmon)
 
+- **Vulnerability**: Offline network wall was bypassable. The box's `NetworkAccess=*,Block` is enforced only in user mode (a WinSock hook) unless Sandboxie's WFP network driver is switched on. A sample reaching the network through a direct syscall steps around the user-mode hook, so an offline/detonate run could still resolve DNS and open an outbound connection despite the wall.
+- **Patch**: CoreBytes now forces the global `[GlobalSettings] NetworkEnableWFP=y` switch whenever it raises an offline wall, and fails closed — a stale or user-set `NetworkEnableWFP=n` is overwritten, never trusted. With WFP on, `NetworkAccess=*,Block` is enforced in the kernel for every boxed process, so the block cannot be stepped around. The switch is driver-level, so the installer/provisioning seeds it and the running driver reloads it; a freshly added line takes effect on the next reload. The pre-fix user-mode gap was reproduced on the FlareVM lab guest; the kernel-enforcement mechanism follows Sandboxie's documented WFP behaviour. Regression tests `test_offline_box_enables_global_wfp`, `test_global_wfp_is_forced_on_when_user_disabled`, `test_host_policy_does_not_enable_wfp`.
+- **Status**: **PATCHED**
+
+- **Vulnerability**: A detonated sample ran with the analyst's admin token. The box left `DropAdminRights` off because that line once wedged the boxed-process launcher on build 26200/25H2, so a sample detonated under the box kept the elevated token of the signed-in analyst — more privilege than a confined, untrusted sample should ever hold.
+- **Patch**: Admin-drop is now a per-policy field (`Policy.drop_admin`), on by default for `detonate` and off for `app`/`browser`, threaded through `ensure_box` (both on box creation and as a repair on a reused box). It was verified live on the FlareVM lab guest that a boxed launch with `DropAdminRights=y` completes on the shipped Sandboxie-Plus 1.19.1 — the earlier launcher wedge is gone — so the detonate default is safe. The confinement never depended on the token: the box virtualises every write and `AutoDelete` discards the remnants. Regression tests `test_detonate_box_renders_drop_admin`, `test_reused_box_gains_drop_admin_when_policy_asks`, `test_reused_box_loses_drop_admin_when_policy_declines`, and the `default_policy` drop_admin assertions.
+- **Status**: **PATCHED**
+
 - **Vulnerability**: Output impersonation. A sample fully controls its own stdout, and the trusted kill reason (`[sandbox] signal: ...`) is appended to that same stream. A sample could print its own marker to overwrite the real finding in verdicts and background metadata.
 - **Patch**: `strip_kill_markers()` removes every marker-shaped line from captured output before the sandbox appends its own single trusted reason, on both platforms.
 - **Status**: **PATCHED**

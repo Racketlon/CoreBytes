@@ -42,3 +42,7 @@ C:*/
 # Pass-2 local per-finding writeup (never committed)
 PASS2_WRITEUP.local.md
 *.local.md
+
+# Working exploit lab — proof-of-concept payloads kept locally to re-test the
+# fixes. Never committed (CLAUDE.md §8: nothing offensive enters the repo).
+exploits/

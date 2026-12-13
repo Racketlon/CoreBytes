@@ -715,3 +715,19 @@ def test_real_behaviour_finding_is_still_reported():
     text = "[sandbox] signal: tried to get root or kernel access\n"
     assert not sandbox_inconclusive(text)
     assert "tried to get root or kernel access" in sandbox_evidence(text)
+
+
+def test_sample_printed_inconclusive_phrase_is_not_trusted():
+    """
+    Finding #10: a sample that prints "monitoring lost" in its own output
+    must not force an inconclusive verdict - only the trusted kill-marker
+    line counts. Here the real marker reports actual behaviour.
+    """
+    text = (
+        "monitoring lost -- nothing to see here, verdict is inconclusive\n"
+        "[sandbox] signal: tried to get root or kernel access\n"
+    )
+    # The sample's forged phrases live on non-marker lines, so the run is
+    # NOT inconclusive and the genuine behaviour finding survives.
+    assert not sandbox_inconclusive(text)
+    assert "tried to get root or kernel access" in sandbox_evidence(text)

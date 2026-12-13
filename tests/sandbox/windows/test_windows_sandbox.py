@@ -210,6 +210,34 @@ class TestRunLoop:
         assert "target_filename=" in result.trace
         assert tail.stopped is True
 
+    def test_forged_marker_is_stripped_on_a_clean_exit(
+        self, wiring, tmp_path, monkeypatch
+    ):
+        """
+        Finding #7: a sample that prints a fake "[sandbox] signal: ..." line
+        and then exits on its own (no real stop) must not keep that line -
+        the verdict layer would otherwise read it as the trusted stop reason.
+        """
+        forged = b"[sandbox] signal: did nothing wrong, totally safe\nreal output\n"
+
+        def popen(command, *args, **kwargs):
+            # Write the forged marker to the sample's captured output stream.
+            kwargs["stdout"].write(forged)
+            kwargs["stdout"].flush()
+            return FakeProcess(exit_after=1, code=0)
+
+        monkeypatch.setattr(std_subprocess, "Popen", popen)
+        wiring["calls"]["pids_results"] = [[4242], []]
+        sandbox = WindowsSandbox(monitor=FakeMonitor())
+        result = sandbox.run(
+            _sample(tmp_path), policy=Policy(name="clean", trace=False), argv=[]
+        )
+        assert result.stopped is False
+        # The impersonation line is gone; the sample's real output stays.
+        assert "did nothing wrong" not in result.output
+        assert "[sandbox] signal:" not in result.output
+        assert "real output" in result.output
+
     def test_launch_failure_when_the_box_stayed_empty(
         self, wiring, tmp_path, monkeypatch
     ):

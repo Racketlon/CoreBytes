@@ -469,16 +469,19 @@ class WindowsSandbox:
             except OSError:
                 captured = b""
             raw_output = _safe_decode(captured)
+            # The captured stream is sample-controlled, so every line that
+            # already wears the trusted marker shape is an impersonation
+            # attempt and is stripped - ALWAYS, exactly like the Linux
+            # sandbox, not only when a real signal is appended (finding #7).
+            # A sample that exits on its own (no signal_reason) could
+            # otherwise leave a forged "[sandbox] signal: did nothing wrong"
+            # line that the verdict layer would read as the trusted stop.
+            raw_output = strip_kill_markers(raw_output)
             if signal_reason is not None:
                 # The kill reason is noted in the visible output stream
                 # itself: the verdict layer reads this very text, and
                 # without the marker a stop would look like a mystery
-                # exit (comment in the Linux _spawn carries over). The
-                # captured stream is sample-controlled, so every line
-                # that already wears the trusted marker shape is an
-                # impersonation attempt and goes first (see
-                # result.strip_kill_markers).
-                raw_output = strip_kill_markers(raw_output)
+                # exit (comment in the Linux _spawn carries over).
                 raw_output += f"\n[sandbox] signal: {signal_reason}\n"
             output_chunks.append(raw_output.encode("utf-8", errors="replace"))
 

@@ -38,3 +38,7 @@ Malwares/
 
 # Literal Windows-style path created by tests on Linux
 C:*/
+
+# Pass-2 local per-finding writeup (never committed)
+PASS2_WRITEUP.local.md
+*.local.md

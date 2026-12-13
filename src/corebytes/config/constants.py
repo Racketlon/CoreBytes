@@ -194,6 +194,16 @@ TERMINAL_STATUSES = frozenset(
 # section names and decoded indicator strings that could forge or hide a match.
 STATIC_YARA_MARKER_KEY = "__yara_verdict__"
 
+# Reserved key for the trusted, structured document verdict the engine attaches
+# to the static-analysis result list for a document (PDF/Office/OLE/RTF). Like
+# the YARA marker it is a dict element, never free text, so the verdict and the
+# AI brief read a document's maliciousness from here and a crafted sample cannot
+# forge or hide it. It is set True only on a high-confidence *execution*
+# indicator (a decompiled macro or a launch/JS action carrying powershell,
+# cmd.exe, WScript.Shell, ...), which does not occur in benign documents -
+# never on a mere structural hint such as "has a macro" (CLAUDE.md §2.5).
+STATIC_DOCUMENT_MARKER_KEY = "__document_verdict__"
+
 # Document format magic signatures. Fixed identifiers the static document
 # inspector reads from a file's first bytes to route it to the right parser,
 # so they belong with the other fixed structural constants, not in configs.py.

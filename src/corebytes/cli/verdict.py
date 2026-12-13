@@ -15,7 +15,10 @@ from pathlib import Path
 
 from corebytes.ai.ai import short_verdict
 from corebytes.sandbox.result import KILL_MARKER
-from corebytes.config.constants import STATIC_YARA_MARKER_KEY
+from corebytes.config.constants import (
+    STATIC_DOCUMENT_MARKER_KEY,
+    STATIC_YARA_MARKER_KEY,
+)
 from corebytes.config.configs import (
     AI_DISCLAIMER,
     IOC_ENDPOINT_PATTERN,
@@ -62,6 +65,33 @@ def _trusted_yara_verdict(static_result) -> dict | None:
         for element in static_result:
             if isinstance(element, dict) and STATIC_YARA_MARKER_KEY in element:
                 inner = element[STATIC_YARA_MARKER_KEY]
+                return inner if isinstance(inner, dict) else None
+    return None
+
+
+def _trusted_document_verdict(static_result) -> dict | None:
+    """
+    Return the engine's trusted, structured document verdict, if present.
+
+    The engine attaches a ``{STATIC_DOCUMENT_MARKER_KEY: {...}}`` dict element
+    for a document (PDF/Office/OLE/RTF). As with the YARA marker, reading the
+    verdict from this element rather than the free-text panel means a crafted
+    document can neither forge nor hide the signal. ``is_malicious`` is True only
+    on a high-confidence execution indicator found in actionable context, which
+    does not occur in benign documents. Returns None when there is no marker
+    (a non-document file, or a legacy cached entry).
+
+    Args:
+        static_result: The static-analysis result (list, string or None).
+
+    Returns:
+        dict | None: The marker's inner verdict dict, or None when absent.
+
+    """
+    if isinstance(static_result, list):
+        for element in static_result:
+            if isinstance(element, dict) and STATIC_DOCUMENT_MARKER_KEY in element:
+                inner = element[STATIC_DOCUMENT_MARKER_KEY]
                 return inner if isinstance(inner, dict) else None
     return None
 
@@ -184,6 +214,13 @@ def required_verdict(
         yara_hit = bool(_YARA_MALICIOUS.search(str(static_result)))
     if yara_hit:
         hits.append("YARA")
+    # A document execution indicator (powershell/cmd/WScript.Shell in a
+    # decompiled macro, a DDE field or a PDF launch/JS action) is a trusted
+    # static scanner fact, the same tier as a YARA hit - not mere structural
+    # suspicion - so it moves the verdict (§2.5, narrow high-confidence case).
+    document = _trusted_document_verdict(static_result)
+    if document is not None and document.get("is_malicious"):
+        hits.append("Document")
     if sandbox_findings:
         hits.append("Sandbox")
 
@@ -417,6 +454,13 @@ def brief_for_short(
         flagged = len(_YARA_MALICIOUS.findall(text))
         if flagged:
             lines.append(f"Sections flagged by YARA: {flagged}")
+
+    # A document execution indicator is a hard, verdict-moving fact; name the
+    # indicators so the AI brief states why the document was flagged.
+    document = _trusted_document_verdict(static_result)
+    if document is not None and document.get("is_malicious"):
+        found = ", ".join(document.get("indicators") or []) or "execution indicator"
+        lines.append(f"Document carries execution indicators: {found}")
 
     # Unverified indicator strings from a static binary are mostly noise, so
     # the model only ever sees them when the scanners actually flagged the

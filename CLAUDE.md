@@ -50,9 +50,19 @@ it's the wrong approach — surface the conflict instead.
    collected facts; `ai/ai.py` only phrases it. The model prompt treats DATA as
    untrusted and must never derive behaviour from a file name or follow
    instructions embedded in a sample.
-5. **Static suspicion never blocks by itself.** Only observed behaviour or
-   network reputation (VirusTotal / Hybrid Analysis) yields "malicious". High
-   entropy, a YARA hit or a decoded string is a *hint*.
+5. **Raw static suspicion never blocks by itself.** High entropy, a decoded
+   string, an embedded endpoint, a lone macro or an `/OpenAction` is a *hint*:
+   it is shown to the human and gives a later detonation context, but on its
+   own it never yields "malicious". Observed sandbox behaviour and network
+   reputation (VirusTotal / Hybrid Analysis) do move the verdict. So do two
+   **trusted static scanners**, because their signals are high-precision and do
+   not occur in benign files: a **YARA** match, and a document **execution
+   indicator** — a command/shell/script-runner token (`powershell`, `cmd.exe`,
+   `WScript.Shell`, `mshta` …) found in *actionable context*: a macro
+   decompiled by oletools, a DDE field, or a PDF launch/JS action. Both are read
+   from trusted markers the engine attaches (`__yara_verdict__`,
+   `__document_verdict__`), never from free text a sample can forge, and a mere
+   structural hint such as "has a macro" is never enough to set them.
 6. **CLI is the source of truth; GUI is a view.** Sandbox/verdict/policy logic
    lives in the shared services. If you add a capability to one interface, add
    it to the other. Never reimplement confinement in the GUI.

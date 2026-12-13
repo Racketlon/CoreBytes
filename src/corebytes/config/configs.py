@@ -194,6 +194,67 @@ OLE_VBA_MARKERS = (b"VBA", b"_VBA_PROJECT", b"Macros", b"vbaProject")
 # RTF markers for embedded OLE objects and classic maldoc tricks.
 RTF_OBJECT_MARKERS = ("\\objdata", "\\objupdate", "\\objemb", "\\objocx")
 
+# High-confidence *execution* indicators for documents. These are command,
+# shell and script-runner tokens that essentially never appear in a benign
+# document's decompiled macro code or in a launch/JS action - a business macro
+# does not spawn powershell, and a normal PDF does not carry a /Launch that runs
+# cmd.exe. When one of these is found in actionable context (a decompiled VBA
+# macro, a DDE field, or a PDF that also carries a launch/JS action), the
+# document is flagged malicious through the trusted document marker, the same
+# tier as a YARA hit (CLAUDE.md §2.5). Matched case-insensitively as substrings.
+# Tunable: add indicators as new tradecraft appears; keep them specific enough
+# that prose mentioning a tool name (without an action) is not caught - the
+# per-format actionable-context gate in the analyzer is the second guard.
+DOCUMENT_EXECUTION_INDICATORS = (
+    "powershell",
+    "pwsh",
+    "cmd.exe",
+    "cmd /c",
+    "cmd /k",
+    "/c start",
+    "wscript.shell",
+    "wscript.exe",
+    "cscript.exe",
+    "shell.application",
+    "shellexecute",
+    "mshta",
+    "rundll32",
+    "regsvr32",
+    "regasm",
+    "regsvcs",
+    "installutil",
+    "certutil",
+    "bitsadmin",
+    "schtasks",
+    "wmic ",
+    "winmgmts:",
+    "-encodedcommand",
+    "-enc ",
+    "frombase64string",
+    "downloadstring",
+    "downloadfile",
+    "downloaddata",
+    "invoke-expression",
+    "invoke-webrequest",
+    "iex(",
+    "iex ",
+    "start-process",
+    "createobject(",
+    "getobject(",
+    "urldownloadtofile",
+    "msxml2.xmlhttp",
+    "winhttp.winhttprequest",
+    "adodb.stream",
+    "xmlhttprequest",
+)
+
+# PDF action tokens that gate a PDF execution-indicator hit: a powershell/cmd
+# string only flips a PDF to malicious when the PDF ALSO carries one of these
+# auto-exec/launch/script actions. A document that merely *mentions* a tool in
+# its text has no such action, so it is not flagged (keeps false positives near
+# zero, per the "execution indicators only" scoping).
+PDF_EXECUTION_ACTION_TOKENS = ("/Launch", "/JavaScript", "/JS", "/OpenAction", "/AA")
+
 # IoC extraction/display caps (prevent false-positive floods).
 IOC_FP_IP_THRESHOLD = 5
 IOC_SHORT_VERDICT_LINE_LIMIT = 140

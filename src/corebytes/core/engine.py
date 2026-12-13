@@ -49,7 +49,10 @@ from corebytes.config.configs import (
     VT_GENERIC_TERMS,
     Env,
 )
-from corebytes.config.constants import STATIC_YARA_MARKER_KEY
+from corebytes.config.constants import (
+    STATIC_DOCUMENT_MARKER_KEY,
+    STATIC_YARA_MARKER_KEY,
+)
 
 # OSINT
 from corebytes.osint.virustotal import VirusTotal
@@ -118,11 +121,14 @@ class Engine:
         os_system = platform.system()
         os_file = self.detect_os.get_os_by_file(file_path)[0]
 
-        return (
-            [True, None]
-            if os_system == os_file
-            else [False, f"File supports {os_file}, not {os_system}"]
-        )
+        if os_system == os_file:
+            return [True, None]
+        # An "Unknown" target is not a native executable at all (a document or
+        # an unrecognised format), so the "supports X, not Y" wording would be
+        # misleading - phrase it as "not a native <host> executable" instead.
+        if not os_file or os_file == "Unknown":
+            return [False, f"This file is not a native {os_system} executable"]
+        return [False, f"File targets {os_file}, not {os_system}"]
 
     def osint(self, file_path: Path, ai: bool = False) -> list:
         # Ensure file exists before processing
@@ -452,6 +458,23 @@ class Engine:
         # (§2.5). A file that is no known document falls through to unsupported.
         document = self.document_analyzer.analyze(file_path)
         if document.get("format"):
+            # Trusted, structured document verdict - a dict element, never free
+            # text - so the verdict and the AI brief read a document's
+            # maliciousness from here, and a crafted sample cannot forge or hide
+            # it. It is True only on a high-confidence execution indicator found
+            # in actionable context (a decompiled macro, a DDE field, or a PDF
+            # launch/JS action), the same tier as a YARA hit; a mere structural
+            # hint such as "has a macro" leaves it False (§2.5). Appended before
+            # the panels so it survives the ``results[1:]`` slice on the
+            # non-AI path.
+            results.append(
+                {
+                    STATIC_DOCUMENT_MARKER_KEY: {
+                        "is_malicious": bool(document.get("malicious")),
+                        "indicators": list(document.get("indicators") or []),
+                    }
+                }
+            )
             results.extend(self.document_analyzer.finding_panels(document))
             return results[1:] if not ai else results
 

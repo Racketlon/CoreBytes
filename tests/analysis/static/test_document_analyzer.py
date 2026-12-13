@@ -157,12 +157,17 @@ class TestOleRtf:
     """Legacy OLE and RTF marker scans."""
 
     def test_ole_macro_low_confidence(self, tmp_path):
-        """An OLE file carrying a VBA marker is flagged low-confidence."""
+        """
+        An OLE file whose VBA cannot be decompiled (here a hand-built fake that
+        oletools rejects) still surfaces a low-confidence macro hint plus a
+        degradation note, and is not falsely flagged malicious.
+        """
         analyzer = DocumentAnalyzer()
         ole = _write(tmp_path / "m.doc", OLE_MAGIC + b"\x00_VBA_PROJECT\x00Macros\x00")
         result = analyzer.analyze(ole)
         assert any("macros" in reason.lower() for _, reason in result["features"])
-        assert any("oletools" in n for n in result["notes"])
+        assert result["notes"]  # decompilation-failed / oletools-missing note
+        assert result["malicious"] is False
 
     def test_rtf_objdata(self, tmp_path):
         """An RTF \\objdata marker is surfaced as an embedded-object vector."""
@@ -191,3 +196,140 @@ class TestPanels:
         analyzer = DocumentAnalyzer()
         txt = _write(tmp_path / "a.txt", b"nope")
         assert analyzer.finding_panels(analyzer.analyze(txt)) == []
+
+
+class _FakeVBAParser:
+    """
+    Stand-in for ``oletools.olevba.VBA_Parser`` that returns fixed decompiled
+    macro source, so the olevba integration (extract -> scan -> indicators) is
+    tested deterministically without a real compiled vbaProject.bin.
+    """
+
+    source = (
+        "Sub AutoOpen()\n"
+        '  CreateObject("WScript.Shell").Run "powershell -enc AAAA", 0\n'
+        "End Sub\n"
+    )
+
+    def __init__(self, path):
+        self._path = path
+
+    def detect_vba_macros(self):
+        return True
+
+    def extract_macros(self):
+        yield ("f", "s", "mod.bas", self.source)
+
+    def close(self):
+        pass
+
+
+class _BenignVBAParser(_FakeVBAParser):
+    """Same shape, but harmless macro source (no execution indicator)."""
+
+    source = 'Sub AutoOpen()\n  MsgBox "hello"\nEnd Sub\n'
+
+
+class TestExecutionIndicators:
+    """
+    The narrow, high-confidence verdict exception: a document is flagged
+    malicious only on an execution indicator (powershell/cmd/WScript.Shell)
+    found in actionable context - a decompiled macro, a DDE field or a PDF
+    launch/JS action. Structural hints alone never flip it (CLAUDE.md §2.5).
+    """
+
+    def test_pdf_launch_with_command_is_malicious(self, tmp_path):
+        """A /Launch action that runs cmd.exe flips the PDF to malicious."""
+        pdf = _write(
+            tmp_path / "l.pdf",
+            b"%PDF-1.7\n1 0 obj<</OpenAction 2 0 R>>endobj\n"
+            b"2 0 obj<</S /Launch /Win <</F (cmd.exe) /P (/c calc)>>>>endobj\n%%EOF",
+        )
+        result = DocumentAnalyzer().analyze(pdf)
+        assert result["malicious"] is True
+        assert "cmd.exe" in result["indicators"]
+
+    def test_pdf_mentions_tool_without_action_is_not_malicious(self, tmp_path):
+        """
+        The precision gate: a PDF whose body merely mentions "powershell" but
+        carries no launch/JS/auto-exec action is NOT flagged.
+        """
+        pdf = _write(
+            tmp_path / "doc.pdf",
+            b"%PDF-1.7\n1 0 obj<</Type /Catalog>>endobj\n"
+            b"3 0 obj<</Length 40>>stream\nTutorial: using powershell safely\n"
+            b"endstream endobj\n%%EOF",
+        )
+        result = DocumentAnalyzer().analyze(pdf)
+        assert result["malicious"] is False
+        assert result["indicators"] == []
+
+    def test_ooxml_dde_with_command_is_malicious(self, tmp_path):
+        """A DDEAUTO field carrying powershell flips the document to malicious."""
+        path = tmp_path / "dde.docx"
+        with zipfile.ZipFile(path, "w") as zf:
+            zf.writestr("[Content_Types].xml", "<Types/>")
+            zf.writestr(
+                "word/document.xml",
+                "<w:document><w:fldSimple w:instr=' DDEAUTO "
+                'c:\\\\windows\\\\system32\\\\cmd.exe "/c powershell -enc AA" \'/>'
+                "</w:document>",
+            )
+        result = DocumentAnalyzer().analyze(path)
+        assert result["malicious"] is True
+        assert "powershell" in result["indicators"]
+
+    def test_ooxml_macro_execution_indicator_is_malicious(self, tmp_path, monkeypatch):
+        """
+        A decompiled macro that spawns powershell via WScript.Shell is malicious.
+        The olevba parser is stubbed so the extract->scan->flag chain is tested
+        without a real compiled macro.
+        """
+        monkeypatch.setattr("oletools.olevba.VBA_Parser", _FakeVBAParser)
+        path = _make_docx(tmp_path / "m.docm", with_macro=True)
+        result = DocumentAnalyzer().analyze(path)
+        assert result["malicious"] is True
+        assert "powershell" in result["indicators"]
+
+    def test_ooxml_benign_macro_is_not_malicious(self, tmp_path, monkeypatch):
+        """A macro with no execution indicator stays a structural hint only."""
+        monkeypatch.setattr("oletools.olevba.VBA_Parser", _BenignVBAParser)
+        path = _make_docx(tmp_path / "b.docm", with_macro=True)
+        result = DocumentAnalyzer().analyze(path)
+        assert result["malicious"] is False
+        assert result["indicators"] == []
+        # The structural macro hint is still reported.
+        assert any(marker == "VBA macros" for marker, _ in result["features"])
+
+    def test_oletools_missing_degrades_with_a_note(self, tmp_path, monkeypatch):
+        """
+        Without oletools, the macro is not decompiled: the analyzer records a
+        note and does not crash or falsely flag the file.
+        """
+        import sys
+
+        monkeypatch.setitem(sys.modules, "oletools.olevba", None)
+        path = _make_docx(tmp_path / "n.docm", with_macro=True)
+        result = DocumentAnalyzer().analyze(path)
+        assert result["malicious"] is False
+        assert any("oletools" in note for note in result["notes"])
+
+    def test_benign_pdf_is_not_malicious(self, tmp_path):
+        """A plain PDF has no indicators and is not malicious."""
+        pdf = _write(
+            tmp_path / "ok.pdf", b"%PDF-1.7\n1 0 obj<</Type /Catalog>>endobj\n%%EOF"
+        )
+        result = DocumentAnalyzer().analyze(pdf)
+        assert result["malicious"] is False
+
+    def test_malicious_panel_is_labelled(self, tmp_path):
+        """The finding panel marks a malicious document, not a mere hint."""
+        pdf = _write(
+            tmp_path / "l.pdf",
+            b"%PDF-1.7\n1 0 obj<</OpenAction 2 0 R>>endobj\n"
+            b"2 0 obj<</S /Launch /Win <</F (cmd.exe)>>>>endobj\n%%EOF",
+        )
+        analyzer = DocumentAnalyzer()
+        panels = analyzer.finding_panels(analyzer.analyze(pdf))
+        assert "MALICIOUS" in panels[0][0]
+        assert "cmd.exe" in panels[0][0]

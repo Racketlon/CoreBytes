@@ -198,6 +198,10 @@ before the release.
 - **Patch**: `SandboxResult.honeypots_planted` records the decoy count (`-1` means no trace and no detector). Both sandboxes fill it; a traced run with zero decoys gets a visible warning, and the background log records the count.
 - **Status**: **PATCHED**
 
+- **Vulnerability**: Detection gap for malicious documents. A non-PE/ELF file (PDF/Office/OLE/RTF) was inspected for structural hints only, and those hints never move a verdict (§2.5). A weaponised document — a VBA macro spawning `powershell -enc …` via `WScript.Shell`, a `DDEAUTO` field running `cmd.exe`, or a PDF `/Launch` action — therefore produced "You may run this file" from static analysis, and on a host that cannot detonate it there was no later behavioural stage to catch it.
+- **Patch**: The document analyzer now decompiles VBA with **oletools** (`olevba`) and scans the decompiled macro source, DDE fields and PDF launch/JS actions for a tuned set of execution indicators (`DOCUMENT_EXECUTION_INDICATORS`). A hit in *actionable context* — never a mere "has a macro" — sets a trusted `__document_verdict__` marker (a dict element the sample cannot forge, mirroring the YARA marker), which `required_verdict` treats as a hard signal on the same tier as a YARA hit. Each format applies an actionable-context gate (a PDF must also carry a launch/JS action; an RTF an embedded object) so a document merely *mentioning* a tool in prose is not flagged, keeping false positives near zero. §2.5 was refined to name this narrow high-confidence exception alongside YARA. Validated end-to-end on lab samples (PDF `/Launch`+`cmd.exe`, `DDEAUTO`+`powershell`) and unit-tested for the oletools macro path. Regression tests `test_document_execution_indicator_blocks`, `TestExecutionIndicators`.
+- **Status**: **PATCHED**
+
 ---
 
 ## 5. CLI & Management (cross-platform)

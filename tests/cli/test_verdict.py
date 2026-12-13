@@ -157,7 +157,10 @@ class TestRequiredVerdict:
         suspicious-looking PDF must still verdict "You may run this file" —
         only observed behaviour or network reputation yields "do not run".
         """
-        from corebytes.config.constants import STATIC_YARA_MARKER_KEY
+        from corebytes.config.constants import (
+            STATIC_DOCUMENT_MARKER_KEY,
+            STATIC_YARA_MARKER_KEY,
+        )
 
         clean_marker = {
             STATIC_YARA_MARKER_KEY: {
@@ -165,6 +168,11 @@ class TestRequiredVerdict:
                 "threat_level": "CLEAN",
                 "matched_rules": [],
             }
+        }
+        # A document with structural hints but no execution indicator: the
+        # document marker is clean, so the verdict must stay "may run".
+        clean_doc_marker = {
+            STATIC_DOCUMENT_MARKER_KEY: {"is_malicious": False, "indicators": []}
         }
         doc_panel = [
             "Document: PDF [structural hints - context only, not a verdict]:\n"
@@ -176,8 +184,43 @@ class TestRequiredVerdict:
             "domains=['evil.example'], ips=[], ports=[])"
         ]
         assert (
-            required_verdict(None, None, [clean_marker, doc_panel])
+            required_verdict(None, None, [clean_marker, clean_doc_marker, doc_panel])
             == "You may run this file."
+        )
+
+    def test_document_execution_indicator_blocks(self):
+        """
+        The narrow high-confidence exception: when the document marker reports a
+        true execution indicator (powershell/cmd/WScript.Shell in a decompiled
+        macro, a DDE field or a PDF launch/JS action), the verdict moves to
+        "do not run" — the same tier as a YARA hit — even with a clean YARA
+        marker and no VT/HA/sandbox hit.
+        """
+        from corebytes.config.constants import (
+            STATIC_DOCUMENT_MARKER_KEY,
+            STATIC_YARA_MARKER_KEY,
+        )
+
+        clean_yara = {
+            STATIC_YARA_MARKER_KEY: {
+                "is_malicious": False,
+                "threat_level": "CLEAN",
+                "matched_rules": [],
+            }
+        }
+        mal_doc_marker = {
+            STATIC_DOCUMENT_MARKER_KEY: {
+                "is_malicious": True,
+                "indicators": ["powershell", "wscript.shell"],
+            }
+        }
+        doc_panel = [
+            "Document: Office Open XML (docx/xlsx/pptx) "
+            "[MALICIOUS - execution indicators in actionable context]"
+        ]
+        assert (
+            required_verdict(None, None, [clean_yara, mal_doc_marker, doc_panel])
+            == "I suggest not to run this file."
         )
 
     def test_maldoc_yara_match_still_blocks(self):

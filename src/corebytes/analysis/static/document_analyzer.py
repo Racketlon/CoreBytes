@@ -7,19 +7,27 @@ auto-run actions, embedded JavaScript, launch actions, VBA macros, DDE fields,
 remote-template links and embedded OLE objects, plus any URLs/domains carried
 in the file.
 
-Everything this module reports is a **hint**, never a verdict (CLAUDE.md §2.5).
-A macro or an ``/OpenAction`` is shown to the user and gives a later detonation
-its context, exactly like an embedded endpoint — it does not, on its own, make a
-file "malicious". The verdict still comes only from a YARA / VirusTotal / Hybrid
-Analysis hit or an observed sandbox behaviour. YARA keeps scanning the document's
-raw bytes upstream, so a real maldoc signature still moves the verdict through
-the engine's trusted YARA marker; this module only adds the structural context
-around it.
+Most of what this module reports is a **hint**, never a verdict (CLAUDE.md
+§2.5): a macro or an ``/OpenAction`` is shown to the user and gives a later
+detonation its context, exactly like an embedded endpoint — it does not, on its
+own, make a file "malicious".
 
-The slice is deliberately dependency-free: PDF is scanned pdfid-style over the
-raw bytes, OOXML through the stdlib ``zipfile``, and OLE/RTF through a marker
-scan. Deep VBA p-code decompilation (oletools) is a planned, opt-in extension;
-until then a legacy-OLE macro signal is reported as low-confidence.
+There is one narrow, high-confidence exception, the same tier as a YARA hit: a
+document **execution indicator**. When a decompiled VBA macro, a DDE field, or a
+PDF launch/JS action carries a command/shell/script-runner token that never
+appears in benign documents (``powershell``, ``cmd.exe``, ``WScript.Shell``,
+``mshta`` …), the analyzer reports the file as malicious. The engine turns that
+into the trusted document marker and the verdict reads it like a YARA verdict.
+The indicator set lives in ``configs.py`` (``DOCUMENT_EXECUTION_INDICATORS``),
+and each format applies an actionable-context gate so that a document merely
+*mentioning* a tool name — with no macro, DDE or launch action — is not flagged.
+
+Office/OLE macros are decompiled with **oletools** (``olevba``) when it is
+installed, which decompresses real VBA so an execution string hidden in a
+compressed macro stream is still seen; if oletools is missing the module
+degrades to a raw marker scan and records a note. PDF is scanned pdfid-style
+over the raw bytes plus best-effort Flate-decoded streams, OOXML through the
+stdlib ``zipfile``, and RTF through a marker scan.
 
 Usage:
     analyzer = DocumentAnalyzer()
@@ -34,11 +42,13 @@ from pathlib import Path
 
 from corebytes.analysis.static.ioc_extractor import IOCExtractor, IOCResult
 from corebytes.config.configs import (
+    DOCUMENT_EXECUTION_INDICATORS,
     DOCUMENT_MAX_SCAN_BYTES,
     OLE_VBA_MARKERS,
     OOXML_DDE_MARKERS,
     OOXML_EXTERNAL_TARGET_MODE,
     OOXML_MACRO_MEMBER,
+    PDF_EXECUTION_ACTION_TOKENS,
     PDF_HIGH_INTEREST_TOKENS,
     PDF_SUSPICIOUS_TOKENS,
     RTF_OBJECT_MARKERS,
@@ -163,14 +173,85 @@ class DocumentAnalyzer:
             "ole": self._analyze_ole,
             "rtf": self._analyze_rtf,
         }
-        features, iocs, notes = dispatch[fmt](file_path)
+        features, iocs, notes, indicators = dispatch[fmt](file_path)
+        # A document is malicious only on a high-confidence execution indicator
+        # found in actionable context (the per-format analyzers apply the gate
+        # before returning any). Structural hints alone never set this (§2.5).
         return {
             "format": fmt,
             "label": _FORMAT_LABELS[fmt],
             "features": features,
             "iocs": iocs,
             "notes": notes,
+            "indicators": indicators,
+            "malicious": bool(indicators),
         }
+
+    @staticmethod
+    def _scan_execution_indicators(text: bytes) -> list[str]:
+        """
+        Return the execution indicators present in a block of document text.
+
+        Matches :data:`DOCUMENT_EXECUTION_INDICATORS` case-insensitively as
+        substrings. The caller decides whether the text is actionable context
+        (a decompiled macro, a DDE field, a launch/JS action) before trusting a
+        hit, so a benign mention is not enough on its own.
+
+        Args:
+            text (bytes): The text to scan (macro source, decoded stream, ...).
+
+        Returns:
+            list[str]: The matched indicators, in declaration order, no repeats.
+
+        """
+        lowered = text.lower()
+        found: list[str] = []
+        for indicator in DOCUMENT_EXECUTION_INDICATORS:
+            if indicator.encode("latin-1") in lowered and indicator not in found:
+                found.append(indicator)
+        return found
+
+    def _macro_execution_indicators(self, file_path: Path) -> tuple[list[str], str]:
+        """
+        Decompile VBA macros with oletools and scan the source for indicators.
+
+        oletools' ``olevba`` decompresses the real macro source from an Office
+        or legacy-OLE file, so an execution string hidden inside a compressed
+        VBA stream — which a raw byte scan cannot see — is still found. When
+        oletools is not installed the method returns no indicators and a note,
+        so the scanner degrades safely instead of crashing or pretending the
+        document is clean.
+
+        Args:
+            file_path (Path): Path to the Office/OLE document.
+
+        Returns:
+            tuple[list[str], str]: The matched execution indicators and a note
+            (empty when oletools ran; a degradation note when it is missing or
+            failed).
+
+        """
+        try:
+            from oletools.olevba import VBA_Parser
+        except ImportError:
+            return [], (
+                "oletools is not installed; macros were not decompiled, so an "
+                "execution string hidden in a compressed macro may be missed"
+            )
+        source = bytearray()
+        parser = None
+        try:
+            parser = VBA_Parser(str(file_path))
+            if parser.detect_vba_macros():
+                for _fname, _stream, _vba_name, vba_code in parser.extract_macros():
+                    if vba_code and len(source) < DOCUMENT_MAX_SCAN_BYTES:
+                        source += vba_code.encode("latin-1", "replace")
+        except Exception as exc:  # olevba raises many parse-specific errors
+            return [], f"macro decompilation failed: {exc}"
+        finally:
+            if parser is not None:
+                parser.close()
+        return self._scan_execution_indicators(bytes(source)), ""
 
     def _read_capped(self, file_path: Path) -> bytes:
         """
@@ -194,7 +275,7 @@ class DocumentAnalyzer:
 
     def _analyze_pdf(
         self, file_path: Path
-    ) -> tuple[list[tuple[str, str]], IOCResult, list[str]]:
+    ) -> tuple[list[tuple[str, str]], IOCResult, list[str], list[str]]:
         """
         Scan a PDF for suspicious name tokens and carried IoCs (pdfid-style).
 
@@ -208,7 +289,7 @@ class DocumentAnalyzer:
             file_path (Path): Path to the PDF.
 
         Returns:
-            tuple: ``(features, iocs, notes)``.
+            tuple: ``(features, iocs, notes, indicators)``.
 
         """
         data = self._read_capped(file_path)
@@ -224,6 +305,17 @@ class DocumentAnalyzer:
         text += self._flate_decoded_streams(data)
         iocs = self.ioc_extractor.extract(bytes(text), structural=False)
 
+        # Execution indicators flip a PDF to malicious only when the PDF also
+        # carries a launch/JS/auto-exec action: that pairing does not occur in
+        # a benign document, whereas a PDF that merely mentions "powershell" in
+        # its body text has no such action and stays a non-finding.
+        indicators: list[str] = []
+        has_action = any(
+            token.encode("latin-1") in data for token in PDF_EXECUTION_ACTION_TOKENS
+        )
+        if has_action:
+            indicators = self._scan_execution_indicators(bytes(text))
+
         notes: list[str] = []
         if b"/ObjStm" in data:
             # Object streams can hold names/content this raw scan cannot see;
@@ -237,7 +329,7 @@ class DocumentAnalyzer:
                 f"only the first {DOCUMENT_MAX_SCAN_BYTES // (1024 * 1024)} "
                 "MiB were scanned"
             )
-        return features, iocs, notes
+        return features, iocs, notes, indicators
 
     @staticmethod
     def _flate_decoded_streams(data: bytes) -> bytes:
@@ -282,7 +374,7 @@ class DocumentAnalyzer:
 
     def _analyze_ooxml(
         self, file_path: Path
-    ) -> tuple[list[tuple[str, str]], IOCResult, list[str]]:
+    ) -> tuple[list[tuple[str, str]], IOCResult, list[str], list[str]]:
         """
         Inspect an OOXML package for macros, DDE, remote links and IoCs.
 
@@ -290,19 +382,22 @@ class DocumentAnalyzer:
             file_path (Path): Path to the docx/xlsx/pptx.
 
         Returns:
-            tuple: ``(features, iocs, notes)``.
+            tuple: ``(features, iocs, notes, indicators)``.
 
         """
         features: list[tuple[str, str]] = []
         notes: list[str] = []
         text = bytearray()
         external_targets: list[str] = []
+        has_macros = False
+        has_dde = False
         try:
             with zipfile.ZipFile(file_path) as zf:
                 names = zf.namelist()
                 # A vbaProject.bin member anywhere == the package carries VBA
                 # macros; this is the unambiguous macro signal.
                 if any(n.endswith(OOXML_MACRO_MEMBER) for n in names):
+                    has_macros = True
                     features.append(("VBA macros", "the document carries VBA macros"))
                 if any(
                     n.startswith(("word/embeddings/", "xl/embeddings/")) for n in names
@@ -325,6 +420,7 @@ class DocumentAnalyzer:
                     ):
                         external_targets.extend(self._external_targets(part))
                     if any(m.encode("utf-8") in part for m in OOXML_DDE_MARKERS):
+                        has_dde = True
                         feat = ("DDE field", "DDE field (can run external commands)")
                         if feat not in features:
                             features.append(feat)
@@ -335,7 +431,23 @@ class DocumentAnalyzer:
             shown = ", ".join(sorted(set(external_targets))[:5])
             features.append(("remote link", f"references external target(s): {shown}"))
         iocs = self.ioc_extractor.extract(bytes(text), structural=False)
-        return features, iocs, notes
+
+        # Execution indicators come from two actionable contexts: the
+        # decompiled VBA macro source (via oletools), and a DDE field command
+        # line. Both are places a benign document does not carry powershell /
+        # cmd.exe, so an indicator there flips the document to malicious; the
+        # plain document body is never scanned for indicators.
+        indicators: list[str] = []
+        if has_macros:
+            macro_indicators, macro_note = self._macro_execution_indicators(file_path)
+            indicators.extend(macro_indicators)
+            if macro_note:
+                notes.append(macro_note)
+        if has_dde:
+            for indicator in self._scan_execution_indicators(bytes(text)):
+                if indicator not in indicators:
+                    indicators.append(indicator)
+        return features, iocs, notes, indicators
 
     @staticmethod
     def _external_targets(rels_xml: bytes) -> list[str]:
@@ -367,55 +479,70 @@ class DocumentAnalyzer:
 
     def _analyze_ole(
         self, file_path: Path
-    ) -> tuple[list[tuple[str, str]], IOCResult, list[str]]:
+    ) -> tuple[list[tuple[str, str]], IOCResult, list[str], list[str]]:
         """
-        Scan a legacy OLE compound document for macro markers and IoCs.
+        Scan a legacy OLE compound document for macros, execution IoCs and IoCs.
 
-        Without an OLE parser (oletools is a planned extension) this is a raw
-        marker scan: it can say a document *appears to* carry VBA macros, but
-        not decompile them, so the signal is reported as low-confidence.
+        Macros are decompiled with oletools (``olevba``) when it is installed,
+        so an execution string inside a compressed VBA stream is found and the
+        document is flagged malicious on it. Without oletools the method falls
+        back to a raw marker scan (macro *presence* as a low-confidence hint)
+        and records a degradation note.
 
         Args:
             file_path (Path): Path to the doc/xls/ppt.
 
         Returns:
-            tuple: ``(features, iocs, notes)``.
+            tuple: ``(features, iocs, notes, indicators)``.
 
         """
         data = self._read_capped(file_path)
         features: list[tuple[str, str]] = []
-        if any(marker in data for marker in OLE_VBA_MARKERS):
-            features.append(
-                ("VBA macros", "appears to carry VBA macros (low confidence)")
-            )
-        notes = [
-            "legacy OLE is scanned by markers only; deep macro analysis "
-            "(oletools) is not yet enabled"
-        ]
+        notes: list[str] = []
+        indicators: list[str] = []
+        macro_indicators, macro_note = self._macro_execution_indicators(file_path)
+        if macro_note:
+            # oletools missing or failed: fall back to the raw marker scan so we
+            # still surface *possible* macros, but say the confidence is low.
+            if any(marker in data for marker in OLE_VBA_MARKERS):
+                features.append(
+                    ("VBA macros", "appears to carry VBA macros (low confidence)")
+                )
+            notes.append(macro_note)
+        else:
+            indicators.extend(macro_indicators)
+            if any(marker in data for marker in OLE_VBA_MARKERS) or macro_indicators:
+                features.append(("VBA macros", "the document carries VBA macros"))
         iocs = self.ioc_extractor.extract(data, structural=False)
-        return features, iocs, notes
+        return features, iocs, notes, indicators
 
     def _analyze_rtf(
         self, file_path: Path
-    ) -> tuple[list[tuple[str, str]], IOCResult, list[str]]:
+    ) -> tuple[list[tuple[str, str]], IOCResult, list[str], list[str]]:
         """
-        Scan an RTF for embedded-object markers and IoCs.
+        Scan an RTF for embedded-object markers, execution indicators and IoCs.
 
         Args:
             file_path (Path): Path to the RTF.
 
         Returns:
-            tuple: ``(features, iocs, notes)``.
+            tuple: ``(features, iocs, notes, indicators)``.
 
         """
         data = self._read_capped(file_path)
         features: list[tuple[str, str]] = []
         lowered = data.lower()
+        has_object = False
         for marker in RTF_OBJECT_MARKERS:
             if marker.encode("latin-1") in lowered:
+                has_object = True
                 features.append((marker, "embedded OLE object (classic maldoc vector)"))
         iocs = self.ioc_extractor.extract(data, structural=False)
-        return features, iocs, []
+        # An execution indicator flips an RTF to malicious only when it also
+        # carries an embedded object - the classic RTF maldoc shape - so prose
+        # that merely names a tool is not flagged.
+        indicators = self._scan_execution_indicators(data) if has_object else []
+        return features, iocs, [], indicators
 
     def finding_panels(self, result: dict) -> list[list[str]]:
         """
@@ -438,22 +565,30 @@ class DocumentAnalyzer:
             return []
         features = result["features"]
         iocs = result["iocs"]
+        indicators = result.get("indicators") or []
         high = any(marker in PDF_HIGH_INTEREST_TOKENS for marker, _ in features) or any(
             marker in ("VBA macros", "DDE field", "remote link", "embedded object")
             for marker, _ in features
         )
         heading = f"Document: {result['label']}"
-        if high:
+        # An execution indicator is a verdict-moving signal, not a mere hint, so
+        # the heading says so; structural-only findings stay labelled as context.
+        if result.get("malicious"):
+            heading += " [MALICIOUS — execution indicators in actionable context]"
+        elif high:
             heading += " [structural hints — context only, not a verdict]"
         feature_lines = (
             "\n".join(f"  - {marker}: {reason}" for marker, reason in features)
             or "  - no suspicious structural features seen"
         )
+        indicator_line = (
+            "\nExecution indicators: " + ", ".join(indicators) if indicators else ""
+        )
         notes = result.get("notes") or []
         note_line = ("\nNotes: " + "; ".join(notes)) if notes else ""
         panel = (
             f"{heading}:\n"
-            f"Suspicious features:\n{feature_lines}\n"
+            f"Suspicious features:\n{feature_lines}{indicator_line}\n"
             f"IoC: {iocs}{note_line}"
         )
         return [[panel]]

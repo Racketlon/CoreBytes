@@ -5,7 +5,7 @@
 **Interactive malware analysis — static decoding, local sandbox detonation and grounded AI verdicts.**
 
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-v1.1.0-brightgreen.svg)](https://github.com/Racketlon/CoreBytes/releases)
+[![Version](https://img.shields.io/badge/version-v1.2.0-brightgreen.svg)](https://github.com/Racketlon/CoreBytes/releases)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](pyproject.toml)
 [![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20Windows-lightgrey.svg)](#install)
 [![Tests](https://img.shields.io/badge/tests-580%20passed-brightgreen.svg)](docs/testing.md)
@@ -43,7 +43,7 @@ immediately visible in the other through `~/.corebytes`.
 | | Feature | What it gives you |
 |---|---|---|
 | 🧪 | **Static engine** | OS detection, entropy scoring, YARA rules, a three-decoder pipeline and IOC extraction (IPs, URLs, domains, ports, socket structures, DLLs, APIs, paths, commands) |
-| 📄 | **Document inspection** | PDF, Office (docx/xlsx/pptx), legacy OLE and RTF scanned for auto-actions, embedded JavaScript, VBA macros, DDE fields, remote-template links and embedded objects — structural *hints*, never a stand-alone verdict |
+| 📄 | **Document inspection** | PDF, Office (docx/xlsx/pptx), legacy OLE and RTF scanned for auto-actions, JavaScript, VBA macros (decompiled with oletools), DDE fields, remote-template links and embedded objects. Structural findings are *hints*; an **execution indicator** (powershell, cmd.exe, WScript.Shell … in a macro, DDE field or launch action) flags the document malicious, the same tier as a YARA hit |
 | 🌐 | **Reputation** | VirusTotal hash lookup and optional Hybrid Analysis submission |
 | 🛡️ | **Local sandbox** | Namespaces, read-only view, fake identity, seccomp denylist, cgroup caps and a syscall monitor that stops the sample the moment it misbehaves |
 | 🎣 | **Behaviour evidence** | Honeypot decoys and signal tables; printed output is shown but never trusted as evidence |
@@ -114,6 +114,9 @@ uv run python -m corebytes.gui.main   # or: uv run corebytes-gui
 
 ```bash
 uv run corebytes sample.elf                     # analyse a file
+uv run corebytes report.pdf                     # inspect a document (static-only)
+uv run corebytes sample.elf --no-cache          # ignore the cache, re-analyse
+uv run corebytes --version                       # print the version and exit
 uv run corebytes --background chrome            # detached sandbox run
 uv run corebytes --ps                           # list instances
 uv run corebytes --check chrome                 # status and evidence
@@ -121,6 +124,13 @@ uv run corebytes --policies                     # per-app policies
 uv run corebytes --cached                       # shared analysis cache
 uv run corebytes --setup                        # API keys
 ```
+
+CoreBytes options work before or after the file path; anything after a `--`
+separator is passed to the sample itself. A file the host cannot natively
+execute — a document, or a binary built for the other OS — is still inspected
+statically (and via OSINT and the cloud sandbox); it is simply not detonated
+here. Structural findings stay hints, but a document execution indicator
+(powershell/cmd in a macro, DDE field or launch action) flags it malicious.
 
 There is deliberately **no auto-yes flag**: every detonation shows the resolved
 policy and waits for a human decision. See the

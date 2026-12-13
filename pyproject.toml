@@ -1,6 +1,6 @@
 [project]
 name = "corebytes"
-version = "1.1.0"
+version = "1.2.0"
 description = "Interactive malware analysis with a local sandbox and grounded AI verdicts"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -41,6 +41,7 @@ cli = [
 ]
 analysis = [
   "lief>=0.17.6",
+  "oletools>=0.60.2",
   "pefile>=2024.8.26",
   "python-magic>=0.4.27",
   "unicorn>=2.1.4",
@@ -80,6 +81,7 @@ dev = [
 # this list in step with the ``analysis`` extra above.
 runtime = [
     "lief>=0.17.6",
+    "oletools>=0.60.2",
     "pefile>=2024.8.26",
     "python-magic>=0.4.27",
     "unicorn>=2.1.4",

@@ -71,11 +71,19 @@ DROP_ADMIN_RIGHTS = False
 # VM showed exactly these three image families plus a stale pid in
 # every ongoing tick). The "box is empty again" oracle therefore
 # filters by image name: only pid entries whose process image is not
-# bookkeeping count as the sample itself. (A sample literally named
-# Start.exe or Sandboxie*.exe would be invisible to the oracle - part
-# of the benchmark sample set's naming contract, documented in the
-# handler's docs.)
-SANDBOXIE_INFRA_IMAGES = ("start.exe", "sandboxie")
+# bookkeeping count as the sample itself.
+#
+# The match is on the exact image basename (the launcher) and the
+# "Sandboxie*" service prefix - NOT a substring anywhere in the name.
+# A substring test treated a sample named "restart.exe" or
+# "sandboxie_report.exe" as infrastructure, so it vanished from the
+# sample-only list and the box read "empty" while the sample was still
+# running - the run ended early and unwatched (finding #8). (A sample
+# named literally "start.exe", or "Sandboxie..." like the real services,
+# is still invisible to the oracle - the documented naming contract - but
+# that is a far smaller surface than any name merely containing them.)
+SANDBOXIE_INFRA_EXACT = ("start.exe",)
+SANDBOXIE_INFRA_PREFIXES = ("sandboxie",)
 
 # tasklist, not Get-CimInstance: a native one-liner, no PowerShell
 # bootstrap cost, and one call answers the whole pid-to-image map the
@@ -306,8 +314,11 @@ def ensure_box(
             if span is not None:
                 start, end = span
                 body = text[start:end]
-                current = [ln for ln in body.splitlines()
-                           if ln.startswith(("OpenFilePath=", "ReadFilePath="))]
+                current = [
+                    ln
+                    for ln in body.splitlines()
+                    if ln.startswith(("OpenFilePath=", "ReadFilePath="))
+                ]
                 if current != [wanted]:
                     for line in current:
                         body = body.replace(line + "\n", "")
@@ -342,7 +353,9 @@ def ensure_box(
             # then denies execution of any sample in it (code 5), even with a
             # read grant. Verified in the VM.
             home = Path.home()
-            parent = Path(sample_path).resolve().parent if sample_path is not None else None
+            parent = (
+                Path(sample_path).resolve().parent if sample_path is not None else None
+            )
             for relative in SANDBOXIE_CLOSED_PROFILE_PATHS:
                 folder = home / relative
                 # Never close the sample's own parent: Sandboxie refuses to
@@ -353,7 +366,11 @@ def ensure_box(
                     continue
                 lines.append(f"ClosedFilePath={folder}")
             # Extra hardening: non-profile system locations.
-            for extra in ("C:\\ProgramData", "C:\\Program Files", "C:\\Program Files (x86)"):
+            for extra in (
+                "C:\\ProgramData",
+                "C:\\Program Files",
+                "C:\\Program Files (x86)",
+            ):
                 lines.append(f"ClosedFilePath={extra}")
             if sample_path is not None:
                 lines.append(f"ReadFilePath={parent}")
@@ -558,7 +575,7 @@ def list_box_pids(
             # /listpids regularly lists pids that are already gone; a
             # pid with no live image cannot be the sample either way.
             continue
-        if any(marker in image for marker in SANDBOXIE_INFRA_IMAGES):
+        if image in SANDBOXIE_INFRA_EXACT or image.startswith(SANDBOXIE_INFRA_PREFIXES):
             continue
         filtered.append(pid)
     return filtered

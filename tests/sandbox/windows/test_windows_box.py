@@ -450,6 +450,41 @@ class TestCommand:
         # - pid 6000 is long gone, it has no live image.
         assert box.list_box_pids("cb", start, sample_only=True) == [4000]
 
+    def test_sample_named_like_infra_is_not_hidden(self, monkeypatch, tmp_path):
+        """
+        Finding #8: a sample whose image merely CONTAINS 'start.exe' or
+        'sandboxie' (e.g. restart.exe, my_sandboxie.exe) must still count as
+        the sample - only an exact 'start.exe' or a 'Sandboxie*' prefix is
+        infrastructure. Otherwise the box reads empty while the sample runs.
+        """
+        monkeypatch.setattr(
+            box, "find_start_exe", lambda candidates=None: tmp_path / "Start.exe"
+        )
+        answers = {
+            "/listpids": b"4\n3000\n4000\n5000\n",
+            "tasklist": b'"restart.exe","4000","\r\n"'
+            b'"my_sandboxie.exe","5000","\r\n"'
+            b'"Start.exe","3000","\r\n"',
+        }
+
+        def fake_run(command, *args, **kwargs):
+            payload = (
+                answers["tasklist"]
+                if command[0] == "tasklist"
+                else answers["/listpids"]
+            )
+            return type(
+                "Completed",
+                (),
+                {"returncode": 0, "stdout": payload, "stderr": b""},
+            )
+
+        monkeypatch.setattr(std_subprocess, "run", fake_run)
+        start = tmp_path / "Start.exe"
+        # The real launcher (3000) is dropped; both infra-lookalike samples
+        # (restart.exe, my_sandboxie.exe) survive the filter.
+        assert box.list_box_pids("cb", start, sample_only=True) == [4000, 5000]
+
     def test_sample_only_falls_back_to_the_raw_list_without_tasklist(
         self, monkeypatch, tmp_path
     ):

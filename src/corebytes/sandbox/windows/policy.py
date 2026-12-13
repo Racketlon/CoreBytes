@@ -37,6 +37,7 @@ from corebytes.sandbox.policy import (
     PolicyError,
     _toml_string,
     companion_policy_path,
+    is_policy_trusted,
     read_policy_toml,
     save_policy_staged,
 )
@@ -361,4 +362,12 @@ def resolve_policy(file_path: Path, config_folder: Path | None = None) -> Policy
     candidate = companion_policy_path(file_path, config_folder)
     if candidate is None:
         return detonate_policy(file_path)
-    return load_policy(candidate)
+    policy = load_policy(candidate)
+    if not is_policy_trusted(file_path, config_folder):
+        # Security boundary (§2.1/§2.8): without an explicit human
+        # .trusted marker a sample must not pick its own confinement by
+        # supplying a companion TOML. Fall back to the hard detonate
+        # default. (Previously the Windows resolver applied the companion
+        # verbatim - the "trusted marker written but not enforced" gap.)
+        return detonate_policy(file_path)
+    return policy

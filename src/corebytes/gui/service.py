@@ -947,7 +947,13 @@ def resolve_auto_policy(file_path: Path, intent: str | None):
         return module.resolve_policy(file_path)
     companion = Path(SANDBOX_CONFIG_FOLDER) / f"{Path(file_path).stem}.toml"
     if companion.is_file():
-        return module.load_policy(companion)
+        # Security boundary (§2.1): a companion TOML must pass through the
+        # platform resolver, which clamps it to the hard detonate policy
+        # unless the user wrote an explicit .trusted marker. Calling
+        # load_policy() here applied the sample's own network/seccomp
+        # settings verbatim, letting an untrusted file choose its own
+        # confinement.
+        return module.resolve_policy(file_path, SANDBOX_CONFIG_FOLDER)
     return module.default_policy(intent)
 
 

@@ -138,6 +138,10 @@ before the release.
 - **Patch**: `resolve_policy()` clamps companion policies for analysis to `detonate`, `network=none`, `home_mode=tmpfs`, `seccomp=denylist`, `no_new_userns=True` and the detonate limits; trusted backend tools must opt in with `trusted=True`.
 - **Status**: **PATCHED**
 
+- **Vulnerability**: Trust clamp bypassed by two resolvers. `resolve_policy()` clamps an untrusted companion to the hard detonate default, but two paths skipped it. The GUI's `resolve_auto_policy()` called `load_policy()` on the companion directly, so the confirmation dialog and the worker applied the sample's own `network=host` / `seccomp=off` verbatim. The Windows `resolve_policy()` returned the companion unclamped (the "`.trusted` marker written but not enforced at run time" gap), so a Windows sample could pick its own confinement. Either way an untrusted file chose its own policy by supplying a companion TOML.
+- **Patch**: `resolve_auto_policy()` now routes a companion through the platform `resolve_policy()` with the shared config folder; the Windows `resolve_policy()` falls back to `detonate_policy()` unless an explicit `.trusted` marker is present, so the Windows marker is now enforced at run time exactly like Linux. Regression test `test_resolve_auto_policy_clamps_untrusted_companion` asserts the GUI auto-policy clamps an untrusted companion to `detonate` / `network=none` and keeps `network=host` only after the user writes the marker.
+- **Status**: **PATCHED**
+
 ---
 
 **Verdict**: All findings are patched. Rebuild the standalone binary and re-run the PoCs before release.

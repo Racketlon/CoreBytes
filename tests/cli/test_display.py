@@ -111,7 +111,9 @@ class TestShowPolicy:
         (config / "python.toml").write_text(
             'name = "python-backend"\nintent = "app"\n' 'fs_read = ["/var/www/html"]\n'
         )
-        (config / "python.trusted").write_text("trusted by user configuration\n")
+        from corebytes.sandbox.policy import mark_policy_trusted
+
+        mark_policy_trusted(sample, config)
         monkeypatch.setattr("corebytes.sandbox.policy.SANDBOX_CONFIG_FOLDER", config)
         buffer = capture(display)
         show(sample)

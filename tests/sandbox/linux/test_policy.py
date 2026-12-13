@@ -200,7 +200,9 @@ class TestResolvePolicy:
             'name = "python-backend"\nintent = "app"\n'
             'fs_read = ["/var/www/html"]\nfs_write = ["/var/www/html/uploads"]\n'
         )
-        (config / "python.trusted").write_text("trusted by user configuration\n")
+        from corebytes.sandbox.policy import mark_policy_trusted
+
+        mark_policy_trusted(sample, config)
         policy = resolve_policy(sample, config)
         assert policy.name == "python-backend"
         assert policy.fs_read == ["/var/www/html"]

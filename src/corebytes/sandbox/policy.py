@@ -20,6 +20,7 @@ the same on both platforms (intents, home modes, TOML skeleton, unknown-
 key rejection, companion-file lookup, staged save) lives here once.
 """
 
+import hashlib
 import tomllib
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -202,9 +203,36 @@ def read_policy_toml(path: Path, known_keys: Iterable[str]) -> dict:
 TRUSTED_MARKER_SUFFIX = ".trusted"
 
 
+def _file_sha256(file_path: Path) -> str | None:
+    """
+    Return the SHA256 of a file's contents, or None if it cannot be read.
+
+    Used to bind a trust marker to the exact bytes the user approved.
+    Returning None on any error means trust fails closed (§2.8): an
+    unreadable or missing file is never treated as trusted.
+
+    Args:
+        file_path (Path): The file to hash.
+
+    Returns:
+        str | None: Lower-case hex digest, or None on any I/O error.
+
+    """
+    try:
+        with open(file_path, "rb", buffering=0) as handle:
+            return hashlib.file_digest(handle, "sha256").hexdigest()
+    except OSError:
+        return None
+
+
 def mark_policy_trusted(file_path: Path, config_folder: Path | None = None) -> Path:
     """
     Record that the user explicitly configured a policy for this file.
+
+    The marker stores the SHA256 of the approved file's contents, so trust
+    is bound to the exact bytes the user saw - not merely to the file name.
+    A different file that happens to share the stem (e.g. a later download
+    named the same) does not inherit the approval.
 
     Args:
         file_path (Path): The file the policy belongs to.
@@ -217,24 +245,52 @@ def mark_policy_trusted(file_path: Path, config_folder: Path | None = None) -> P
     folder = Path(config_folder) if config_folder else SANDBOX_CONFIG_FOLDER
     folder.mkdir(parents=True, exist_ok=True)
     marker = folder / f"{Path(file_path).stem}{TRUSTED_MARKER_SUFFIX}"
-    marker.write_text("trusted by user configuration\n", encoding="utf-8")
+    digest = _file_sha256(file_path)
+    body = "trusted by user configuration\n"
+    if digest is not None:
+        body += f"sha256={digest}\n"
+    marker.write_text(body, encoding="utf-8")
     return marker
 
 
 def is_policy_trusted(file_path: Path, config_folder: Path | None = None) -> bool:
     """
-    Check whether the user explicitly trusted a file's companion policy.
+    Check whether the user explicitly trusted *this exact file*.
+
+    The marker is bound to the approved file's content hash. Trust holds
+    only when the marker exists, records a hash, and that hash matches the
+    file being checked right now. A marker with no hash (written by an
+    older build), an unreadable file, or any mismatch fails closed (§2.8):
+    the file is treated as untrusted and clamped to detonate. The user can
+    re-approve the file to refresh the marker.
 
     Args:
         file_path (Path): The file to check.
         config_folder (Path | None): Policies folder; defaults to the user's.
 
     Returns:
-        bool: True when the marker written by the editor exists.
+        bool: True only when the marker binds to this file's current bytes.
 
     """
     folder = Path(config_folder) if config_folder else SANDBOX_CONFIG_FOLDER
-    return (folder / f"{Path(file_path).stem}{TRUSTED_MARKER_SUFFIX}").exists()
+    marker = folder / f"{Path(file_path).stem}{TRUSTED_MARKER_SUFFIX}"
+    try:
+        lines = marker.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    stored = next(
+        (
+            line[len("sha256=") :].strip()
+            for line in lines
+            if line.startswith("sha256=")
+        ),
+        None,
+    )
+    if not stored:
+        # Legacy marker without a bound hash: cannot be verified, so it
+        # does not grant trust. Re-saving the policy writes a bound marker.
+        return False
+    return stored == _file_sha256(file_path)
 
 
 def companion_policy_path(

@@ -56,6 +56,46 @@ class TestInstanceRegistryGuards:
         monkeypatch.setattr("corebytes.sandbox.background.Path", fake_worker_path)
         assert is_corebytes_worker(4242) is True
 
+    def test_worker_refuses_a_blocked_sample(self, tmp_path, monkeypatch):
+        """
+        Finding #11: the detached worker is a non-interactive entry point, so
+        it must enforce the standing block itself. A file whose bytes carry a
+        malicious verdict is refused before the sandbox is ever built.
+        """
+        from corebytes.core import analysis_cache as ac
+        from corebytes.sandbox.background import run_worker
+
+        sample = tmp_path / "service_sync"
+        sample.write_bytes(b"a sample already identified as malicious\n")
+        digest, _ = ac.hash_file(sample)
+
+        store = ac.AnalysisCache(tmp_path / "cache.json")
+        store.put(digest, {"blocked": True, "file": sample.name, "sandbox": ["hit"]})
+        monkeypatch.setattr(ac, "AnalysisCache", lambda *a, **k: store)
+
+        def _no_detonation(*_a, **_k):
+            raise AssertionError("a blocked sample reached the sandbox")
+
+        monkeypatch.setattr("corebytes.sandbox.background.LinuxSandbox", _no_detonation)
+
+        meta = tmp_path / "meta.json"
+        rc = run_worker(
+            [
+                "--file",
+                str(sample),
+                "--log",
+                str(tmp_path / "run.log"),
+                "--log-mode",
+                "o",
+                "--meta",
+                str(meta),
+                "--",
+            ]
+        )
+
+        assert rc == 1
+        assert json.loads(meta.read_text())["status"] == "refused"
+
 
 class TestMetaRegistry:
     """

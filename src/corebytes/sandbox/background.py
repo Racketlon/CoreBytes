@@ -559,6 +559,27 @@ def run_worker(argv: list[str] | None = None) -> int:
     # policy resolution leaves an honest "failed" state behind instead of
     # a bare "lost".
     update_meta()
+
+    # Security boundary (§2.8): the detached worker is a non-interactive
+    # entry point (reached directly via COREBYTES_WORKER in the frozen
+    # build), so it must enforce the standing block itself. A file whose
+    # bytes already carry a malicious verdict is never detonated here,
+    # exactly as the interactive pipeline refuses it. Fail closed.
+    try:
+        from corebytes.core.analysis_cache import AnalysisCache, hash_file
+
+        digest, _ = hash_file(file)
+        if digest and (AnalysisCache().get(digest, ()) or {}).get("blocked"):
+            update_meta(
+                status="refused",
+                reason="blocked: these bytes were already identified as malicious",
+            )
+            return 1
+    except OSError:
+        # Cannot hash the sample: fall through to the sandbox, which runs
+        # it under the resolved (hard detonate) policy and the monitor.
+        pass
+
     try:
         # The sandbox builds its own monitor chain and scopes the
         # signal rows to the resolved policy's intent (a browser under

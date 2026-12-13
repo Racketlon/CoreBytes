@@ -158,6 +158,10 @@ before the release.
 - **Patch**: Every mutating path (`put`, `remove`, `clear`, `save`, and a new atomic `update`) holds an exclusive cross-process `flock` for the whole load-modify-save, so no concurrent write is lost (60/60 blocks survive); on a platform without `fcntl` the lock degrades to a no-op rather than failing. A mutation that finds a corrupt store copies it to a timestamped `.corrupt-*` sidecar before writing, so blocks are never silently wiped (§2.8). The two read-modify-write callers (the CLI cache-hit stop merge and the GUI sandbox block write) now go through `update()` so their merge is atomic, not a racy `get()` then `put()`. Regression tests in `TestCacheWriteIntegrity`.
 - **Status**: **PATCHED**
 
+- **Vulnerability**: Detached worker skipped the standing-block check. The background worker is a non-interactive entry point (reached directly via the `COREBYTES_WORKER` environment variable in the frozen build). `run_worker()` resolved the policy and detonated without consulting the cache, so a file whose bytes already carried a malicious verdict was executed anyway - the interactive pipeline's block refusal did not apply on this path.
+- **Patch**: `run_worker()` now hashes the sample and refuses to detonate when the cache holds a `blocked` entry for those bytes: it records a terminal `refused` meta status and returns without building the sandbox, exactly as the interactive pipeline refuses a known-malicious file. A new `refused` lifecycle status is added to `TERMINAL_STATUSES`. Regression test `test_worker_refuses_a_blocked_sample`.
+- **Status**: **PATCHED**
+
 ---
 
 **Verdict**: All findings are patched. Rebuild the standalone binary and re-run the PoCs before release.

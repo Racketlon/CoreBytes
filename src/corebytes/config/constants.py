@@ -181,7 +181,11 @@ HUMAN_GATE_DIGITS = string.digits
 COREBYTES_USER_ENV = Path.home() / ".corebytes" / ".env"
 
 # Lifecycle statuses that are terminal and safe to clean up after a run ends.
-TERMINAL_STATUSES = frozenset({"completed", "failed", "stopped", "timedout", "lost"})
+# "refused" is terminal too: the worker declined to detonate a file whose bytes
+# already carry a standing malicious verdict, so there is nothing to wait on.
+TERMINAL_STATUSES = frozenset(
+    {"completed", "failed", "stopped", "timedout", "lost", "refused"}
+)
 
 # The exit code the sandbox reports whenever it throws the box out
 # from under the sample: Sandboxie's own /terminate returns this

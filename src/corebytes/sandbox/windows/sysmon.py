@@ -411,7 +411,7 @@ def _render_line(name: str, image: str, data: dict[str, str]) -> str:
     if annotation is not None:
         head.append(f'target_in_tree="{annotation}"')
     if image:
-        head.append(f'image="{image}"')
+        head.append(f'image="{_sanitize_value(image)}"')
     lifted: list[str] = []
     rest: list[str] = []
     for field, value in data.items():
@@ -419,7 +419,7 @@ def _render_line(name: str, image: str, data: dict[str, str]) -> str:
             continue
         if field == "TargetInTree":
             continue
-        rendered = f'{_snake(field)}="{value}"'
+        rendered = f'{_snake(field)}="{_sanitize_value(value)}"'
         if field in SYSMON_RENDER_FIELD_PRIORITY:
             lifted.append(rendered)
         else:
@@ -428,6 +428,37 @@ def _render_line(name: str, image: str, data: dict[str, str]) -> str:
     # the priority fields splice in behind it so a row anchored on
     # them scans only the image path to reach them.
     return f"sysmon_{name}({', '.join(head + lifted + rest)})"
+
+
+# Characters that are structural to the pseudo-line and the signal rules:
+# the line is sysmon_<name>(field="value", ...) and the rules scan fields
+# with [^)]*, so a ) inside a value truncates a rule's reach and a " lets a
+# value inject a fake field. They are dropped from every attacker-controlled
+# value (finding #14). Windows auto-names a re-downloaded "t.exe" as
+# "t (1).exe", so a ) in an image path is a realistic evasion, not a corner
+# case.
+_UNSAFE_RENDER_CHARS = {ord(c): None for c in '()"'}
+
+
+def _sanitize_value(value: str) -> str:
+    """
+    Make one attacker-controlled field value safe to splice into a line.
+
+    Drops the pseudo-line's structural delimiters ( ) " and collapses
+    control characters to a space, so a path or command line can never
+    truncate a signal rule's ``[^)]*`` scan, close the quoted attribute,
+    or inject a newline (finding #14). The readable remainder (folder
+    names, extensions) is preserved so the rules still match on it.
+
+    Args:
+        value (str): The raw Sysmon field value.
+
+    Returns:
+        str: The value with structural characters neutralised.
+
+    """
+    cleaned = str(value).translate(_UNSAFE_RENDER_CHARS)
+    return re.sub(r"[\x00-\x1f]+", " ", cleaned)
 
 
 def _snake(name: str) -> str:

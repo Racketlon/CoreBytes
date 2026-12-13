@@ -248,3 +248,56 @@ class TestPoller:
             "raw_access_read",
         }
         assert needed <= set(SYSMON_EVENT_NAMES.values())
+
+
+class TestRenderSanitisation:
+    """
+    Finding #14: attacker-controlled field values must not break the
+    pseudo-line structure or a signal rule's [^)]* scan.
+    """
+
+    def test_parentheses_and_quotes_are_stripped_from_values(self):
+        from corebytes.sandbox.windows.sysmon import _sanitize_value
+
+        assert _sanitize_value("t (1).exe") == "t 1.exe"
+        assert _sanitize_value('a"b') == "ab"
+        assert _sanitize_value("line\nbreak") == "line break"
+
+    def test_paren_named_image_no_longer_fences_a_rule(self):
+        import re
+
+        from corebytes.sandbox.windows.sysmon import _render_line
+
+        line = _render_line(
+            "file_create",
+            r"C:\Users\Public\t (1).exe",
+            {"TargetFilename": r"C:\Users\slanp\Downloads\invoice_2026_Q4.docx"},
+        )
+        # No structural ) survives inside the field values, so a rule that
+        # scans [^)]* from the opening paren reaches the target_filename.
+        rule = re.compile(
+            r'sysmon_file_create\([^)]*target_filename="[^"]*Downloads', re.I
+        )
+        assert rule.search(line)
+
+    def test_normalized_paren_child_write_is_detected(self):
+        """The full normalizer + detector chain fires on a paren-named child."""
+        from corebytes.monitoring import detectors_for_platform
+
+        event = (
+            '<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">'
+            "<System><EventID>11</EventID><EventRecordID>5001</EventRecordID></System>"
+            "<EventData>"
+            '<Data Name="Image">C:\\Users\\Public\\t (1).exe</Data>'
+            '<Data Name="TargetFilename">'
+            "C:\\Users\\slanp\\Documents\\invoice_2026_Q4.docx</Data>"
+            "</EventData></Event>"
+        )
+        trace = SysmonTrace(sample_path="C:\\Users\\Public\\t (1).exe")
+        trace._tree.add("c:\\users\\public\\t (1).exe")
+        (line,) = trace._normalize(event)
+        # The auto-dup paren no longer survives in the rendered image path.
+        assert "t (1).exe" not in line
+        assert "t 1.exe" in line
+        detectors = detectors_for_platform("windows", intent="detonate")
+        assert any(d.scan(line) is not None for d in detectors)

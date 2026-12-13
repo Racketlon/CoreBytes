@@ -13,6 +13,7 @@ import re
 from PySide6.QtGui import QTextDocument, QTextDocumentFragment
 
 from corebytes.cli.verdict import display_static_finding
+from corebytes.config.constants import STATIC_YARA_MARKER_KEY
 from corebytes.config.configs import (
     GUI_COLOR_DANGER,
     GUI_COLOR_SAFE,
@@ -194,12 +195,22 @@ def _has_suppressed_iocs(item) -> bool:
         bool: True when at least one IOCResult block is a false positive.
 
     """
+    if _is_yara_marker(item):
+        return False
     text = _finding_text(item)
     return display_static_finding(text) != text
 
 
+def _is_yara_marker(item) -> bool:
+    """Tell whether a ``report.static`` entry is the trusted YARA marker."""
+    return isinstance(item, dict) and STATIC_YARA_MARKER_KEY in item
+
+
 def static_finding_html(
-    item, show_false_positives: bool = False, label_color: str = "palette(text)"
+    item,
+    show_false_positives: bool = False,
+    label_color: str = "palette(text)",
+    trusted_yara: dict | None = None,
 ) -> str:
     """
     Turn one raw static-analysis string into a compact, readable card.
@@ -211,6 +222,12 @@ def static_finding_html(
     block is replaced by a short count. Pass ``show_false_positives=True`` to
     reveal every raw indicator.
 
+    When ``trusted_yara`` is given (``report_html`` passes the engine's trusted
+    YARA marker), the YARA level / malicious / matched-rules rows come from it
+    rather than from a regex over the per-section text, so a crafted section
+    name or decoded string cannot forge or hide the match (finding #19). The
+    marker entry itself renders no card.
+
     Args:
         item: One entry of ``report.static``.
         show_false_positives (bool): Reveal indicators the CLI suppresses.
@@ -219,20 +236,37 @@ def static_finding_html(
         str: HTML fragment.
 
     """
+    # The trusted marker entry carries no displayable text of its own; its
+    # data is rendered on the section cards via ``trusted_yara``.
+    if _is_yara_marker(item):
+        return ""
+
     # Unwrap the list-of-strings repr before parsing so escaped quotes and
     # doubled backslashes never reach the title or the IOC collapse.
     text = _finding_text(item)
     if not show_false_positives:
         text = display_static_finding(text)
     title = text.split("\n", 1)[0].strip().strip('[]"').strip()
-    threat = re.search(r"'threat_level':\s*'([^']+)'", text)
-    rules = re.search(r"'matched_rules':\s*\[([^\]]*)\]", text)
-    malicious = re.search(r"'is_malicious':\s*(True|False)", text)
     decoders = re.search(r"Decoders succeeded:\s*\[([^\]]*)\]", text)
 
+    # Prefer the engine's trusted YARA verdict; only parse the per-section
+    # text when no trusted marker was supplied (the standalone unit path).
+    if trusted_yara is not None:
+        level = trusted_yara.get("threat_level")
+        has_malicious = True
+        is_malicious = bool(trusted_yara.get("is_malicious"))
+        rule_names = [str(name) for name in (trusted_yara.get("matched_rules") or [])]
+    else:
+        threat = re.search(r"'threat_level':\s*'([^']+)'", text)
+        rules = re.search(r"'matched_rules':\s*\[([^\]]*)\]", text)
+        malicious = re.search(r"'is_malicious':\s*(True|False)", text)
+        level = threat.group(1) if threat else None
+        has_malicious = malicious is not None
+        is_malicious = bool(malicious and malicious.group(1) == "True")
+        rule_names = _quoted(rules.group(1)) if rules else []
+
     rows: list[tuple[str, str, str | None]] = []
-    if threat:
-        level = threat.group(1)
+    if level:
         rows.append(
             (
                 "YARA level",
@@ -240,18 +274,16 @@ def static_finding_html(
                 GUI_COLOR_SAFE if level == "CLEAN" else GUI_COLOR_DANGER,
             )
         )
-    if malicious:
+    if has_malicious:
         rows.append(
             (
                 "malicious",
-                "yes" if malicious.group(1) == "True" else "no",
-                GUI_COLOR_DANGER if malicious.group(1) == "True" else GUI_COLOR_SAFE,
+                "yes" if is_malicious else "no",
+                GUI_COLOR_DANGER if is_malicious else GUI_COLOR_SAFE,
             )
         )
-    if rules:
-        names = _quoted(rules.group(1))
-        if names:
-            rows.append(("matched rules", html.escape(", ".join(names)), None))
+    if rule_names:
+        rows.append(("matched rules", html.escape(", ".join(rule_names)), None))
     if decoders:
         names = _quoted(decoders.group(1))
         if names:
@@ -447,10 +479,18 @@ def report_html(
             "positives (same rule as the CLI). Use "
             "<b>Show false positives</b> to reveal them.</div>"
         )
+    trusted_yara = next(
+        (
+            item[STATIC_YARA_MARKER_KEY]
+            for item in report.static
+            if _is_yara_marker(item) and isinstance(item[STATIC_YARA_MARKER_KEY], dict)
+        ),
+        None,
+    )
     static = (
         note
         + "".join(
-            static_finding_html(item, show_false_positives, label_color)
+            static_finding_html(item, show_false_positives, label_color, trusted_yara)
             for item in report.static
         )
         or "<i>No static findings.</i>"

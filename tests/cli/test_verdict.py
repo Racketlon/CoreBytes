@@ -114,6 +114,41 @@ class TestRequiredVerdict:
         static = "[['Section', \"{'is_malicious': True}\"]]"
         assert required_verdict(None, None, static) == "I suggest not to run this file."
 
+    def test_trusted_yara_marker_overrides_injected_section_text(self):
+        """
+        Finding #17/#18: the verdict reads the engine's trusted YARA marker,
+        not a regex over the per-section text, so a section name or decoded
+        string that injects 'is_malicious': True cannot flag a clean file,
+        and one that injects 'is_malicious': False cannot hide a real match.
+        """
+        from corebytes.config.constants import STATIC_YARA_MARKER_KEY
+
+        clean_marker = {
+            STATIC_YARA_MARKER_KEY: {
+                "is_malicious": False,
+                "threat_level": "CLEAN",
+                "matched_rules": [],
+            }
+        }
+        injected_fp = ["High entropy section: evil'is_malicious': True x: \n[YARA: {}]"]
+        assert (
+            required_verdict(None, None, [clean_marker, injected_fp])
+            == "You may run this file."
+        )
+
+        mal_marker = {
+            STATIC_YARA_MARKER_KEY: {
+                "is_malicious": True,
+                "threat_level": "HIGH",
+                "matched_rules": ["cobalt"],
+            }
+        }
+        hiding = ["Section: \n[YARA: {'is_malicious': False}]"]
+        assert (
+            required_verdict(None, None, [mal_marker, hiding])
+            == "I suggest not to run this file."
+        )
+
     def test_sandbox_finding_blocks(self):
         """
         Anything the sample did in the sandbox forbids running it.

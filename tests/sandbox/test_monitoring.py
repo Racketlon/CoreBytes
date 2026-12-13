@@ -213,3 +213,39 @@ def test_platform_without_trace_table_fails_with_clear_direction() -> None:
         shutil.rmtree(freebsd, ignore_errors=True)
         available_platforms.cache_clear()
         detectors_for_platform.cache_clear()
+
+
+def test_honeypot_detects_openat2_decoy_open() -> None:
+    """
+    Finding #13: a decoy opened through openat2 (not just openat) must still
+    trip the honeypot detector.
+    """
+    detectors = detectors_for_platform("linux", intent="detonate")
+    trace = (
+        '4242 openat2(AT_FDCWD, "/home/corebytes/Documents/'
+        'invoice_2026_Q4.docx", {flags=O_RDONLY}) = 3\n'
+    )
+    hits = [d.scan(trace) for d in detectors]
+    assert any(h is not None and "decoy" in h.reason for h in hits)
+
+
+def test_file_monitor_covers_openat2_and_execveat() -> None:
+    """
+    Finding #13: the file-syscall head must recognise openat2 and execveat,
+    and io_uring must be denied so no untraced I/O path exists.
+    """
+    import re
+
+    from corebytes.config.configs import (
+        SANDBOX_SECCOMP_DENYLIST,
+        TRACE_FILE_SYSCALL_HEAD,
+        TRACE_FILE_SYSCALLS,
+    )
+
+    assert "openat2" in TRACE_FILE_SYSCALLS
+    assert "execveat" in TRACE_FILE_SYSCALLS
+    head = re.compile(TRACE_FILE_SYSCALL_HEAD)
+    assert head.search('1 openat2(AT_FDCWD, "/x") = 3')
+    assert head.search('1 execveat(3, "", NULL) = 0')
+    for call in ("io_uring_setup", "io_uring_enter", "io_uring_register"):
+        assert call in SANDBOX_SECCOMP_DENYLIST

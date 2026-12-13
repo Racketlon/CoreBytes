@@ -1149,11 +1149,12 @@ def run_sandbox(
         if not with_analysis:
             try:
                 digest, size = hash_file(file_path)
-                if digest:
-                    cache = AnalysisCache()
-                    record = dict(cache.get(digest, ()) or {})
-                    covered = set(str(x) for x in (record.get("stages") or []))
-                    if report.findings:
+                if digest and report.findings:
+                    # Atomic read-modify-write: merge the behaviour block into
+                    # the existing entry under the cache lock so a concurrent
+                    # writer cannot drop either the block or the earlier stages.
+                    def _merge_block(record: dict) -> dict:
+                        covered = set(str(x) for x in (record.get("stages") or []))
                         covered.add("sandbox")
                         record.update(
                             {
@@ -1165,13 +1166,15 @@ def run_sandbox(
                                 "ai": report.ai,
                             }
                         )
-                        cache.put(digest, record)
-                        audit.log_action(
-                            "sandbox_cache_write",
-                            digest=str(digest),
-                            blocked=True,
-                            findings=report.findings,
-                        )
+                        return record
+
+                    AnalysisCache().update(digest, _merge_block)
+                    audit.log_action(
+                        "sandbox_cache_write",
+                        digest=str(digest),
+                        blocked=True,
+                        findings=report.findings,
+                    )
             except OSError:
                 pass
         record_gui_run(

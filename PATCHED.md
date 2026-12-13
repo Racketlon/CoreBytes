@@ -154,6 +154,10 @@ before the release.
 - **Patch**: The block refusal now runs whenever the file has a digest, independent of `--no-cache` (a standing block is a safety refusal, not a cached convenience; `--no-cache` still forces fresh analysis of files that are *not* blocked, and re-analysing a blocked file takes an explicit cache removal). A stop earned on a cache-hit re-run is now merged into the existing entry as `blocked: true` with the sandbox findings, preserving the earlier analysis stages instead of overwriting them. Regression tests `test_no_cache_flag_still_refuses_a_blocked_entry` and the cache-hit stop-persistence assertion in `test_cache_hit_with_behaviour_gets_a_stop_report`.
 - **Status**: **PATCHED**
 
+- **Vulnerability**: Concurrent / corrupt cache writes wiped standing blocks. The store was a whole-file read-modify-write with no lock, so two writers (CLI + GUI, or parallel runs) each loaded the store, added one entry and wrote back - the second write silently dropped the first writer's entry, including a standing block. A benchmark of 60 racing writers kept only 2 of 60 blocks. Separately, a *write* that met a present-but-unparseable store treated it as empty (the read path's safe miss) and overwrote it, erasing every stored block with no trace.
+- **Patch**: Every mutating path (`put`, `remove`, `clear`, `save`, and a new atomic `update`) holds an exclusive cross-process `flock` for the whole load-modify-save, so no concurrent write is lost (60/60 blocks survive); on a platform without `fcntl` the lock degrades to a no-op rather than failing. A mutation that finds a corrupt store copies it to a timestamped `.corrupt-*` sidecar before writing, so blocks are never silently wiped (§2.8). The two read-modify-write callers (the CLI cache-hit stop merge and the GUI sandbox block write) now go through `update()` so their merge is atomic, not a racy `get()` then `put()`. Regression tests in `TestCacheWriteIntegrity`.
+- **Status**: **PATCHED**
+
 ---
 
 **Verdict**: All findings are patched. Rebuild the standalone binary and re-run the PoCs before release.

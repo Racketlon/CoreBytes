@@ -142,6 +142,10 @@ before the release.
 - **Patch**: `resolve_auto_policy()` now routes a companion through the platform `resolve_policy()` with the shared config folder; the Windows `resolve_policy()` falls back to `detonate_policy()` unless an explicit `.trusted` marker is present, so the Windows marker is now enforced at run time exactly like Linux. Regression test `test_resolve_auto_policy_clamps_untrusted_companion` asserts the GUI auto-policy clamps an untrusted companion to `detonate` / `network=none` and keeps `network=host` only after the user writes the marker.
 - **Status**: **PATCHED**
 
+- **Vulnerability**: Trust marker inherited by file name. The `.trusted` marker was keyed on the file *stem* only (`<stem>.trusted`), and `is_policy_trusted()` merely checked that the marker existed. Any later file sharing the stem - e.g. a download saved as `~/Downloads/probeapp` after the user once approved a different `probeapp` - inherited the approval and ran with the trusted (host-network / unconfined) companion policy without any human decision for *that* file.
+- **Patch**: `mark_policy_trusted()` records the SHA256 of the approved file's contents in the marker, and `is_policy_trusted()` grants trust only when the marker binds a hash that matches the file being checked right now. A different file with the same stem, a modified approved file, an unreadable file, or a legacy marker with no bound hash all fail closed (§2.8) to untrusted - the user re-approves to refresh the marker. Regression test `test_trust_marker_is_bound_to_file_contents`.
+- **Status**: **PATCHED**
+
 ---
 
 **Verdict**: All findings are patched. Rebuild the standalone binary and re-run the PoCs before release.

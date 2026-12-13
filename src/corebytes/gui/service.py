@@ -28,6 +28,8 @@ from corebytes.cli.launcher import follow_launcher
 from corebytes.cli.verdict import (
     apply_required_verdict,
     brief_for_short,
+    enforce_investigation_verdict,
+    investigation_verdict_footer,
     required_verdict,
     sandbox_evidence,
     sandbox_inconclusive,
@@ -1241,6 +1243,10 @@ def investigate(
 
     """
     context = report.to_context() if report else None
+    # The local model may never be the decider (§2.4): CoreBytes' computed
+    # verdict is appended to the answer as the single authoritative statement,
+    # and any verdict sentence the model invented is stripped.
+    required = report.verdict if report else None
     model = load_settings()["ai_model"]
     audit.log_action(
         "ai_investigate_start",
@@ -1250,7 +1256,9 @@ def investigate(
         streaming=stream is not None,
     )
     if stream is None:
-        answer = answer_question(question, context, model=model)
+        answer = enforce_investigation_verdict(
+            answer_question(question, context, model=model), required
+        )
         audit.log_action(
             "ai_investigate_answer",
             question=question,
@@ -1262,7 +1270,11 @@ def investigate(
     for chunk in stream_answer(question, context, model=model):
         parts.append(chunk)
         stream(chunk)
-    answer = "".join(parts)
+    answer = enforce_investigation_verdict("".join(parts), required)
+    if required:
+        # Push the authoritative verdict into the live chat too, after the
+        # model's streamed text.
+        stream(f"\n\n{investigation_verdict_footer(required)}")
     audit.log_action(
         "ai_investigate_answer",
         question=question,

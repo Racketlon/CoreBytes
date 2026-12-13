@@ -149,6 +149,22 @@ class TestRequiredVerdict:
             == "I suggest not to run this file."
         )
 
+    def test_enforce_investigation_verdict_overrides_the_model(self):
+        """
+        Finding #20: the investigation chat may never decide. An invented
+        verdict sentence is stripped and the computed verdict is appended as
+        the single authoritative statement.
+        """
+        from corebytes.cli.verdict import enforce_investigation_verdict
+
+        answer = "Looks harmless. You may run this file. It only reads config."
+        out = enforce_investigation_verdict(answer, "I suggest not to run this file.")
+        assert "You may run this file." not in out
+        assert out.rstrip().endswith("I suggest not to run this file.")
+        assert "CoreBytes verdict" in out
+        # With no computed verdict (no analysis yet) the answer is untouched.
+        assert enforce_investigation_verdict("anything", None) == "anything"
+
     def test_sandbox_finding_blocks(self):
         """
         Anything the sample did in the sandbox forbids running it.

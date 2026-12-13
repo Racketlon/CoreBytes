@@ -14,6 +14,7 @@ verdict layer, CLI summary) parse this shape, and a new platform never
 renegotiates it.
 """
 
+import re
 from dataclasses import dataclass
 
 
@@ -76,6 +77,38 @@ class SandboxLaunchError(RuntimeError):
 # its own stdout, so anything matching this shape that arrives BEFORE
 # the sandbox's own marker is an impersonation attempt.
 KILL_MARKER = "[sandbox] signal:"
+
+
+# Control characters a sample must never be able to send to the analyst's
+# terminal. ESC (0x1b) begins ANSI escape sequences that can move the cursor,
+# clear the screen, rewrite an earlier line (forging a verdict) or exploit a
+# terminal bug; carriage return can erase a line the same way; the remaining
+# C0/C1 controls are non-printing noise. Tab and newline are the only controls
+# kept.
+_CONTROL_CODES = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def strip_control_codes(output: str) -> str:
+    """
+    Remove terminal control characters from sample-controlled output.
+
+    A sample fully controls its own stdout. Printed verbatim to the analyst's
+    terminal, an ANSI escape (ESC, ``0x1b``) could move the cursor, clear the
+    screen, rewrite an earlier line to forge a verdict, or exploit a terminal
+    bug. This strips ESC and the other C0/C1 control characters and normalises
+    carriage returns to newlines, keeping only tab and newline, so the sample's
+    text is still shown but can never drive the terminal (§2.3: a sample's
+    output is shown, never trusted).
+
+    Args:
+        output (str): The sample-controlled output.
+
+    Returns:
+        str: The output with terminal control characters removed.
+
+    """
+    normalised = output.replace("\r\n", "\n").replace("\r", "\n")
+    return _CONTROL_CODES.sub("", normalised)
 
 
 def strip_kill_markers(output: str) -> str:

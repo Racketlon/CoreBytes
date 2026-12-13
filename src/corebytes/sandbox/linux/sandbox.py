@@ -38,6 +38,7 @@ from corebytes.sandbox.linux.policy import Policy, resolve_policy
 from corebytes.sandbox.result import (
     SandboxLaunchError,
     SandboxResult,
+    strip_control_codes,
     strip_kill_markers,
 )
 
@@ -141,10 +142,15 @@ class LinuxSandbox:
             return -1
 
         self.backend = result.backend
-        self.last_output = result.output
+        # Strip terminal control codes before the sample's output is shown or
+        # logged: a sample must not be able to drive the analyst's terminal
+        # with ANSI escapes (finding #21). last_output feeds the transcript
+        # log and the verdict helpers, so sanitising here covers both.
+        clean_output = strip_control_codes(result.output or "")
+        self.last_output = clean_output
         self.last_result = result
-        if result.output:
-            print(result.output, end="" if result.output.endswith("\n") else "\n")
+        if clean_output:
+            print(clean_output, end="" if clean_output.endswith("\n") else "\n")
         print(
             f"[sandbox] backend={result.backend} limits={result.limits} "
             f"seccomp={result.seccomp} stopped={result.stopped} "

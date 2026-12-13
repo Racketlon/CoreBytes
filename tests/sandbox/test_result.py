@@ -7,7 +7,12 @@ tests pin that a sample cannot impersonate the runtime by printing that
 shape first.
 """
 
-from corebytes.sandbox.result import KILL_MARKER, SandboxResult, strip_kill_markers
+from corebytes.sandbox.result import (
+    KILL_MARKER,
+    SandboxResult,
+    strip_control_codes,
+    strip_kill_markers,
+)
 
 
 class TestHoneypotReporting:
@@ -46,3 +51,32 @@ class TestStripKillMarkers:
 
     def test_empty_output_stays_empty(self):
         assert strip_kill_markers("") == ""
+
+
+class TestStripControlCodes:
+    """
+    Finding #21: a sample's output must not drive the analyst's terminal.
+    """
+
+    def test_escape_and_other_controls_are_removed(self):
+        forged = (
+            "line1\n"
+            "\x1b[2J\x1b[H"  # clear screen + home
+            "\x1b[1A\rSandbox result: clean"  # cursor up + CR overwrite
+            "\x07\x08 done\n"  # bell + backspace
+        )
+        clean = strip_control_codes(forged)
+        for ctrl in ("\x1b", "\x07", "\x08", "\r"):
+            assert ctrl not in clean
+        # The readable text survives; the CR used to overwrite a line is
+        # normalised to a newline, so the forged text appears on its own line
+        # instead of replacing the real result in place.
+        assert "Sandbox result: clean" in clean
+        assert clean.count("\n") == 3
+
+    def test_plain_text_is_unchanged(self):
+        output = "just\tnormal\noutput\n"
+        assert strip_control_codes(output) == output
+
+    def test_crlf_is_normalised_to_newline(self):
+        assert strip_control_codes("a\r\nb") == "a\nb"

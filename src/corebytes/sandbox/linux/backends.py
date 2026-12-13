@@ -102,10 +102,21 @@ def build_bwrap_command(
         # engine hands it a separate open pipe): strace re-opens
         # /proc/self/fd/0 and writes the syscall flood there, which
         # keeps that flood out of the user-visible sample stream.
+        #
+        # The sample itself is run under an inner shell that points its
+        # stdin at /dev/null ('exec "$@" 0</dev/null'). Without this the
+        # sample would inherit the wrapper's fd 0 - the trace pipe write
+        # end - and could write forged "syscall" lines straight into the
+        # trusted trace stream that the monitors parse (finding #4). strace
+        # opened its own -o handle while fd 0 was still the pipe, so the
+        # real trace keeps flowing; strace does not pass that handle to the
+        # tracee (verified), so /dev/null is the sample's only stdin and it
+        # has no path to the trace stream.
         trace_statement = (
             "strace -f -q -s 128 "
             "-e inject=kill,tgkill:error=EPERM "
-            '-o /proc/self/fd/0 "$@"'
+            "-o /proc/self/fd/0 "
+            '/bin/sh -c \'exec "$@" 0</dev/null\' corebytes-trace-shim "$@"'
         )
         # The bare "sh" is $0 for the -c script: sh eats the first word
         # after the script, so without it the sample binary would be

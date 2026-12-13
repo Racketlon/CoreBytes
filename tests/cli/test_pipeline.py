@@ -29,6 +29,13 @@ class FakeCache:
     def put(self, digest, data):
         self.puts.append((digest, data))
 
+    def update(self, digest, mutate):
+        current = self.entry if isinstance(self.entry, dict) else {}
+        record = mutate(dict(current))
+        if record is not None:
+            self.puts.append((digest, record))
+            self.entry = record
+
 
 def _args(**overrides):
     base = {

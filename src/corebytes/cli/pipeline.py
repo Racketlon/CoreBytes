@@ -150,19 +150,22 @@ def run_pipeline(args, path: Path) -> None:
             # a sparse cache-hit record.
             findings = sandbox_evidence(sandbox_output)
             if digest and findings:
-                record = dict(cache.get(digest, ()) or {})
-                stages = set(str(stage) for stage in (record.get("stages") or []))
-                stages.add("sandbox")
-                record.update(
-                    {
-                        "size": size or record.get("size", 0),
-                        "file": path.name,
-                        "stages": sorted(stages),
-                        "blocked": True,
-                        "sandbox": list(findings),
-                    }
-                )
-                cache.put(digest, record)
+
+                def _merge_block(entry: dict) -> dict:
+                    stages = set(str(stage) for stage in (entry.get("stages") or []))
+                    stages.add("sandbox")
+                    entry.update(
+                        {
+                            "size": size or entry.get("size", 0),
+                            "file": path.name,
+                            "stages": sorted(stages),
+                            "blocked": True,
+                            "sandbox": list(findings),
+                        }
+                    )
+                    return entry
+
+                cache.update(digest, _merge_block)
             return
 
     collected_data.append(f"File name: {str(path)!r}")

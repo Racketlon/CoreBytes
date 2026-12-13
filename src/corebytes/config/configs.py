@@ -754,6 +754,7 @@ SANDBOXIE_COPY_ROOT_CANDIDATES = (
 # only that folder - never a writable OpenFilePath grant. Verified in the VM:
 # the sample launches and writes into Downloads are blocked.
 SANDBOXIE_CLOSED_PROFILE_PATHS = (
+    "Downloads",
     "Documents",
     "Desktop",
     "Pictures",

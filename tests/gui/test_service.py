@@ -334,6 +334,34 @@ def test_repair_cache_flags_fixes_old_entries(tmp_path, monkeypatch):
     assert service.repair_cache_flags() == 0
 
 
+def test_repair_cache_flags_keeps_behaviour_block_over_clean_static(
+    tmp_path, monkeypatch
+):
+    # Finding #5: a file analysed clean by the scanners and then stopped by
+    # the sandbox monitor has both a (benign) static stage and real sandbox
+    # findings. The startup repair must not re-derive a clean verdict from
+    # the static stage alone and erase the behaviour-earned block.
+    from corebytes.core.analysis_cache import AnalysisCache
+
+    store = AnalysisCache(tmp_path / "cache.json")
+    store.put(
+        "c" * 64,
+        {
+            "file": "service_sync",
+            "stages": ["osint", "static", "dynamic", "sandbox"],
+            "static": ["entropy: 7.9 of 8.0 (hint only, non-blocking)"],
+            "osint": None,
+            "dynamic": None,
+            "blocked": True,
+            "sandbox": ["honeypot: sample opened decoy invoice_2026_Q4.docx"],
+        },
+    )
+    monkeypatch.setattr(service, "AnalysisCache", lambda: store)
+
+    assert service.repair_cache_flags() == 0
+    assert store.entries()["c" * 64]["blocked"] is True
+
+
 def test_network_evidence_keeps_exact_addresses():
     trace = (
         'sysmon_connect(image="m.exe", destination_ip="149.154.164.13", '

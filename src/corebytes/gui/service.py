@@ -467,8 +467,17 @@ def _verdict_from_cache(entry: dict) -> str:
     self-healing; only a recorded sandbox finding still forces a flag.
 
     """
+    # A recorded sandbox behaviour finding is the strongest evidence there
+    # is (§5: observed behaviour beats any static guess). It is stored as a
+    # non-empty list only when the monitor actually stopped the sample, so
+    # it must be fed into the re-derivation and must never be dropped - a
+    # clean static stage must not downgrade a behaviour-earned block.
+    sandbox_findings = entry.get("sandbox")
+    if not isinstance(sandbox_findings, list):
+        sandbox_findings = []
     if (
-        entry.get("osint") is not None
+        sandbox_findings
+        or entry.get("osint") is not None
         or entry.get("dynamic") is not None
         or entry.get("static")
     ):
@@ -477,6 +486,7 @@ def _verdict_from_cache(entry: dict) -> str:
                 entry.get("osint"),
                 entry.get("dynamic"),
                 entry.get("static") or [],
+                sandbox_findings,
             )
             audit.log_action(
                 "cache_verdict_derived",
@@ -1145,14 +1155,16 @@ def run_sandbox(
                     covered = set(str(x) for x in (record.get("stages") or []))
                     if report.findings:
                         covered.add("sandbox")
-                        record.update({
-                            "size": size or record.get("size", 0),
-                            "file": file_path.name,
-                            "stages": sorted(covered),
-                            "blocked": True,
-                            "sandbox": list(report.findings),
-                            "ai": report.ai,
-                        })
+                        record.update(
+                            {
+                                "size": size or record.get("size", 0),
+                                "file": file_path.name,
+                                "stages": sorted(covered),
+                                "blocked": True,
+                                "sandbox": list(report.findings),
+                                "ai": report.ai,
+                            }
+                        )
                         cache.put(digest, record)
                         audit.log_action(
                             "sandbox_cache_write",

@@ -74,21 +74,37 @@ class TestDetonatePolicy:
     Tests for the sample-specific detonate policy.
     """
 
-    def test_exposes_only_the_sample_folder_read_only(self):
+    def test_exposes_only_the_sample_file_read_only(self):
         """
-        Only the folder of the sample is readable and nothing is writable.
+        Only the sample file is readable (not its siblings), and nothing is
+        writable (finding #23).
         """
         policy = detonate_policy(Path("/usr/bin/echo"))
-        assert policy.fs_read == ["/usr/bin"]
+        assert policy.fs_read == ["/usr/bin/echo"]
+        assert "/usr/bin" not in policy.fs_read
         assert policy.fs_write == []
         assert policy.name == "sample-echo"
 
     def test_resolves_relative_path(self):
         """
-        A relative sample path is resolved to an absolute folder.
+        A relative sample path is resolved to an absolute file path.
         """
         policy = detonate_policy(Path("main.py"))
         assert policy.fs_read[0].startswith("/")
+        assert policy.fs_read[0].endswith("/main.py")
+
+    def test_sibling_secret_is_not_bound(self, tmp_path):
+        """
+        Finding #23: a sample sitting next to a secret (the ~/.corebytes
+        case) must not get that secret bound in with it.
+        """
+        sample = tmp_path / "sample.bin"
+        sample.write_bytes(b"x")
+        (tmp_path / ".env").write_text("API_KEY=secret")
+        policy = detonate_policy(sample)
+        assert policy.fs_read == [str(sample.resolve())]
+        assert all(".env" not in p for p in policy.fs_read)
+        assert str(tmp_path) not in policy.fs_read
 
 
 class TestPolicyValidation:
@@ -218,14 +234,16 @@ class TestResolvePolicy:
         config.mkdir()
         policy = resolve_policy(sample, config)
         assert policy.intent == "detonate"
-        assert policy.fs_read == [str(tmp_path)]
+        # Only the sample file is bound, not the folder holding it (#23).
+        assert policy.fs_read == [str(sample.resolve())]
+        assert str(tmp_path) not in policy.fs_read
         assert policy.fs_write == []
 
-    def test_companion_detonate_always_keeps_the_sample_folder(self, tmp_path):
+    def test_companion_detonate_always_keeps_the_sample_file(self, tmp_path):
         """
         The binary itself must be visible inside the sandbox, so a
         companion detonate policy that only lists extra scope still gets
-        the sample folder mounted implicitly.
+        the sample file (not its folder) mounted implicitly (#23).
         """
         sample = tmp_path / "backend"
         sample.write_bytes(b"x")
@@ -236,7 +254,8 @@ class TestResolvePolicy:
         )
         (config / "backend.trusted").write_text("trusted by user configuration\n")
         policy = resolve_policy(sample, config, trusted=True).expand()
-        assert str(tmp_path.resolve()) in policy.fs_read
+        assert str(sample.resolve()) in policy.fs_read
+        assert str(tmp_path.resolve()) not in policy.fs_read
         assert "/var/keys" in policy.fs_read
 
     def test_companion_app_does_not_get_the_sample_folder(self, tmp_path):

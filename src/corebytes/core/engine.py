@@ -48,6 +48,7 @@ from corebytes.config.configs import (
     VT_GENERIC_TERMS,
     Env,
 )
+from corebytes.config.constants import STATIC_YARA_MARKER_KEY
 
 # OSINT
 from corebytes.osint.virustotal import VirusTotal
@@ -399,6 +400,22 @@ class Engine:
 
         yara_matches = self.yara_analyzer.analyze(file_path)
         yara_malicious = yara_matches.get("is_malicious", False)
+
+        # Trusted, structured YARA verdict for this file. It is a dict element
+        # (never a str), so the per-section strings that embed attacker-
+        # controlled section names cannot forge or hide the match: the verdict,
+        # the AI brief and the GUI card read maliciousness from here, not from
+        # a regex over the free text. Placed right after the OS entry so it
+        # survives the ``results[1:]`` slice on the non-AI path.
+        results.append(
+            {
+                STATIC_YARA_MARKER_KEY: {
+                    "is_malicious": bool(yara_malicious),
+                    "threat_level": yara_matches.get("threat_level"),
+                    "matched_rules": list(yara_matches.get("matched_rules") or []),
+                }
+            }
+        )
 
         if detected[0] == "Windows":
             self.pefile_analyzer.file_path = file_path

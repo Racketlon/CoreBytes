@@ -187,6 +187,13 @@ TERMINAL_STATUSES = frozenset(
     {"completed", "failed", "stopped", "timedout", "lost", "refused"}
 )
 
+# Reserved key for the trusted, structured YARA verdict the engine attaches to
+# the static-analysis result list. The verdict, the AI brief and the GUI card
+# read the file's YARA maliciousness from this dict element - never from a
+# regex over the per-section free text, which embeds attacker-controlled
+# section names and decoded indicator strings that could forge or hide a match.
+STATIC_YARA_MARKER_KEY = "__yara_verdict__"
+
 # The exit code the sandbox reports whenever it throws the box out
 # from under the sample: Sandboxie's own /terminate returns this
 # DBG_TERMINATE_PROCESS code through Start.exe, so "the run did not

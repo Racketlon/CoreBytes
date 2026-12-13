@@ -81,6 +81,35 @@ def test_section_names_are_badged():
         assert "background-color" not in rendered
 
 
+def test_yara_card_follows_trusted_marker_not_section_text():
+    """
+    Finding #19: when the trusted YARA marker is supplied, the card's
+    malicious row follows it, so a section name that injects
+    'is_malicious': False cannot hide a real match. The marker entry itself
+    renders no card.
+    """
+    import re
+
+    from corebytes.config.constants import STATIC_YARA_MARKER_KEY
+
+    marker = {"is_malicious": True, "threat_level": "HIGH", "matched_rules": ["cobalt"]}
+    hiding = ["calm'is_malicious': False section: \n[YARA: {'is_malicious': True}]"]
+
+    def _mal_row(card: str) -> str:
+        rows = [
+            re.sub(r"<[^>]+>", " ", tr).split()
+            for tr in re.findall(r"<tr>.*?</tr>", card)
+        ]
+        return next((r[-1] for r in rows if r[:1] == ["malicious:"]), "")
+
+    # Without the marker, the legacy text parse is fooled into "no".
+    assert _mal_row(static_finding_html(hiding)) == "no"
+    # With the trusted marker, the card reports the real verdict.
+    assert _mal_row(static_finding_html(hiding, trusted_yara=marker)) == "yes"
+    # The marker entry contributes no card of its own.
+    assert static_finding_html({STATIC_YARA_MARKER_KEY: marker}) == ""
+
+
 def test_false_positives_suppressed_by_default_and_revealed_on_request():
     ips = ", ".join(f"'10.0.0.{n}'" for n in range(1, 9))
     raw = f"High entropy section: .text\nIOCResult(ips=[{ips}], domains=['a.com'])"

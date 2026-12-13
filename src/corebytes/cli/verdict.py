@@ -15,6 +15,7 @@ from pathlib import Path
 
 from corebytes.ai.ai import short_verdict
 from corebytes.sandbox.result import KILL_MARKER
+from corebytes.config.constants import STATIC_YARA_MARKER_KEY
 from corebytes.config.configs import (
     AI_DISCLAIMER,
     IOC_ENDPOINT_PATTERN,
@@ -36,6 +37,34 @@ _IOC_FIELD = re.compile(
 )
 _YARA_MALICIOUS = re.compile(r"'is_malicious': True")
 _YARA_LEVEL = re.compile(r"'threat_level': '([A-Z]+)'")
+
+
+def _trusted_yara_verdict(static_result) -> dict | None:
+    """
+    Return the engine's trusted, structured YARA verdict, if present.
+
+    The engine attaches a ``{STATIC_YARA_MARKER_KEY: {...}}`` dict element to
+    the static-analysis result list. Reading maliciousness from that element
+    (rather than regexing the per-section free text, which embeds attacker-
+    controlled section names and decoded strings) means a crafted sample can
+    neither forge a YARA hit nor hide a real one. Returns None when there is no
+    marker - e.g. a legacy cached entry or a plain string result - so callers
+    fall back to the best-effort regex for those.
+
+    Args:
+        static_result: The static-analysis result (list, string or None).
+
+    Returns:
+        dict | None: The marker's inner verdict dict, or None when absent.
+
+    """
+    if isinstance(static_result, list):
+        for element in static_result:
+            if isinstance(element, dict) and STATIC_YARA_MARKER_KEY in element:
+                inner = element[STATIC_YARA_MARKER_KEY]
+                return inner if isinstance(inner, dict) else None
+    return None
+
 
 # A verdict sentence the model may have written on its own.
 _VERDICT_SENTENCE = re.compile(
@@ -145,7 +174,15 @@ def required_verdict(
     hits: list[str] = []
     if _osint_has_hit(osint_result):
         hits.append("VirusTotal")
-    if _YARA_MALICIOUS.search(str(static_result)):
+    # Prefer the engine's trusted, structured YARA verdict; only fall back to
+    # the regex over the stringified result for legacy / string-only inputs
+    # (e.g. old cached entries), which cannot carry the marker.
+    trusted_yara = _trusted_yara_verdict(static_result)
+    if trusted_yara is not None:
+        yara_hit = bool(trusted_yara.get("is_malicious"))
+    else:
+        yara_hit = bool(_YARA_MALICIOUS.search(str(static_result)))
+    if yara_hit:
         hits.append("YARA")
     if sandbox_findings:
         hits.append("Sandbox")
@@ -304,9 +341,18 @@ def brief_for_short(
     if dynamic_line:
         lines.append(f"Hybrid Analysis: {dynamic_line}")
 
-    levels = sorted(set(_YARA_LEVEL.findall(text)))
-    if levels:
-        lines.append(f"YARA verdict: {', '.join(levels)}")
+    # The YARA level and malicious flag come from the engine's trusted marker
+    # when present, so section names / decoded strings cannot forge or hide
+    # them; only a legacy string result falls back to the free-text regex.
+    trusted_yara = _trusted_yara_verdict(static_result)
+    if trusted_yara is not None:
+        level = trusted_yara.get("threat_level")
+        if level:
+            lines.append(f"YARA verdict: {level}")
+    else:
+        levels = sorted(set(_YARA_LEVEL.findall(text)))
+        if levels:
+            lines.append(f"YARA verdict: {', '.join(levels)}")
 
     # An embedded endpoint is a fact, not a verdict: a legitimate update
     # checker or C2 beacon both produce it, and only the sandbox run
@@ -318,9 +364,14 @@ def brief_for_short(
         if len(endpoints) > 3:
             shown += f" ... ({len(endpoints)} total)"
         lines.append(f"Embedded endpoint(s): {shown}")
-    flagged = len(_YARA_MALICIOUS.findall(text))
-    if flagged:
-        lines.append(f"Sections flagged by YARA: {flagged}")
+    if trusted_yara is not None:
+        if trusted_yara.get("is_malicious"):
+            rule_count = len(trusted_yara.get("matched_rules") or [])
+            lines.append(f"YARA flagged this file ({rule_count} rule(s))")
+    else:
+        flagged = len(_YARA_MALICIOUS.findall(text))
+        if flagged:
+            lines.append(f"Sections flagged by YARA: {flagged}")
 
     # Unverified indicator strings from a static binary are mostly noise, so
     # the model only ever sees them when the scanners actually flagged the

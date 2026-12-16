@@ -179,7 +179,6 @@ def test_resolve_auto_policy_clamps_untrusted_companion(tmp_path, monkeypatch):
     # pass through the clamping resolver, not apply the companion verbatim.
     from corebytes.sandbox import policy as base_policy
 
-    module = service.policy_for_host()
     monkeypatch.setattr(service, "SANDBOX_CONFIG_FOLDER", tmp_path)
     monkeypatch.setattr(base_policy, "SANDBOX_CONFIG_FOLDER", tmp_path)
     (tmp_path / "app.toml").write_text(

@@ -31,8 +31,8 @@ dependencies = [
 Homepage = "https://github.com/Racketlon/CoreBytes"
 Repository = "https://github.com/Racketlon/CoreBytes"
 Issues = "https://github.com/Racketlon/CoreBytes/issues"
-Documentation = "https://github.com/Racketlon/CoreBytes/tree/main/docs"
-Changelog = "https://github.com/Racketlon/CoreBytes/blob/main/PATCHED.md"
+Documentation = "https://github.com/Racketlon/CoreBytes/tree/master/docs"
+Changelog = "https://github.com/Racketlon/CoreBytes/blob/master/PATCHED.md"
 [project.optional-dependencies]
 cli = [
   "ollama>=0.6.1",

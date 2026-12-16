@@ -40,7 +40,7 @@ user's downloads folder to clean up tests.
 
 - **policy round-trip**: `Policy.save` → `Policy.load` → deep-equal to
   defaults (`tests/sandbox/test_policy.py`);
-- **argv trace**: `tests/sandbox/test_bwrap_args.py` snapshots the full
+- **argv trace**: `tests/sandbox/linux/test_backends.py` snapshots the full
   bwrap argv — any change must be a deliberate diff, and the test asserts
   the *complete list* (order included), not a "contains" subset;
 - **verdict pins**: `tests/cli/test_verdict.py` pins `required_verdict` per

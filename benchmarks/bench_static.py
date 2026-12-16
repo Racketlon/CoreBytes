@@ -37,12 +37,48 @@ sys.path.insert(0, str(_REPO_ROOT / "tests" / "parity"))
 import corpus  # noqa: E402  (path set above)
 
 from corebytes.analysis.static.detect_os import DetectOS  # noqa: E402
+from corebytes.analysis.static.elf_analyzer import ELFAnalyzer  # noqa: E402
 from corebytes.analysis.static.entropy import Entropy  # noqa: E402
 from corebytes.analysis.static.ioc_extractor import IOCExtractor  # noqa: E402
 
 # One extractor instance reused across samples (compiles patterns once). Its
 # pure-Python reference is the baseline; the engine-backed path is the twin.
 _ioc = IOCExtractor()
+
+
+def _bench_elf_python(data: bytes) -> object:
+    """
+    Parse an ELF sample via the LIEF reference (non-ELF input is skipped).
+
+    Args:
+        data (bytes): Candidate ELF bytes.
+
+    Returns:
+        object: The parsed section map, or None for non-ELF input.
+    """
+    if data[:4] != b"\x7fELF":
+        return None
+    analyzer = ELFAnalyzer()
+    analyzer._parse_python(data)
+    return analyzer.sections
+
+
+def _bench_elf_rust(data: bytes) -> object:
+    """
+    Parse an ELF sample via the native engine (non-ELF input is skipped).
+
+    Args:
+        data (bytes): Candidate ELF bytes.
+
+    Returns:
+        object: The parsed section map, or None for non-ELF input.
+    """
+    if data[:4] != b"\x7fELF":
+        return None
+    analyzer = ELFAnalyzer()
+    analyzer._parse_rust(data)
+    return analyzer.sections
+
 
 # Registry of benchmarked analysers: a stable name mapped to a bytes -> result
 # callable. A Rust port adds its own entry next to the Python one so the gate
@@ -54,6 +90,7 @@ ANALYSERS: dict[str, Callable[[bytes], object]] = {
     "entropy": Entropy()._shannon_entropy_python,
     "detect_os": DetectOS._detect_format_python,
     "ioc": lambda data: _ioc._extract_python(data, True),
+    "elf": _bench_elf_python,
 }
 
 # Add each Rust port next to its Python reference when the engine is built, so
@@ -69,6 +106,8 @@ try:
     # The engine-backed IoC path exists only when the scanner compiled.
     if _ioc._scanner is not None:
         ANALYSERS["ioc_rust"] = lambda data: _ioc.extract(data, True)
+    if hasattr(_engine, "parse_elf"):
+        ANALYSERS["elf_rust"] = _bench_elf_rust
 except Exception:
     # The engine is optional here; a missing or mismatched build just means the
     # harness reports the Python baseline alone (it never fails the run).

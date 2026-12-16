@@ -21,3 +21,5 @@ corebytes_schema = { workspace = true }
 # supports (no lookaround/backreferences), and its linear-time engine avoids
 # catastrophic backtracking on hostile input.
 regex = "1"
+# ELF/PE parsing (replaces lief/pefile). Pure Rust, memory-safe, no C library.
+goblin = "0.9"

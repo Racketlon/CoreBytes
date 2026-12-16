@@ -142,7 +142,13 @@ a separate PR.
       reference and fallback. Identical `IOCResult` on the parity corpus in both
       `structural` modes; 5×–2000× faster (`benchmarks/`), with an empty-input
       fast path so it is never slower.
-- [ ] `analysis/static/elf_analyzer.py` (lief) → Rust with `goblin`/`object`
+- [x] `analysis/static/elf_analyzer.py` (lief) → Rust — `corebytes_engine.parse_elf`
+      (goblin) returns imports, libraries, sections and the LOAD-segment
+      fallback; `parse()` dispatches to it with the LIEF `_parse_python` as the
+      parity reference and fallback. Byte-identical `SectionInfo` map, imports
+      and libraries on synthetic dynamic + stripped ELF fixtures
+      (`tests/parity`). Entropy/`is_encoded` still derived in Python.
+      (lief stays installed for the fallback until Phase 1 removes it.)
 - [ ] `analysis/static/pefile_analyzer.py` (pefile) → Rust; add imphash,
       overlay, section entropy, packer hints, Authenticode present/absent
 - [ ] `analysis/static/yara_analyzer.py` (yara-python) → YARA-X. First check

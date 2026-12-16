@@ -130,6 +130,211 @@ def _minimal_pe() -> bytes:
     return dos + b"PE\x00\x00" + coff + b"\x00" * 64
 
 
+def _dynamic_elf() -> bytes:
+    """
+    Build a complete, well-formed little-endian ELF64 with a dynamic table.
+
+    It carries real section headers (`.text`, `.hash`, `.dynsym`, `.dynstr`,
+    `.dynamic`, `.shstrtab`), a `PT_LOAD`/`PT_DYNAMIC` program-header pair, a
+    SysV hash table (so a DYNAMIC-driven parser can count the symbols), two
+    `DT_NEEDED` libraries and two imported symbols. Everything is synthetic -
+    the names (`libc.so.6`, `libfoo.so`, `myfunc`) are placeholders, not a real
+    program - so LIEF and the `goblin` port can be compared on a realistic shape
+    without a binary in the repo.
+
+    Returns:
+        bytes: A parseable dynamic ELF64 executable.
+    """
+    base = 0x400000
+    text = bytes(range(16))
+    dynstr = b"\x00libc.so.6\x00libfoo.so\x00myfunc\x00otherfunc\x00"
+
+    def soff(token: bytes) -> int:
+        return dynstr.index(token)
+
+    def sym(name: int, info: int = 0x12, shndx: int = 0) -> bytes:
+        # Elf64_Sym: name(u32) info(u8) other(u8) shndx(u16) value(u64) size(u64)
+        return struct.pack("<IBBHQQ", name, info, 0, shndx, 0, 0)
+
+    dynsym = sym(0, 0, 0) + sym(soff(b"myfunc")) + sym(soff(b"otherfunc"))
+    # SysV hash: nbucket, nchain(=symbol count), buckets, chains.
+    hashsec = (
+        struct.pack("<II", 1, 3) + struct.pack("<I", 0) + struct.pack("<III", 0, 0, 0)
+    )
+    shstr = b"\x00.text\x00.hash\x00.dynsym\x00.dynstr\x00.dynamic\x00.shstrtab\x00"
+
+    def noff(token: bytes) -> int:
+        return shstr.index(token)
+
+    ph_off = 64
+    phentsize, phnum = 56, 2
+    text_off = ph_off + phentsize * phnum
+    hash_off = text_off + len(text)
+    dynsym_off = hash_off + len(hashsec)
+    dynstr_off = dynsym_off + len(dynsym)
+    dynamic_off = dynstr_off + len(dynstr)
+
+    def dyn(tag: int, val: int) -> bytes:
+        return struct.pack("<qQ", tag, val)
+
+    dynamic = b"".join(
+        [
+            dyn(1, soff(b"libc.so.6")),  # DT_NEEDED
+            dyn(1, soff(b"libfoo.so")),  # DT_NEEDED
+            dyn(4, base + hash_off),  # DT_HASH
+            dyn(5, base + dynstr_off),  # DT_STRTAB
+            dyn(6, base + dynsym_off),  # DT_SYMTAB
+            dyn(10, len(dynstr)),  # DT_STRSZ
+            dyn(11, 24),  # DT_SYMENT
+            dyn(0, 0),  # DT_NULL
+        ]
+    )
+    shstr_off = dynamic_off + len(dynamic)
+    shoff = shstr_off + len(shstr)
+
+    def phdr(ptype, flags, offset, vaddr, filesz, align):
+        return struct.pack(
+            "<IIQQQQQQ", ptype, flags, offset, vaddr, vaddr, filesz, filesz, align
+        )
+
+    phdrs = phdr(1, 7, 0, base, shoff, 0x1000) + phdr(  # PT_LOAD RWX
+        2, 6, dynamic_off, base + dynamic_off, len(dynamic), 8  # PT_DYNAMIC
+    )
+
+    def shdr(name, typ, flags, addr, offset, size, link=0, info=0, align=1, entsize=0):
+        return struct.pack(
+            "<IIQQQQIIQQ",
+            name,
+            typ,
+            flags,
+            addr,
+            offset,
+            size,
+            link,
+            info,
+            align,
+            entsize,
+        )
+
+    shdrs = b"".join(
+        [
+            shdr(0, 0, 0, 0, 0, 0),
+            shdr(
+                noff(b".text"), 1, 0x6, base + text_off, text_off, len(text), align=16
+            ),
+            shdr(
+                noff(b".hash"),
+                5,
+                0x2,
+                base + hash_off,
+                hash_off,
+                len(hashsec),
+                3,
+                align=8,
+                entsize=4,
+            ),
+            shdr(
+                noff(b".dynsym"),
+                11,
+                0x2,
+                base + dynsym_off,
+                dynsym_off,
+                len(dynsym),
+                4,
+                1,
+                8,
+                24,
+            ),
+            shdr(noff(b".dynstr"), 3, 0x2, base + dynstr_off, dynstr_off, len(dynstr)),
+            shdr(
+                noff(b".dynamic"),
+                6,
+                0x3,
+                base + dynamic_off,
+                dynamic_off,
+                len(dynamic),
+                4,
+                align=8,
+                entsize=16,
+            ),
+            shdr(noff(b".shstrtab"), 3, 0, 0, shstr_off, len(shstr)),
+        ]
+    )
+    ehdr = (
+        b"\x7fELF"
+        + bytes([2, 1, 1, 0])
+        + b"\x00" * 8
+        + struct.pack(
+            "<HHIQQQIHHHHHH",
+            2,  # ET_EXEC
+            0x3E,  # x86-64
+            1,
+            base + text_off,
+            ph_off,
+            shoff,
+            0,
+            64,
+            phentsize,
+            phnum,
+            64,
+            7,  # e_shnum
+            6,  # e_shstrndx
+        )
+    )
+    return ehdr + phdrs + text + hashsec + dynsym + dynstr + dynamic + shstr + shdrs
+
+
+def _stripped_elf() -> bytes:
+    """
+    Build a stripped ELF64: program headers only, no section headers.
+
+    Models an msfvenom-style payload where the code lives in a `PT_LOAD`
+    segment and there are no sections, so the analyser must fall back to LOAD
+    segments. A non-LOAD `PT_GNU_STACK` sits at index 0's neighbour to check the
+    fallback skips it and numbers segments by their program-header index.
+
+    Returns:
+        bytes: A parseable, section-less ELF64 executable.
+    """
+    base = 0x400000
+    code = bytes(range(32))
+    ph_off = 64
+    phentsize, phnum = 56, 2
+    code_off = ph_off + phentsize * phnum
+    total = code_off + len(code)
+
+    def phdr(ptype, flags, offset, vaddr, filesz, memsz, align):
+        return struct.pack(
+            "<IIQQQQQQ", ptype, flags, offset, vaddr, vaddr, filesz, memsz, align
+        )
+
+    phdrs = phdr(1, 5, 0, base, total, total, 0x1000) + phdr(  # PT_LOAD R+X
+        0x6474E551, 6, 0, 0, 0, 0, 0x10  # PT_GNU_STACK (index 1, not LOAD)
+    )
+    ehdr = (
+        b"\x7fELF"
+        + bytes([2, 1, 1, 0])
+        + b"\x00" * 8
+        + struct.pack(
+            "<HHIQQQIHHHHHH",
+            2,
+            0x3E,
+            1,
+            base + code_off,
+            ph_off,
+            0,  # e_shoff = 0 (no sections)
+            0,
+            64,
+            phentsize,
+            phnum,
+            0,
+            0,
+            0,
+        )
+    )
+    return ehdr + phdrs + code
+
+
 def byte_samples() -> dict[str, bytes]:
     """
     Return the named byte blobs the harnesses analyse.
@@ -153,6 +358,27 @@ def byte_samples() -> dict[str, bytes]:
         "elf_header": _minimal_elf(),
         "pe_header": _minimal_pe(),
         "ioc_rich": _ioc_rich(),
+        "elf_dynamic": _dynamic_elf(),
+        "elf_stripped": _stripped_elf(),
+    }
+
+
+def elf_samples() -> dict[str, bytes]:
+    """
+    Return the corpus blobs that are parseable ELF files.
+
+    The ELF parity harness runs over only these (feeding a non-ELF blob to the
+    parser is a different test - it should raise on both paths). ``elf_header``
+    is a header with no sections or segments (an empty-result case);
+    ``elf_dynamic`` exercises sections/symbols/libraries; ``elf_stripped``
+    exercises the LOAD-segment fallback.
+
+    Returns:
+        dict[str, bytes]: ELF sample names mapped to their bytes.
+    """
+    samples = byte_samples()
+    return {
+        name: samples[name] for name in ("elf_header", "elf_dynamic", "elf_stripped")
     }
 
 

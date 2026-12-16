@@ -13,7 +13,18 @@ Both parsers export the same contract so the engine can swap them freely.
 | `is_executable` | permission-derived |
 | `is_encoded` | `entropy > threshold` (currently a hard >5.0 for ELF) |
 
-## `elf_analyzer.py` — LIEF
+## `elf_analyzer.py` — LIEF / native engine
+
+> **CoreBytes 2.0:** ELF parsing is ported to the native engine.
+> `corebytes_engine.parse_elf` (built on `goblin`, pure memory-safe Rust)
+> returns the structural facts — imports, libraries, sections and the
+> LOAD-segment fallback — and `parse()` dispatches to it, falling back to the
+> LIEF reference otherwise (fail closed). The two produce the same `SectionInfo`
+> map, imports and libraries across the parity corpus — a well-formed dynamic
+> ELF and a stripped (segment-only) ELF (`tests/parity`). Entropy and
+> `is_encoded` are still derived in Python from each section's bytes, so the
+> engine returns facts only and sets no marker (invariant 9). A `goblin` parse
+> failure is a `ValueError` the caller treats as "not a valid ELF".
 
 Class `ELFAnalyzer(file_path)`:
 

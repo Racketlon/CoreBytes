@@ -92,6 +92,44 @@ pub struct IocFacts {
     pub commands: Vec<String>,
 }
 
+/// One section (or LOAD-segment fallback) parsed from an ELF file.
+///
+/// Mirrors the structural fields of the Python `SectionInfo`. Entropy and the
+/// `is_encoded` flag are *not* here: the Python layer derives them from `data`
+/// (via the entropy engine) so the threshold stays in Python (invariant 9).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ElfSection {
+    /// Section name (e.g. `.text`), or `[segment N]` for a LOAD-segment fallback.
+    pub name: String,
+    /// The section/segment bytes (read from the file, clamped to its bounds).
+    pub data: Vec<u8>,
+    /// Virtual address the section/segment loads at.
+    pub virtual_address: u64,
+    /// File offset the section/segment data begins at.
+    pub raw_offset: u64,
+    /// Whether the section/segment is executable.
+    pub is_executable: bool,
+}
+
+/// The structural facts parsed from an ELF file.
+///
+/// Field-for-field the inputs the Python `ELFAnalyzer` needs to build its
+/// `SectionInfo` map, imports and libraries. `sections` is in section-header
+/// order; `load_segments` is the stripped-binary fallback (used by Python only
+/// when `sections` is empty), each entry pre-named `[segment N]` by the
+/// program-header index.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ElfFacts {
+    /// Dynamic-symbol names (non-empty), in symbol-table order.
+    pub imports: Vec<String>,
+    /// Linked shared libraries (DT_NEEDED), in order.
+    pub libraries: Vec<String>,
+    /// Sections, in section-header order.
+    pub sections: Vec<ElfSection>,
+    /// LOAD segments, the fallback when there are no sections.
+    pub load_segments: Vec<ElfSection>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

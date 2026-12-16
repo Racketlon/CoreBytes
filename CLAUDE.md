@@ -1,12 +1,16 @@
 # CLAUDE.md
 
-Guidance for Claude Code (and other coding agents) working in the CoreBytes
-repository. Read this before touching code. The rules here are not style
-preferences — CoreBytes runs untrusted binaries, so a convenient shortcut in
-the sandbox, policy or verdict layer is a **security bug**, not a refactor.
+Guidance for Claude Code, OpenCode and other coding agents (and humans) working
+in the CoreBytes repository. Read this before touching code. The rules here are
+not style preferences — CoreBytes runs untrusted binaries, so a convenient
+shortcut in the sandbox, policy or verdict layer is a **security bug**, not a
+refactor.
 
 If anything here conflicts with a change you are about to make, stop and ask
 the maintainer (Racketlon) instead of weakening a boundary.
+
+The planned work, phase by phase, is in [`TODO.md`](TODO.md). This file says
+*how* to work; `TODO.md` says *what* is next.
 
 ---
 
@@ -28,13 +32,34 @@ the human makes the final call.
 - Live site: https://corebytes.ch
 - Repo: https://github.com/Racketlon/CoreBytes (GPL-3.0, Python ≥ 3.11)
 
+### Where it is going (CoreBytes 2.0)
+
+CoreBytes is being refactored from Python-only into **Python + Rust**, on a
+separate branch (§7). The direction, in one paragraph:
+
+- **Python stays the application**: GUI, CLI, pipeline, verdict rules, AI,
+  OSINT clients. It keeps owning every decision.
+- **Rust takes the parts that touch hostile bytes or the OS boundary**: file
+  parsers, entropy/strings/IoC extraction, YARA matching, and later a small
+  privileged helper, the app-box environment manager and the eBPF/ETW tracers.
+- **Go is server-only** (a future, separate, opt-in sync/licensing service).
+  It never ships inside the desktop client.
+- **C++ only where no Rust option exists** (e.g. a Windows API-hooking DLL).
+  It is optional, never a general engine.
+- New product areas: **app boxes** (persistent sandboxes for everyday apps such
+  as Spotify, Obsidian, Steam), **sandboxed jobs** (systemd user units / Task
+  Scheduler), and later **opt-in, end-to-end-encrypted sync** as a paid service.
+- Still **one executable per platform** and the same `.tar.gz` / `.zip` /
+  `.msi` release artifacts.
+
 ---
 
 ## 2. Non-negotiable invariants
 
 These are the rules that keep CoreBytes safe. **Never** break one to make a test
 pass, close an issue faster, or simplify code. If a task seems to require it,
-it's the wrong approach — surface the conflict instead.
+it's the wrong approach — surface the conflict instead. They apply to **every
+language** in the repo, Rust included.
 
 1. **No confinement weakening.** Never add a flag, env var, config or code path
    that skips the human confirmation, lets a sample choose its own policy, or
@@ -73,6 +98,22 @@ it's the wrong approach — surface the conflict instead.
 8. **Fail closed.** On ambiguity (unknown OS, missing backend, resolver without
    a `.trusted` marker, parse error), fall back to the hardest policy
    (`detonate`) and to "do not run", never to "allow".
+9. **Rust returns facts, Python decides.** Rust code returns parsed facts in a
+   versioned schema (§3.2). It never computes a verdict, never picks a policy
+   and never sets a trusted marker on its own initiative; the Python layer that
+   owns that decision today keeps owning it. A Rust panic, parse error or
+   schema-version mismatch is a parse error under invariant 8 (fail closed),
+   never "clean".
+10. **No silent network.** CoreBytes sends nothing unless the user turned that
+    feature on. Hash lookups (VirusTotal) and file uploads (Hybrid Analysis)
+    are separate switches, and an upload is never the default for new
+    features. Future sync is opt-in and end-to-end encrypted; the server must
+    never hold the decryption key. No telemetry, ever.
+11. **The privileged helper is a fixed menu, not a shell.** Anything that runs
+    as root/admin (planned `corebytes helper`) accepts only an explicit list of
+    typed operations (`start_sandbox`, `stop_sandbox`, `set_limits` …),
+    validates every argument, checks the caller, and never runs a command line
+    built from user or sample input. The GUI never runs as root.
 
 Known, documented gaps (don't "discover" them as new — see `PATCHED.md`):
 both platforms share the host kernel, so a kernel exploit is a residual risk
@@ -104,13 +145,28 @@ docs/              one subfolder per package; architecture.md is the map
 tests/             mirrors src/ layout; 540 passing (see §5)
 WiX/ , scripts/create_msi_installer.py , installers/   packaging
 PATCHED.md         security audit log (5 groups) — read before sandbox work
+TODO.md            the refactor plan and open tasks
+```
+
+Added on the refactor branch (§7), created as the phases in `TODO.md` land:
+
+```
+rust/                    Cargo workspace (one Cargo.lock)
+├── corebytes_engine/    PyO3 extension: parsers, entropy, strings/IoC, YARA-X
+├── corebytes_schema/    the versioned fact types shared with Python (serde)
+├── corebytes_helper/    privileged helper (later phase)
+└── corebytes_ebpf/      aya eBPF programs (later phase)
+profiles/                declarative app-box profiles (TOML), linux/ + windows/
+tests/parity/            Python-vs-Rust result comparisons on the same inputs
+benchmarks/              timing harness for the merge gate (§7)
 ```
 
 Shared state lives in `~/.corebytes/`: `policies`, `profiles`,
 `analysis-cache.json` (SHA256 → facts + `blocked`), the instance registry, and
-`.env` (API keys). CLI and GUI both read/write it.
+`.env` (API keys). CLI and GUI both read/write it. App-box data will live under
+`~/.corebytes/boxes/<profile>/`, never in the real home folder.
 
-### Three orchestrators, one per layer
+### 3.1 Three orchestrators, one per layer
 
 | Layer | Module | Owns |
 |---|---|---|
@@ -120,7 +176,35 @@ Shared state lives in `~/.corebytes/`: `policies`, `profiles`,
 
 Adding an OS = one folder under `monitoring/<os>/` + one under `sandbox/<os>/`,
 plus one explicit `if/elif` in `sandbox/handler.py`. No discovery magic — keep
-the dispatch readable.
+the dispatch readable. The Rust work does **not** change this: `core/engine.py`
+keeps choosing analysers; an analyser may simply call into `corebytes_engine`.
+
+### 3.2 Which language owns what
+
+| Area | Language | Notes |
+|---|---|---|
+| GUI, tray, CLI, pipeline, cache, policies | Python | unchanged |
+| Verdict rules (`cli/verdict.py`), human gate | Python | invariant 4, 9 |
+| AI (Ollama), VirusTotal, Hybrid Analysis | Python | thin HTTP clients |
+| Entropy, strings, IoC extraction, OS detect | Rust | `corebytes_engine` |
+| ELF/PE/Mach-O parsing (replaces lief/pefile) | Rust | `goblin`/`object` |
+| YARA matching (replaces yara-python) | Rust | YARA-X; vendored rules must still compile |
+| Math/Format decoders | Rust | port after parsers |
+| Unicorn decoder, document analyser (oletools) | Python | stay until a mature Rust option exists |
+| Privileged helper, app-box manager, systemd via D-Bus | Rust | later phases |
+| eBPF tracer (Linux), ETW tracer (Windows) | Rust | `aya`, `ferrisetw`; later phase |
+| Windows API-hook DLL | C++ | optional, only if Rust cannot do it |
+| Sync / license / update server | Go | separate private repo, never in the client |
+
+**The Python ↔ Rust boundary:** PyO3 functions take bytes or a path and return
+a plain dict built from a `corebytes_schema` type that carries a
+`schema_version`. Python checks the version and treats a mismatch as a parse
+error (invariant 8). Keep the boundary coarse — one call per analyser, not one
+per field — so it could later become IPC without rewriting callers.
+
+**Migration rule:** a Python analyser is replaced only after its Rust port
+returns the same facts on the parity corpus (`tests/parity/`) and is not
+slower. Until then both exist, and the Python one stays the reference.
 
 ---
 
@@ -140,6 +224,18 @@ yara-python), `gui` (pyside6), `dev` (pytest, black), `installer` (pyinstaller).
 The local model is Ollama `gemma3:1b` (short-context, ~4096 tokens — keep the
 evidence digest compact; never feed the model a full raw report).
 
+### Rust (refactor branch only)
+
+```bash
+rustup toolchain install stable          # pin in rust/rust-toolchain.toml
+uv pip install maturin
+cd rust/corebytes_engine && maturin develop --release   # builds + installs into the venv
+```
+
+`maturin develop` makes `import corebytes_engine` work inside `uv run`. Do not
+commit build output (`target/`, `*.so`, `*.pyd`). The eBPF crate needs nightly
+and `bpf-linker`; it is not needed for the engine.
+
 ---
 
 ## 5. Tests, lint, format — run before every PR
@@ -156,6 +252,16 @@ uv pip install ruff
 ruff check src tests scripts --select F401,F811,F841
 ```
 
+On the refactor branch, also:
+
+```bash
+cd rust
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+cd .. && uv run pytest tests/parity -q      # Python vs Rust must agree
+```
+
 > `CONTRIBUTING.md` calls `ruff`/`black` from `~/.venv/bin`. Either form is
 > fine; just don't commit a new tool into `pyproject.toml` without saying so.
 
@@ -163,17 +269,25 @@ ruff check src tests scripts --select F401,F811,F841
   fixtures at `/tmp/test_*.exe` — read each file's header before enabling.
 - **Add a regression test for every bug you fix.** Verdict and policy changes
   need a pinned test in `tests/cli/test_verdict.py` or `tests/sandbox/`.
-- `tests/sandbox/test_bwrap_args.py` snapshots the **complete** bwrap argv in
-  order — a change there must be a deliberate, reviewed diff.
+- The bwrap argv is pinned by `tests/sandbox/linux/test_backends.py` (the
+  `tests/sandbox/test_bwrap_args.py` named in older docs no longer exists) — a
+  change to the argv must be a deliberate, reviewed diff.
 - `tests/cli/test_verdict.py` pins `required_verdict` per source pair; verdict
   drift is a test break, not a silent report change.
 - `tests/conftest.py` redirects the decoy planter to `tmp_path`. **Never** let a
   test touch a real Downloads/home folder, and never write a literal
   `C:\Sandbox` into the checkout on Linux.
+- Every Rust parser gets a `cargo fuzz` target. A fuzz crash is a security bug:
+  fix it, then keep the crashing input as a regression test (synthetic bytes
+  only — never a real sample, see §8).
+- The existing Python tests must keep passing **unchanged** when an analyser
+  switches to Rust. If a test has to change, explain why in the PR.
 
 ---
 
 ## 6. Coding conventions
+
+### Python
 
 - Black, line length **88**. Imports at the top (platform-dispatch and CLI
   short-circuit imports are the only documented exceptions — comment any new
@@ -200,6 +314,25 @@ ruff check src tests scripts --select F401,F811,F841
 - Update `README.md` and the matching `docs/<package>/…` file when behaviour
   changes. Docs and code drift is treated as a bug.
 
+### Rust
+
+- `cargo fmt` and `clippy -D warnings` clean. Edition 2021 or later, stable
+  toolchain (except the eBPF crate).
+- Parser crates start with `#![forbid(unsafe_code)]`. Any `unsafe` elsewhere
+  needs a `// SAFETY:` comment and the maintainer's approval in the PR.
+- **No panics across the FFI boundary.** Every `#[pyfunction]` returns
+  `PyResult` and maps errors to a Python exception; no `unwrap()`/`expect()`
+  on data that came from a file. Bound every length, offset and loop count
+  read from input.
+- Doc comments (`///`) on every public item, with the same three-level rule as
+  Python: crate, type, function (what it returns, which errors).
+- Constants that mirror a Python value (thresholds, limits) are read from the
+  Python config at call time or passed in, never duplicated as a second
+  hard-coded copy.
+- Prefer well-known crates (`goblin`, `object`, `yara-x`, `serde`, `pyo3`,
+  `thiserror`). Adding a dependency is a supply-chain decision: say why in the
+  PR, and keep `cargo deny`/`cargo audit` clean once CI has them.
+
 ### Commit style
 
 Short, lowercase, descriptive subject with a type prefix:
@@ -208,19 +341,38 @@ Short, lowercase, descriptive subject with a type prefix:
 feat: added --cached to list the shared analysis cache
 update: fixed Windows PID propagation to the GUI
 docs: documented the combined Linux installer
+refactor(rust): ported entropy to corebytes_engine
 ```
 
 ---
 
 ## 7. Git & branch safety
 
-- Work on `master` or a new feature branch.
+- **`master` is the maintained, released branch.** Bug fixes and security fixes
+  for the current Python release land on `master` first.
+- **The refactor happens on `refactor/corebytes-2.0`.** All Rust, packaging and
+  app-box work goes there (or onto feature branches off it). Merge `master` into
+  the refactor branch regularly — at least after every `master` release — so
+  fixes are not lost. Never merge the refactor branch into `master` early.
+- **Merge gate** — the refactor branch merges into `master` only when all of
+  these hold, and the maintainer signs off:
+  1. The full Python suite and all Rust tests pass, with no §2 invariant changed.
+  2. The parity corpus gives identical facts and identical verdicts to `master`.
+  3. The static stage is measurably faster on the benchmark set (`benchmarks/`),
+     and nothing measured is slower.
+  4. The release scripts still produce `corebytes-installer*.tar.gz`,
+     `corebytes-installer-windows.zip` and `CoreBytes.msi`, and each one installs
+     and runs on a clean VM.
+  5. The lab loop (§8) has been run on the new build on Linux and Windows.
+- Work on `master`, the refactor branch, or a new feature branch off one of
+  them. Say in the PR which branch it targets.
 - **Do not touch the Matura freeze.** Branch `Matura_Arbeit` and tag
   `matura-arbeit-final` (commit `31ad48b`) are a frozen thesis reference. Never
   push to, rewrite, rebase, delete or merge that branch, and never move or
   delete that tag.
 - Never commit secrets. `.env` stays local; `src/corebytes/config/.env.example`
-  documents the key *names* only.
+  documents the key *names* only. License signing keys, update signing keys and
+  server credentials never enter this repository.
 - Never commit malware, payloads or sandbox artifacts (see §8). They belong in
   the lab, never in the repo or its history.
 
@@ -256,8 +408,8 @@ VBoxManage controlvm "<VM>" poweroff
 
 1. **Host-only by default.** A VM that holds or runs a sample is on `vboxnet0`
    (isolated, no internet, no route to the host's real network). Switch a VM to
-   `NAT` **only** to provision/update tooling (apt, pip, Ollama models), and
-   **switch it back to host-only before staging or detonating any sample.**
+   `NAT` **only** to provision/update tooling (apt, pip, Ollama models, rustup),
+   and **switch it back to host-only before staging or detonating any sample.**
 2. **Never detonate on NAT.** No sample — custom or real — runs while a VM can
    reach the internet or the host. No live C2 to the outside.
 3. **Lab-internal traffic only.** Payloads may "upload" / call back only to
@@ -273,7 +425,8 @@ VBoxManage controlvm "<VM>" poweroff
    captured samples and sandbox dumps never get committed, pasted into issues,
    or sent off-box. What lands in git is the *defensive* result: a new rule, a
    new monitor signal, a new policy constraint, a regression test, a `PATCHED.md`
-   entry.
+   entry. The parity corpus (§3.2) and fuzz seeds are synthetic or benign files
+   only.
 6. **Treat every victim VM as burned.** Snapshot before a run, restore after.
    Assume a detonated sample may have tried to escape; never reuse a victim VM
    for anything trusted.
@@ -302,30 +455,50 @@ commit messages, exactly as the thesis does.
 
 ## 9. Roadmap context (so your changes fit the direction)
 
-These are planned, not yet built. Keep new code factored so they stay possible;
-do not start them without the maintainer's go-ahead on scope.
+The full, phase-by-phase plan with open tasks is in [`TODO.md`](TODO.md). Do
+not start a phase, or a task marked *needs go-ahead*, without the maintainer's
+approval on scope. In short:
 
-- **Web-based subscriptions**: faster threat alerts, team collaboration, shared
-  policies/reports. Likely a service that consumes CoreBytes results — keep the
-  local analysis/sandbox core independent of any cloud/account layer, and keep
-  the "local-first, data stays on host" guarantee the default.
-- **Collaboration**: sharing policies, profiles and reports between users.
-  Anything shared is *data*, never an instruction to the analysis engine or the
-  model (same untrusted-input stance as §2.4).
-- **Broader format/OS support**: add via the `monitoring/<os>/` +
-  `sandbox/<os>/` + `handler.py` pattern (§3), one platform at a time, each with
-  its own tests.
-- **Outreach** (Discord/OwlSec, clubs): docs, demos and the public site — never
-  a reason to relax a safety default or to ship an "easier" unconfined path.
+1. **Groundwork** — CI, Rust workspace, maturin in the build scripts, parity and
+   benchmark harnesses.
+2. **Rust engine** — port the static analysers listed in §3.2, one at a time.
+3. **Daemon and helper** — split into `gui` / `daemon` / root `helper` modes of
+   the same executable, talking over a local socket / named pipe.
+4. **App boxes and sandboxed jobs** — declarative profiles; Linux first
+   (bubblewrap + seccomp + Landlock + cgroups, systemd over D-Bus), then
+   Windows (Sandboxie-Plus; investigate AppContainer + Job Objects).
+5. **Tracers** — eBPF on Linux, ETW on Windows, replacing strace/Sysmon as the
+   evidence stream.
+6. **Opt-in sync and subscriptions** — server in a separate repo (Go).
+
+Standing rules for that direction:
+
+- Keep the local analysis/sandbox core independent of any cloud/account layer.
+  Every feature that works today must keep working offline, without an account.
+- Anything shared or downloaded (policies, profiles, reports, rule packs) is
+  *data*, never an instruction to the analysis engine or the model (same
+  untrusted-input stance as §2.4). Official profiles and rule packs are signed.
+- An app box that *launches* an app is not the same as one that was *tested for
+  isolation*. Profiles track both states separately; never present the first
+  as the second.
+- Broader format/OS support: add via the `monitoring/<os>/` + `sandbox/<os>/` +
+  `handler.py` pattern (§3.1), one platform at a time, each with its own tests.
+- Outreach (Discord/OwlSec, clubs): docs, demos and the public site — never a
+  reason to relax a safety default or to ship an "easier" unconfined path.
 
 ---
 
 ## 10. Definition of done for a change
 
-- [ ] No §2 invariant weakened (re-check if you touched sandbox/policy/verdict/AI).
+- [ ] No §2 invariant weakened (re-check if you touched sandbox/policy/verdict/AI,
+      the helper, or the Python ↔ Rust boundary).
 - [ ] CLI and GUI stay in parity if the change is user-visible.
 - [ ] Core test suite passes; a regression test covers the fix/feature.
 - [ ] `black --check` and `ruff` clean.
-- [ ] `README.md` and the matching `docs/` file updated.
+- [ ] Rust changes: `cargo fmt`, `clippy -D warnings`, `cargo test` and
+      `tests/parity` clean; new parsers have a fuzz target.
+- [ ] `README.md`, the matching `docs/` file and, if a task was finished,
+      `TODO.md` updated.
 - [ ] No secrets, samples or real paths added; Matura freeze untouched.
+- [ ] PR targets the right branch (§7).
 - [ ] If a sandbox/verdict gap was found and fixed, `PATCHED.md` updated.

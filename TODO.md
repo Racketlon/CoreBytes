@@ -1,0 +1,230 @@
+# CoreBytes TODO — the 2.0 refactor
+
+This file is the public plan for CoreBytes 2.0: what is being built, in which
+order, and what is still open. It is written for contributors and for coding
+agents (Claude Code, OpenCode). **Read [`CLAUDE.md`](CLAUDE.md) first** — its
+invariants (§2) apply to every task below, in every language.
+
+- **Branch:** `refactor/corebytes-2.0`. `master` stays the maintained release
+  branch until the merge gate below is met.
+- **Status markers:** `[ ]` open · `[~]` in progress (put your name or PR) ·
+  `[x]` done. *needs go-ahead* = ask the maintainer before starting.
+- **Want to help?** Open an issue saying which task you take, then a PR against
+  `refactor/corebytes-2.0`. Small PRs (one analyser, one profile) are best.
+
+---
+
+## The goal in one paragraph
+
+Keep Python as the application (GUI, CLI, pipeline, verdict rules, AI, OSINT)
+and move the code that reads hostile bytes or touches the OS boundary into
+Rust, compiled into the same executable through PyO3. Then add app boxes
+(persistent sandboxes for everyday apps), sandboxed background jobs, real
+kernel-level tracers, and finally an opt-in, end-to-end-encrypted sync service.
+CoreBytes stays local-first, telemetry-free and GPLv3, and still ships as one
+executable per platform in the same `.tar.gz` / `.zip` / `.msi` archives.
+
+### Language decisions
+
+| Language | Used for | Not used for |
+|---|---|---|
+| Python | GUI, CLI, pipeline, verdict rules, human gate, AI, VirusTotal, Hybrid Analysis | parsing hostile bytes (after Phase 1) |
+| Rust | parsers, entropy, strings/IoC, YARA-X, privileged helper, app-box manager, eBPF/ETW tracers | deciding verdicts or policies |
+| Go | the future sync/license/update server (separate repo) | anything inside the desktop client |
+| C++ | an optional Windows API-hook DLL, only if Rust cannot do it | a general engine |
+
+### Decided against (and why)
+
+- **A Go daemon inside the client.** It would split sandbox logic across a
+  third language and break "CLI is the source of truth". The daemon is a mode
+  of the same executable instead.
+- **A rewrite from scratch.** The Python code has 540 tests and a hardened
+  verdict layer. We port analyser by analyser, with parity checks.
+- **A C++ engine "to use C++".** No component needs it today.
+- **Microservices, Kubernetes, message brokers, a plugin framework.** No
+  problem they would solve yet.
+- **Any telemetry or default upload.** See CLAUDE.md invariant 10.
+
+---
+
+## Merge gate (refactor branch → master)
+
+All must be true, then the maintainer signs off:
+
+- [ ] Full Python suite (540+) and all Rust tests pass; no CLAUDE.md §2 invariant changed
+- [ ] Parity corpus: identical facts and identical verdicts to `master`
+- [ ] Static stage measurably faster on `benchmarks/`; nothing measured is slower
+- [ ] Release scripts still produce `corebytes-installer*.tar.gz`,
+      `corebytes-installer-windows.zip` and `CoreBytes.msi`; each installs and
+      runs on a clean VM
+- [ ] Lab hardening loop (CLAUDE.md §8) run on the new build, Linux and Windows
+- [ ] README, `docs/` and `RELEASE_NOTES.md` describe the new build
+
+The merge gate is about **Phases 0–1** (and Phase 2 if it is ready). Later
+phases can land on `master` afterwards as normal feature branches.
+
+---
+
+## Phase 0 — Groundwork
+
+Goal: the refactor branch builds and tests itself, with no user-visible change.
+
+- [ ] Create `refactor/corebytes-2.0` from `master`
+- [ ] Add GitHub Actions CI (none exists yet): Linux + Windows, `uv sync`,
+      pytest core suite, `black --check`, `ruff`
+- [ ] Add `rust/` Cargo workspace with `rust-toolchain.toml` (stable) and an
+      empty `corebytes_engine` PyO3 crate that exposes `version()`
+- [ ] Add `corebytes_schema` crate: fact types with `schema_version`, plus the
+      Python-side check that turns a version mismatch into a parse error
+- [ ] Hook `maturin build --release` into `installers/build_corebytes.sh`,
+      `installers/build_corebytes_windows.ps1` and `scripts/create_msi_installer.py`
+      before the PyInstaller step; confirm the `.so`/`.pyd` lands in the bundle
+- [ ] Keep PyInstaller **`--onedir`** for installed builds (no temp-folder
+      extraction, which matters once a root helper exists)
+- [ ] CI: add `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`
+- [ ] `tests/parity/`: harness that runs a Python analyser and its Rust port on
+      the same input and diffs the facts
+- [ ] Parity corpus: synthetic and benign files only (system binaries, built
+      test programs, crafted edge cases). No malware in the repo
+- [ ] `benchmarks/`: time each static analyser and the whole static stage on
+      the corpus; store results as JSON so CI can compare branches
+- [ ] Linux release builds on an older distribution (glibc baseline), not on
+      the dev machine
+- [ ] Fix `docs/testing.md`: it names `tests/sandbox/test_bwrap_args.py`, which
+      no longer exists (the argv tests are in `tests/sandbox/linux/test_backends.py`)
+- [ ] Fix `pyproject.toml` URLs that point to `tree/main` / `blob/main`
+      (the branch is `master`)
+
+## Phase 1 — Rust engine (`corebytes_engine`)
+
+Goal: the static stage runs on Rust, same facts, faster. Port **one analyser
+per PR**; the Python version stays until parity passes, then it is removed in
+a separate PR.
+
+- [ ] `analysis/static/entropy.py` → Rust (whole-file and per-section/window)
+- [ ] `analysis/static/detect_os.py` → Rust (magic-byte format detection)
+- [ ] `analysis/static/ioc_extractor.py` → Rust (strings, IPs, URLs, domains,
+      API names); patterns still come from `config/configs.py`
+- [ ] `analysis/static/elf_analyzer.py` (lief) → Rust with `goblin`/`object`
+- [ ] `analysis/static/pefile_analyzer.py` (pefile) → Rust; add imphash,
+      overlay, section entropy, packer hints, Authenticode present/absent
+- [ ] `analysis/static/yara_analyzer.py` (yara-python) → YARA-X. First check
+      that every rule in `analysis/static/yara/` and `yara/vendor/` compiles
+      and matches the same test files; list any rule that needs changes.
+      The `__yara_verdict__` marker is still set by Python
+- [ ] `decoders/math_decoder.py` and `decoders/format_decoder.py` → Rust
+- [ ] Stay in Python for now: `decoders/unicorn_decoder.py` (unicorn),
+      `document_analyzer.py` (oletools). Revisit later
+- [ ] `cargo fuzz` target for every parser; run in CI for a short time per PR
+- [ ] Remove `lief`, `pefile`, `yara-python` from the `analysis` extra once
+      nothing imports them
+- [ ] Update `docs/analysis/` and `docs/architecture.md`
+
+## Phase 2 — Daemon and privileged helper
+
+Goal: one executable, several modes; only a small Rust helper runs as root.
+
+- [ ] Modes of the same executable: `corebytes gui`, `corebytes <cli flags>`,
+      `corebytes daemon`, `corebytes helper`, `corebytes run --profile <name>`
+- [ ] `corebytes daemon` (Python): Downloads watcher, scheduled scans, app-box
+      manager, later sync. Started by a systemd **user** unit / Windows login
+- [ ] `corebytes helper` (Rust, `corebytes_helper`): fixed list of typed
+      operations only (CLAUDE.md invariant 11); dispatched at the very top of
+      the entry point before PySide6 or other heavy imports
+- [ ] Linux: socket-activated `corebytes-helper.socket`, caller check with
+      `SO_PEERCRED` + polkit rule; exits when idle; logs every command
+- [ ] Windows: helper as a Windows service, named pipe with caller check
+- [ ] The helper only runs from the root-owned install folder, never from a
+      user-writable path
+- [ ] Fuzz the helper's IPC parser
+- [ ] Move `--background`, `--ps`, `--kill` handling to talk to the daemon,
+      keeping the same CLI flags and GUI behaviour
+- [ ] Installers add the units, polkit rule and Windows service *needs go-ahead*
+
+## Phase 3 — App boxes and sandboxed jobs *needs go-ahead*
+
+Goal: run everyday apps and background jobs in persistent, profile-defined
+sandboxes. Separate from the malware analysis box: online, persistent, quiet.
+
+- [ ] Profile format (TOML) in `profiles/`: binary, read-only and read-write
+      paths, network on/off/allowlist, devices (GPU, audio, input), D-Bus
+      names, limits. Profiles are data: validate and resolve every path; a
+      bad profile fails closed
+- [ ] Two separate status fields per profile: *launches* and
+      *isolation tested*. The GUI shows both
+- [ ] Signed official profiles; user profiles allowed but marked as such
+- [ ] Linux backend: bubblewrap + seccomp + **Landlock** + cgroups v2,
+      `xdg-dbus-proxy` for D-Bus, `xdg-desktop-portal` for file pickers,
+      persistent home under `~/.corebytes/boxes/<profile>/`
+- [ ] Prefer Wayland; show a warning when a profile needs X11 (X11 lets apps
+      read other windows and keystrokes)
+- [ ] Apps already installed as Flatpak: read and tighten their Flatpak
+      permissions instead of wrapping them again
+- [ ] First profiles: **Spotify**, **Obsidian** (vault folder only; community
+      plugins are untrusted code). Then **Steam** (its runtime already uses
+      bubblewrap — test nesting early) and **Epic Games** (Windows, or Heroic
+      on Linux)
+- [ ] Document as unsupported: games with kernel anti-cheat (Easy Anti-Cheat,
+      BattlEye, …), which refuse to run in sandboxes
+- [ ] Windows backend: Sandboxie-Plus boxes per profile; investigate
+      AppContainer + restricted tokens + Job Objects as a native option.
+      Check Sandboxie-Plus licence terms before relying on certificate-gated
+      features. Document what each backend does *not* guarantee
+- [ ] Sandboxed jobs: `corebytes jobs add|list|pause|remove`; on Linux, generate
+      a `.service` + `.timer` pair in `~/.config/systemd/user/` whose
+      `ExecStart` runs `corebytes run --profile <name> -- <cmd>`, with systemd
+      hardening (`NoNewPrivileges`, `PrivateTmp`, `ProtectSystem`, `MemoryMax` …)
+- [ ] Talk to systemd over **D-Bus**, not by parsing `systemctl` output
+- [ ] Windows jobs: Task Scheduler tasks launching into the app box
+- [ ] Hardening audit: score existing systemd services and suggest drop-in
+      overrides; applying one goes through the helper and needs confirmation
+- [ ] GUI tab "App boxes & jobs" with CLI parity (CLAUDE.md invariant 6)
+
+## Phase 4 — Kernel-level tracers
+
+Goal: richer, harder-to-evade evidence than strace and Sysmon.
+
+- [ ] Linux: `corebytes_ebpf` with `aya` — exec, file open, connect, `ptrace`,
+      `mprotect`/`mmap` with exec flags, for the sandboxed process tree only.
+      Loaded by the helper. Plugs into `monitoring/linux/` as a detector that
+      emits trusted markers
+- [ ] Windows: ETW consumer with `ferrisetw` (process, file, registry,
+      network), reducing the dependency on Sysmon
+- [ ] Keep strace/Sysmon as fallbacks; fail closed if no tracer is available
+- [ ] Lab loop on both platforms before switching the default
+- [ ] Optional, later: C++ Detours hook DLL for API-level tracing inside
+      Sandboxie, only if ETW is not enough *needs go-ahead*
+
+## Phase 5 — Opt-in sync and subscriptions *needs go-ahead*
+
+Goal: paid convenience features that need a server. Everything local stays
+free and works without an account.
+
+- [ ] Server in a **separate private repo** (`corebytes-cloud`, Go, Postgres,
+      S3-compatible storage), hosted in Switzerland or the EU
+- [ ] End-to-end encrypted sync of settings, policies, profiles, verdict cache,
+      reports and custom YARA rules. Never sample files. Keys derived on the
+      device (Argon2id); the server stores ciphertext only. Use an established
+      design, not a home-made one; include a recovery key
+- [ ] Signed offline license token (Ed25519), verified in Rust; grace period
+      for offline use. No private keys in the client
+- [ ] Payments via a merchant of record (handles VAT) or Stripe — decide
+- [ ] Signed update manifests; the daemon verifies before offering an update
+- [ ] Code signing for Windows builds; signed checksums for Linux archives
+- [ ] Contributor License Agreement before accepting outside PRs to code that
+      may be relicensed
+- [ ] External security review of helper and sync before charging money
+- [ ] Later: community hash reputation (hashes and verdicts only, poisoning
+      protection), Team tier, Linux ARM64 builds, AppImage
+
+## Small items that can be done any time
+
+- [ ] Make Hybrid Analysis upload opt-in (hash lookup stays separate) *needs go-ahead*
+- [ ] Sandbox run diff: before/after file-system snapshot and process tree as a
+      timeline in the report
+- [ ] MITRE ATT&CK technique IDs on monitor findings
+- [ ] JSON / STIX 2.1 export of IoCs
+- [ ] `AGENTS.md` pointing to `CLAUDE.md`, for agents that look for that name
+- [ ] Threat model document in `docs/security/`: sandbox escape, malicious
+      profile, parser exploit, tampered sync, tampered update, user granting
+      too much

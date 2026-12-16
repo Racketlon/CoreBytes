@@ -43,7 +43,20 @@ Edge behaviour:
   pseudo-sections derived from `LOAD` program headers — the scanner still
   sees *data*, just under a synthetic name.
 
-## `pefile_analyzer.py` — pefile
+## `pefile_analyzer.py` — pefile / native engine
+
+> **CoreBytes 2.0:** PE parsing is ported to the native engine.
+> `corebytes_engine.parse_pe` (built on `goblin`, pure memory-safe Rust) returns
+> the section facts and `parse()` dispatches to it, falling back to the `pefile`
+> reference otherwise (fail closed). The two produce the same `SectionInfo` map
+> across the parity corpus — a well-formed three-section image, an empty-section
+> image, and one whose final section runs past the file end (the content clamps,
+> matching `pefile`'s `get_data`) (`tests/parity`). The port reproduces
+> `pefile`'s `FileAlignment` raw-pointer adjustment so section bytes are
+> identical. Entropy and `is_encoded` are still derived in Python from each
+> section's bytes, so the engine returns facts only (invariant 9). A `goblin`
+> parse failure is re-raised as `pefile.PEFormatError`, so a malformed PE is
+> rejected the same way on either path.
 
 Same shape over PE files. Differences worth knowing:
 

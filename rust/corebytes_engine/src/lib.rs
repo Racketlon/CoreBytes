@@ -9,13 +9,14 @@
 //!
 //! Beyond version/schema introspection (used by the Python loader to verify the
 //! boundary and fail closed on a mismatch), the ported analysers live here:
-//! [`shannon_entropy`], [`detect_os_format`], [`ioc::IocScanner`] and
-//! [`parse_elf`].
+//! [`shannon_entropy`], [`detect_os_format`], [`ioc::IocScanner`],
+//! [`parse_elf`] and [`parse_pe`].
 
 mod detect_os;
 mod elf;
 mod entropy;
 mod ioc;
+mod pe;
 
 use corebytes_schema::{EngineInfo, SCHEMA_VERSION};
 use pyo3::prelude::*;
@@ -127,7 +128,7 @@ fn parse_elf(py: Python<'_>, data: &Bound<'_, PyBytes>) -> PyResult<Py<PyDict>> 
     elf_facts_to_pydict(py, &facts)
 }
 
-/// Build the section/segment list as Python dicts.
+/// Build a section/segment list as Python dicts (shared by ELF and PE).
 ///
 /// # Arguments
 /// * `py` - the active Python token.
@@ -138,9 +139,9 @@ fn parse_elf(py: Python<'_>, data: &Bound<'_, PyBytes>) -> PyResult<Py<PyDict>> 
 ///
 /// # Errors
 /// `PyErr` if the list cannot be built.
-fn elf_sections_to_pylist(
+fn sections_to_pylist(
     py: Python<'_>,
-    sections: &[corebytes_schema::ElfSection],
+    sections: &[corebytes_schema::Section],
 ) -> PyResult<Py<pyo3::types::PyList>> {
     let list = pyo3::types::PyList::empty(py);
     for section in sections {
@@ -170,11 +171,39 @@ fn elf_facts_to_pydict(py: Python<'_>, facts: &corebytes_schema::ElfFacts) -> Py
     let dict = PyDict::new(py);
     dict.set_item("imports", facts.imports.clone())?;
     dict.set_item("libraries", facts.libraries.clone())?;
-    dict.set_item("sections", elf_sections_to_pylist(py, &facts.sections)?)?;
+    dict.set_item("sections", sections_to_pylist(py, &facts.sections)?)?;
     dict.set_item(
         "load_segments",
-        elf_sections_to_pylist(py, &facts.load_segments)?,
+        sections_to_pylist(py, &facts.load_segments)?,
     )?;
+    Ok(dict.into())
+}
+
+/// Parse a PE file into a facts dict for the Python `PEFileAnalyzer`.
+///
+/// The Rust port of `PEFileAnalyzer.parse` (via `goblin`); it returns the same
+/// section map the pefile path produces on the parity corpus (CLAUDE.md §3.2).
+/// Facts only - no entropy, no verdict, no marker (invariant 9); Python derives
+/// entropy and `is_encoded` from each section's `data`.
+///
+/// # Arguments
+/// * `py` - the active Python token.
+/// * `data` - the whole PE file as `bytes`.
+///
+/// # Returns
+/// A dict `{sections}`; each section is
+/// `{name, data, virtual_address, raw_offset, is_executable}`.
+///
+/// # Errors
+/// `ValueError("Not a valid PE file")` if `goblin` rejects the bytes (the Python
+/// wrapper re-raises this as `pefile.PEFormatError` to match the reference).
+#[pyfunction]
+fn parse_pe(py: Python<'_>, data: &Bound<'_, PyBytes>) -> PyResult<Py<PyDict>> {
+    let facts = pe::parse_facts(data.as_bytes()).map_err(|e| match e {
+        pe::PeError::NotValid => pyo3::exceptions::PyValueError::new_err("Not a valid PE file"),
+    })?;
+    let dict = PyDict::new(py);
+    dict.set_item("sections", sections_to_pylist(py, &facts.sections)?)?;
     Ok(dict.into())
 }
 
@@ -197,6 +226,7 @@ fn corebytes_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(shannon_entropy, m)?)?;
     m.add_function(wrap_pyfunction!(detect_os_format, m)?)?;
     m.add_function(wrap_pyfunction!(parse_elf, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_pe, m)?)?;
     m.add_class::<ioc::IocScanner>()?;
     Ok(())
 }

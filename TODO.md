@@ -149,8 +149,18 @@ a separate PR.
       and libraries on synthetic dynamic + stripped ELF fixtures
       (`tests/parity`). Entropy/`is_encoded` still derived in Python.
       (lief stays installed for the fallback until Phase 1 removes it.)
-- [ ] `analysis/static/pefile_analyzer.py` (pefile) → Rust; add imphash,
-      overlay, section entropy, packer hints, Authenticode present/absent
+- [x] `analysis/static/pefile_analyzer.py` (pefile) → Rust — `corebytes_engine`
+      `.parse_pe` (goblin) returns the section map; `parse()` dispatches to it
+      with the pefile `_parse_python` as the parity reference and fallback.
+      Byte-identical `SectionInfo` map on synthetic PE fixtures (empty, three
+      sections, over-long final section that clamps); the port reproduces
+      pefile's `FileAlignment` raw-pointer adjustment, and a parse failure is
+      re-raised as `pefile.PEFormatError` so bad input is rejected the same way
+      on either path (`tests/parity`). Entropy/`is_encoded` still derived in
+      Python. (pefile stays installed for the fallback until Phase 1 removes it.)
+- [ ] PE feature-add (not a parity port, no pefile reference): imphash, overlay,
+      section entropy exposure, packer hints, Authenticode present/absent —
+      additive facts on top of `parse_pe`, each with its own tests
 - [ ] `analysis/static/yara_analyzer.py` (yara-python) → YARA-X. First check
       that every rule in `analysis/static/yara/` and `yara/vendor/` compiles
       and matches the same test files; list any rule that needs changes.

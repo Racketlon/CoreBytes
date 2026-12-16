@@ -335,6 +335,130 @@ def _stripped_elf() -> bytes:
     return ehdr + phdrs + code
 
 
+def _pe_image(sections: list[tuple[bytes, int, int, int, int]], body: bytes) -> bytes:
+    """
+    Assemble a PE32+ image from section-header specs and a data body.
+
+    Builds an ``MZ`` DOS stub, a ``PE\\0\\0`` signature, a PE32+ optional header
+    (FileAlignment 0x200, SectionAlignment 0x1000) and the given section table,
+    then appends ``body`` after a 0x200-byte header region. Everything is
+    synthetic (not a runnable program), so pefile and the ``goblin`` port can be
+    compared without a binary in the repo.
+
+    Args:
+        sections (list[tuple[bytes, int, int, int, int]]): One
+            ``(name, rva, raw_pointer, raw_size, characteristics)`` per section.
+        body (bytes): The bytes placed after the 0x200 header region (the section
+            data, laid out by the ``raw_pointer`` values).
+
+    Returns:
+        bytes: The assembled PE32+ image.
+    """
+    e_lfanew = 0x80
+    count = len(sections)
+    # COFF header: x86-64, N sections, 0xF0-byte optional header, EXE | large-aware.
+    coff = struct.pack("<HHIIIHH", 0x8664, count, 0, 0, 0, 0xF0, 0x22)
+    # PE32+ standard fields (24 bytes): magic 0x20b, entry/base at RVA 0x1000.
+    opt_std = struct.pack("<HBBIIIII", 0x20B, 1, 0, 0x200, 0x400, 0, 0x1000, 0x1000)
+    # PE32+ windows-specific fields (88 bytes).
+    opt_win = struct.pack(
+        "<QIIHHHHHHIIIIHHQQQQII",
+        0x140000000,  # ImageBase
+        0x1000,  # SectionAlignment
+        0x200,  # FileAlignment
+        6,
+        0,  # OS version
+        0,
+        0,  # Image version
+        6,
+        0,  # Subsystem version
+        0,  # Win32VersionValue
+        0x8000,  # SizeOfImage
+        0x200,  # SizeOfHeaders
+        0,  # CheckSum
+        3,  # Subsystem (CUI)
+        0,  # DllCharacteristics
+        0x100000,
+        0x1000,  # stack reserve/commit
+        0x100000,
+        0x1000,  # heap reserve/commit
+        0,  # LoaderFlags
+        16,  # NumberOfRvaAndSizes
+    )
+    datadirs = b"\x00" * (16 * 8)
+    opt = opt_std + opt_win + datadirs
+
+    table = b""
+    for name, rva, raw_pointer, raw_size, chars in sections:
+        # Name, VirtualSize, VirtualAddress, SizeOfRawData, PointerToRawData,
+        # relocation/line-number pointers and counts (unused), Characteristics.
+        table += struct.pack(
+            "<8sIIIIIIHHI", name, 0x200, rva, raw_size, raw_pointer, 0, 0, 0, 0, chars
+        )
+
+    dos = b"MZ" + b"\x00" * (0x3C - 2) + struct.pack("<I", e_lfanew)
+    dos = dos + b"\x00" * (e_lfanew - len(dos))
+    headers = dos + b"PE\x00\x00" + coff + opt + table
+    # Pad the headers out to SizeOfHeaders (0x200), where section data begins.
+    headers = headers + b"\x00" * (0x200 - len(headers))
+    return headers + body
+
+
+def _pe_no_sections() -> bytes:
+    """
+    Build a valid PE32+ image with a well-formed optional header and 0 sections.
+
+    The empty-section-map case (pefile and goblin both parse it to no sections).
+
+    Returns:
+        bytes: A parseable PE32+ image with no sections.
+    """
+    return _pe_image([], b"")
+
+
+def _pe_sections() -> bytes:
+    """
+    Build a well-formed PE32+ image with three sections.
+
+    Three sections - ``.text`` (code, executable), ``.rdata`` (read-only data)
+    and ``.data`` (read-write) - each 0x200 bytes of raw data at a 0x200-aligned
+    file offset, with distinct contents so ``get_data`` is verifiable.
+
+    Returns:
+        bytes: A parseable PE32+ image carrying three sections.
+    """
+    # Distinct section bodies, so the section bytes (and entropy) are verifiable.
+    text_data = bytes(range(16)) + b"\x90" * (0x200 - 16)
+    rdata_data = b"hello rdata\x00" + b"\x00" * (0x200 - 12)
+    data_data = b"DATA" * (0x200 // 4)
+    sections = [
+        (b".text", 0x1000, 0x200, 0x200, 0x60000020),  # CODE | EXECUTE | READ
+        (b".rdata", 0x2000, 0x400, 0x200, 0x40000040),  # INIT_DATA | READ
+        (b".data", 0x3000, 0x600, 0x200, 0xC0000040),  # READ | WRITE
+    ]
+    return _pe_image(sections, text_data + rdata_data + data_data)
+
+
+def _pe_clamped_section() -> bytes:
+    """
+    Build a PE32+ image whose last section's raw data runs past the file end.
+
+    ``.data`` declares SizeOfRawData 0x400 but only 0x200 bytes are present, so a
+    correct reader clamps the section content to what exists. Exercises the
+    port's clamp against pefile's slice-clamp.
+
+    Returns:
+        bytes: A parseable PE32+ image with an over-long final section.
+    """
+    text_data = bytes(range(16)) + b"\x90" * (0x200 - 16)
+    data_data = b"DATA" * (0x200 // 4)  # only 0x200 bytes, though 0x400 declared
+    sections = [
+        (b".text", 0x1000, 0x200, 0x200, 0x60000020),
+        (b".data", 0x2000, 0x400, 0x400, 0xC0000040),  # SizeOfRawData past EOF
+    ]
+    return _pe_image(sections, text_data + data_data)
+
+
 def byte_samples() -> dict[str, bytes]:
     """
     Return the named byte blobs the harnesses analyse.
@@ -360,6 +484,9 @@ def byte_samples() -> dict[str, bytes]:
         "ioc_rich": _ioc_rich(),
         "elf_dynamic": _dynamic_elf(),
         "elf_stripped": _stripped_elf(),
+        "pe_no_sections": _pe_no_sections(),
+        "pe_sections": _pe_sections(),
+        "pe_clamped_section": _pe_clamped_section(),
     }
 
 
@@ -379,6 +506,28 @@ def elf_samples() -> dict[str, bytes]:
     samples = byte_samples()
     return {
         name: samples[name] for name in ("elf_header", "elf_dynamic", "elf_stripped")
+    }
+
+
+def pe_samples() -> dict[str, bytes]:
+    """
+    Return the corpus blobs that are parseable PE files.
+
+    The PE parity harness runs over only these. ``pe_no_sections`` is a valid
+    image with an empty section map; ``pe_sections`` exercises the section map
+    (names, RVAs, raw offsets, executable flag and section bytes);
+    ``pe_clamped_section`` exercises a final section whose raw data runs past the
+    file end (the content must clamp). ``pe_header`` is excluded: it has no
+    optional header, which pefile rejects (its error-path parity lives in the
+    PE parity test's rejection case).
+
+    Returns:
+        dict[str, bytes]: PE sample names mapped to their bytes.
+    """
+    samples = byte_samples()
+    return {
+        name: samples[name]
+        for name in ("pe_no_sections", "pe_sections", "pe_clamped_section")
     }
 
 

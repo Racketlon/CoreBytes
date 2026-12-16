@@ -3,6 +3,11 @@ PE File Analyzer Module
 
 Parses PE (Portable Executable) files and extracts section information
 including entropy analysis for identifying encoded payloads.
+
+Parsing dispatches to the native ``corebytes_engine`` (goblin) when it is
+available; the ``pefile`` path is kept as the parity reference and the
+fail-closed fallback (CLAUDE.md §3.2, invariant 8). Both produce the same
+section map on the parity corpus.
 """
 
 from dataclasses import dataclass
@@ -10,9 +15,17 @@ from pathlib import Path
 
 import pefile
 
+from corebytes.analysis.rust_engine import RustEngineUnavailable, load_engine
+
 from .entropy import Entropy
 
 from corebytes.config.configs import PE_SECTION_HIGH_ENTROPY_THRESHOLD
+
+# IMAGE_SCN_MEM_EXECUTE: the PE section characteristic bit that marks a section
+# as executable. Fixed by the PE/COFF format (not a CoreBytes tunable), named
+# once here (CLAUDE.md §6) for the pefile path; the native engine carries its
+# own copy from the format spec.
+_IMAGE_SCN_MEM_EXECUTE = 0x20000000
 
 
 @dataclass
@@ -69,42 +82,137 @@ class PEFileAnalyzer:
         self.pe: pefile.PE | None = None
         self.entropy = Entropy()
         self.sections: dict[str, SectionInfo] = {}
+        # True once parse() has run (either path). The helper methods use this to
+        # lazily parse, so the native path (which leaves self.pe as None) is not
+        # mistaken for "not yet parsed".
+        self._parsed = False
+        # Native parser (goblin) when available; the pefile path is the parity
+        # reference and the fallback (fail closed, CLAUDE.md invariant 8).
+        try:
+            self._engine = load_engine()
+        except RustEngineUnavailable:
+            self._engine = None
 
     def parse(self) -> None:
         """
         Parse the PE file and extract section information.
 
         Calculates entropy for each section and determines if sections
-        are executable or appear to be encoded.
+        are executable or appear to be encoded. Dispatches to the native engine
+        when available, falling back to the pefile reference otherwise; both
+        produce the same section map on the parity corpus.
+
+        Raises:
+            pefile.PEFormatError: If the bytes are not a valid PE file.
 
         """
-        self.pe = pefile.PE(self.file_path)
+        raw = Path(self.file_path).read_bytes()
+
+        if self._engine is not None:
+            self._parse_rust(raw)
+        else:
+            self._parse_python(raw)
+
+    def _section_from_fields(
+        self,
+        name: str,
+        data: bytes,
+        virtual_address: int,
+        raw_offset: int,
+        is_executable: bool,
+    ) -> SectionInfo:
+        """
+        Build a ``SectionInfo``, deriving entropy and the encoded flag.
+
+        Entropy and ``is_encoded`` are computed in Python (from the section
+        bytes) for both the native and the pefile paths, so the threshold lives
+        in one place and the engine returns facts only (invariant 9).
+
+        Args:
+            name (str): Section name.
+            data (bytes): Section bytes.
+            virtual_address (int): RVA the section loads at.
+            raw_offset (int): File offset of the section data.
+            is_executable (bool): Whether the section is executable.
+
+        Returns:
+            SectionInfo: The populated section record.
+        """
+        entropy = self.entropy.calculate_shannon_entropy(data)
+        return SectionInfo(
+            name=name,
+            data=data,
+            size=len(data),
+            entropy=entropy,
+            virtual_address=virtual_address,
+            raw_offset=raw_offset,
+            is_executable=is_executable,
+            is_encoded=entropy > PE_SECTION_HIGH_ENTROPY_THRESHOLD,
+        )
+
+    def _parse_rust(self, raw: bytes) -> None:
+        """
+        Populate sections via the native engine.
+
+        Args:
+            raw (bytes): The PE file bytes.
+
+        Raises:
+            pefile.PEFormatError: If the engine rejects the file. The engine
+                raises ``ValueError``; it is re-raised as ``PEFormatError`` so
+                callers see the same exception type as the pefile path.
+        """
+        try:
+            facts = self._engine.parse_pe(raw)
+        except ValueError as exc:
+            # Keep the exception type identical to pefile.PE() so nothing that
+            # catches PEFormatError changes behaviour when the engine is active.
+            raise pefile.PEFormatError(str(exc)) from exc
+
+        for section in facts["sections"]:
+            self.sections[section["name"]] = self._section_from_fields(
+                name=section["name"],
+                data=section["data"],
+                virtual_address=section["virtual_address"],
+                raw_offset=section["raw_offset"],
+                is_executable=section["is_executable"],
+            )
+        self._parsed = True
+
+    def _parse_python(self, raw: bytes) -> None:
+        """
+        Populate sections via pefile (the parity reference).
+
+        This is what the native engine is checked against on the parity corpus;
+        it must keep producing the same facts. Do not change it to call the
+        engine.
+
+        Args:
+            raw (bytes): The PE file bytes.
+
+        Raises:
+            pefile.PEFormatError: If pefile cannot parse the bytes.
+        """
+        self.pe = pefile.PE(data=raw)
 
         for section in self.pe.sections:
             name = section.Name.decode("utf-8", errors="replace").strip("\x00")
             data = section.get_data()
 
-            entropy = self.entropy.calculate_shannon_entropy(data)
-
-            # Check section characteristics from PE header
             # Characteristics is a bitmask where each bit represents a flag.
-            # 0x20000000 = IMAGE_SCN_MEM_EXECUTE (section is executable)
-            # This flag indicates the section contains code that should be
-            # executed, not just read/written. Malware typically stores
-            # shellcode in sections marked as executable.
-            char_flags = section.Characteristics
-            is_exec = bool(char_flags & 0x20000000)
+            # IMAGE_SCN_MEM_EXECUTE marks a section as containing code that
+            # should be executed, not just read/written. Malware typically
+            # stores shellcode in sections marked as executable.
+            is_exec = bool(section.Characteristics & _IMAGE_SCN_MEM_EXECUTE)
 
-            self.sections[name] = SectionInfo(
+            self.sections[name] = self._section_from_fields(
                 name=name,
                 data=data,
-                size=len(data),
-                entropy=entropy,
                 virtual_address=section.VirtualAddress,
                 raw_offset=section.PointerToRawData,
                 is_executable=is_exec,
-                is_encoded=entropy > PE_SECTION_HIGH_ENTROPY_THRESHOLD,
             )
+        self._parsed = True
 
     def get_high_entropy_sections(
         self, threshold: float = PE_SECTION_HIGH_ENTROPY_THRESHOLD
@@ -121,7 +229,7 @@ class PEFileAnalyzer:
             Dictionary mapping section names to SectionInfo objects
 
         """
-        if not self.pe:
+        if not self._parsed:
             self.parse()
 
         return {
@@ -138,7 +246,7 @@ class PEFileAnalyzer:
             Dictionary mapping section names to SectionInfo objects
 
         """
-        if not self.pe:
+        if not self._parsed:
             self.parse()
 
         return {
@@ -158,7 +266,7 @@ class PEFileAnalyzer:
             Raw bytes of the section, or None if not found
 
         """
-        if not self.pe:
+        if not self._parsed:
             self.parse()
 
         section = self.sections.get(section_name)
@@ -174,7 +282,7 @@ class PEFileAnalyzer:
             List of section names
 
         """
-        if not self.pe:
+        if not self._parsed:
             self.parse()
 
         return list(self.sections.keys())
@@ -190,7 +298,7 @@ class PEFileAnalyzer:
             SectionInfo object, or None if not found
 
         """
-        if not self.pe:
+        if not self._parsed:
             self.parse()
 
         return self.sections.get(section_name)

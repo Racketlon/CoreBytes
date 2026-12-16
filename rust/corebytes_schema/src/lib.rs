@@ -92,18 +92,19 @@ pub struct IocFacts {
     pub commands: Vec<String>,
 }
 
-/// One section (or LOAD-segment fallback) parsed from an ELF file.
+/// One section (or LOAD-segment fallback) parsed from an ELF or PE file.
 ///
-/// Mirrors the structural fields of the Python `SectionInfo`. Entropy and the
-/// `is_encoded` flag are *not* here: the Python layer derives them from `data`
-/// (via the entropy engine) so the threshold stays in Python (invariant 9).
+/// Mirrors the structural fields of the Python `SectionInfo` used by both the
+/// ELF and PE analysers. Entropy and the `is_encoded` flag are *not* here: the
+/// Python layer derives them from `data` (via the entropy engine) so the
+/// threshold stays in Python (invariant 9).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ElfSection {
+pub struct Section {
     /// Section name (e.g. `.text`), or `[segment N]` for a LOAD-segment fallback.
     pub name: String,
     /// The section/segment bytes (read from the file, clamped to its bounds).
     pub data: Vec<u8>,
-    /// Virtual address the section/segment loads at.
+    /// Virtual address (ELF) or RVA (PE) the section/segment loads at.
     pub virtual_address: u64,
     /// File offset the section/segment data begins at.
     pub raw_offset: u64,
@@ -125,9 +126,20 @@ pub struct ElfFacts {
     /// Linked shared libraries (DT_NEEDED), in order.
     pub libraries: Vec<String>,
     /// Sections, in section-header order.
-    pub sections: Vec<ElfSection>,
+    pub sections: Vec<Section>,
     /// LOAD segments, the fallback when there are no sections.
-    pub load_segments: Vec<ElfSection>,
+    pub load_segments: Vec<Section>,
+}
+
+/// The structural facts parsed from a PE file.
+///
+/// The PE analyser extracts only sections (no imports/libraries today), in
+/// section-table order, so this is just the section list the Python layer turns
+/// into its `SectionInfo` map.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeFacts {
+    /// Sections, in section-table order.
+    pub sections: Vec<Section>,
 }
 
 #[cfg(test)]

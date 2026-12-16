@@ -29,6 +29,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+import pefile  # noqa: E402  (used by the PE benchmark twins)
+
 # The corpus module lives beside the parity tests; make it importable whether
 # this script is run from the repo root or elsewhere.
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -40,6 +42,7 @@ from corebytes.analysis.static.detect_os import DetectOS  # noqa: E402
 from corebytes.analysis.static.elf_analyzer import ELFAnalyzer  # noqa: E402
 from corebytes.analysis.static.entropy import Entropy  # noqa: E402
 from corebytes.analysis.static.ioc_extractor import IOCExtractor  # noqa: E402
+from corebytes.analysis.static.pefile_analyzer import PEFileAnalyzer  # noqa: E402
 
 # One extractor instance reused across samples (compiles patterns once). Its
 # pure-Python reference is the baseline; the engine-backed path is the twin.
@@ -80,6 +83,46 @@ def _bench_elf_rust(data: bytes) -> object:
     return analyzer.sections
 
 
+def _bench_pe_python(data: bytes) -> object:
+    """
+    Parse a PE sample via the pefile reference (unparseable input is skipped).
+
+    Args:
+        data (bytes): Candidate PE bytes.
+
+    Returns:
+        object: The parsed section map, or None for non-PE / unparseable input.
+    """
+    if data[:2] != b"MZ":
+        return None
+    analyzer = PEFileAnalyzer()
+    try:
+        analyzer._parse_python(data)
+    except pefile.PEFormatError:
+        return None
+    return analyzer.sections
+
+
+def _bench_pe_rust(data: bytes) -> object:
+    """
+    Parse a PE sample via the native engine (unparseable input is skipped).
+
+    Args:
+        data (bytes): Candidate PE bytes.
+
+    Returns:
+        object: The parsed section map, or None for non-PE / unparseable input.
+    """
+    if data[:2] != b"MZ":
+        return None
+    analyzer = PEFileAnalyzer()
+    try:
+        analyzer._parse_rust(data)
+    except pefile.PEFormatError:
+        return None
+    return analyzer.sections
+
+
 # Registry of benchmarked analysers: a stable name mapped to a bytes -> result
 # callable. A Rust port adds its own entry next to the Python one so the gate
 # compares like with like on the same corpus.
@@ -91,6 +134,7 @@ ANALYSERS: dict[str, Callable[[bytes], object]] = {
     "detect_os": DetectOS._detect_format_python,
     "ioc": lambda data: _ioc._extract_python(data, True),
     "elf": _bench_elf_python,
+    "pe": _bench_pe_python,
 }
 
 # Add each Rust port next to its Python reference when the engine is built, so
@@ -108,6 +152,8 @@ try:
         ANALYSERS["ioc_rust"] = lambda data: _ioc.extract(data, True)
     if hasattr(_engine, "parse_elf"):
         ANALYSERS["elf_rust"] = _bench_elf_rust
+    if hasattr(_engine, "parse_pe"):
+        ANALYSERS["pe_rust"] = _bench_pe_rust
 except Exception:
     # The engine is optional here; a missing or mismatched build just means the
     # harness reports the Python baseline alone (it never fails the run).

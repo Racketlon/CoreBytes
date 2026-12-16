@@ -8,7 +8,7 @@
 //! Rust, so a malformed ELF cannot read out of bounds; a parse failure becomes a
 //! Python error that the caller treats as "not a valid ELF" (fail closed).
 
-use corebytes_schema::{ElfFacts, ElfSection};
+use corebytes_schema::{ElfFacts, Section};
 use goblin::elf::program_header::{PF_X, PT_LOAD};
 use goblin::elf::section_header::SHF_EXECINSTR;
 use goblin::elf::Elf;
@@ -69,10 +69,10 @@ pub fn parse_facts(data: &[u8]) -> Result<ElfFacts, ElfError> {
 
     // Every section, in section-header order (including the null section and
     // the string tables, as LIEF reports them).
-    let sections: Vec<ElfSection> = elf
+    let sections: Vec<Section> = elf
         .section_headers
         .iter()
-        .map(|sh| ElfSection {
+        .map(|sh| Section {
             name: elf.shdr_strtab.get_at(sh.sh_name).unwrap_or("").to_string(),
             data: clamped(data, sh.sh_offset, sh.sh_size),
             virtual_address: sh.sh_addr,
@@ -83,12 +83,12 @@ pub fn parse_facts(data: &[u8]) -> Result<ElfFacts, ElfError> {
 
     // LOAD-segment fallback, named by the program-header index (as the Python
     // reference names them), used by Python only when there are no sections.
-    let load_segments: Vec<ElfSection> = elf
+    let load_segments: Vec<Section> = elf
         .program_headers
         .iter()
         .enumerate()
         .filter(|(_, ph)| ph.p_type == PT_LOAD)
-        .map(|(idx, ph)| ElfSection {
+        .map(|(idx, ph)| Section {
             name: format!("[segment {idx}]"),
             data: clamped(data, ph.p_offset, ph.p_filesz),
             virtual_address: ph.p_vaddr,

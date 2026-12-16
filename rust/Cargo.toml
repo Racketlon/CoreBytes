@@ -1,0 +1,23 @@
+# CoreBytes 2.0 Rust workspace.
+#
+# Rust owns the code that reads hostile bytes or touches the OS boundary; it
+# returns parsed *facts* in a versioned schema and never decides a verdict
+# (CLAUDE.md invariants 9 and §3.2). One Cargo.lock for the whole workspace.
+[workspace]
+resolver = "2"
+members = ["corebytes_schema", "corebytes_engine"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+repository = "https://github.com/Racketlon/CoreBytes"
+
+[workspace.dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+corebytes_schema = { path = "corebytes_schema" }
+
+# Smaller, faster release artifacts for the bundled extension module.
+[profile.release]
+strip = true
+lto = "thin"

@@ -47,3 +47,8 @@ PASS2_WRITEUP.local.md
 # Working exploit lab — proof-of-concept payloads kept locally to re-test the
 # fixes. Never committed (CLAUDE.md §8: nothing offensive enters the repo).
 exploits/
+
+# Rust build output (CoreBytes 2.0 engine) — never commit compiled artifacts
+rust/target/
+**/*.so
+**/*.pyd

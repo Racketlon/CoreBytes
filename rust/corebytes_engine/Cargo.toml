@@ -1,0 +1,19 @@
+[package]
+name = "corebytes_engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "CoreBytes native analysis engine (PyO3): parses hostile bytes, returns facts."
+
+[lib]
+name = "corebytes_engine"
+# cdylib: the Python extension module. rlib: so Rust tests and future crates
+# can link the engine directly.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# abi3-py311 builds against the stable ABI (Python >= 3.11), so one artifact
+# works across 3.11 .. 3.14+ without a per-version rebuild.
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py311"] }
+corebytes_schema = { workspace = true }

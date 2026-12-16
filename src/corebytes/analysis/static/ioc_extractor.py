@@ -22,6 +22,7 @@ import socket
 import struct
 from dataclasses import dataclass
 
+from corebytes.analysis.rust_engine import RustEngineUnavailable, load_engine
 from corebytes.config.configs import (
     IOC_API_PREFIX_PATTERN_LINUX,
     IOC_API_PREFIX_PATTERN_WINDOWS,
@@ -99,6 +100,29 @@ class IOCExtractor:
             re.compile(p, re.IGNORECASE)
             for p in IOC_CMD_PATTERNS_WINDOWS + IOC_CMD_PATTERNS_LINUX
         ]
+        # Native scanner: the same patterns compiled once in the engine. The
+        # config owns the patterns (invariant 7); they are passed in, never
+        # duplicated in Rust. A missing/mismatched engine, or a pattern the
+        # engine's regex dialect rejects, falls back to the pure-Python path
+        # (fail closed, CLAUDE.md invariant 8). The byte patterns are decoded to
+        # str because the engine takes its regex sources as text.
+        try:
+            self._scanner = load_engine().IocScanner(
+                IOC_URL_PATTERN,
+                IOC_DOMAIN_PATTERN,
+                IOC_DLL_PATTERN,
+                IOC_API_PREFIX_PATTERN_WINDOWS,
+                IOC_API_PREFIX_PATTERN_LINUX,
+                IOC_FILE_PATH_PATTERN_WINDOWS.decode("ascii"),
+                IOC_FILE_PATH_PATTERN_LINUX.decode("ascii"),
+                list(IOC_CMD_PATTERNS_WINDOWS) + list(IOC_CMD_PATTERNS_LINUX),
+                list(IOC_EXCLUDED_DOMAINS),
+                IOC_MIN_STRING_LENGTH,
+            )
+        except (RustEngineUnavailable, ValueError):
+            # RustEngineUnavailable: engine missing or schema mismatch.
+            # ValueError: a pattern the engine's regex dialect rejected.
+            self._scanner = None
 
     def _is_valid_ip(self, ip_bytes: bytes) -> bool:
         """
@@ -348,13 +372,55 @@ class IOCExtractor:
 
     def extract(self, data: bytes, structural: bool = True) -> IOCResult:
         """
-        Run all IOC extraction methods on decoded shellcode data.
+        Run all IOC extraction on decoded shellcode data.
+
+        Dispatches to the native engine when it is available, falling back to
+        the pure-Python :meth:`_extract_python` otherwise (fail closed). The two
+        return the same ``IOCResult`` on the parity corpus; the Python path is
+        the reference and never routes through the engine.
 
         Args:
             data (bytes): Decoded shellcode bytes (output of a decoder)
             structural (bool): If True, scan for socket structures (IP/port pairs).
                         Set to False for raw section bytes to avoid false
                         positives from x86 machine code matching AF_INET.
+
+        Returns:
+            IOCResult with all found indicators, empty lists for none
+
+        """
+        # Empty input does no work; short-circuit before the engine so the
+        # degenerate case never pays the FFI/dict-build cost (keeps the Rust
+        # path from ever being slower than Python - CLAUDE.md §3.2 migration
+        # rule). Both paths return the same all-empty result for empty input.
+        if not data:
+            return IOCResult([], [], [], [], [], [], [], [], [])
+        if self._scanner is not None:
+            raw = self._scanner.extract(bytes(data), structural)
+            return IOCResult(
+                ips=raw["ips"],
+                urls=raw["urls"],
+                domains=raw["domains"],
+                ports=raw["ports"],
+                socket_structures=raw["socket_structures"],
+                dlls=raw["dlls"],
+                apis=raw["apis"],
+                file_paths=raw["file_paths"],
+                commands=raw["commands"],
+            )
+        return self._extract_python(data, structural)
+
+    def _extract_python(self, data: bytes, structural: bool = True) -> IOCResult:
+        """
+        Pure-Python IOC extraction - the parity reference and the fallback.
+
+        This is what the native engine is checked against on the parity corpus;
+        it must keep returning exactly what the Rust port returns. Do not change
+        it to call the engine.
+
+        Args:
+            data (bytes): Decoded shellcode bytes (output of a decoder)
+            structural (bool): If True, scan for socket structures (IP/port pairs).
 
         Returns:
             IOCResult with all found indicators, empty lists for none

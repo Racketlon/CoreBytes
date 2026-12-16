@@ -46,6 +46,52 @@ impl EngineInfo {
     }
 }
 
+/// One `sockaddr_in` candidate found in a payload.
+///
+/// Mirrors the dict the Python IoC extractor emits per socket structure, field
+/// for field, so the two agree on the parity corpus. These are *facts* (an
+/// IP/port pair and where it was found), never a judgement that the host is
+/// malicious (invariant 9).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SocketStructure {
+    /// The dotted-quad IPv4 address (as `socket.inet_ntoa` renders it).
+    pub ip: String,
+    /// The TCP/UDP port (network byte order, decoded).
+    pub port: u16,
+    /// The byte offset of the structure, as a `0x…` string (Python `hex()`).
+    pub offset: String,
+    /// The raw structure bytes, lowercase hex (Python `bytes.hex()`).
+    pub raw: String,
+}
+
+/// The full set of Indicators of Compromise extracted from one buffer.
+///
+/// Field-for-field the shape of the Python `IOCResult` dataclass; the Python
+/// layer builds an `IOCResult` straight from this. Every list is sorted and
+/// de-duplicated exactly as the Python reference sorts it, except
+/// `socket_structures`, which keeps discovery order to match the reference.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IocFacts {
+    /// C2 IPv4 addresses from socket structures.
+    pub ips: Vec<String>,
+    /// HTTP/HTTPS (and `www.`) URLs from printable strings.
+    pub urls: Vec<String>,
+    /// Domain names from printable strings.
+    pub domains: Vec<String>,
+    /// TCP/UDP ports from socket structures.
+    pub ports: Vec<u16>,
+    /// Raw `sockaddr_in` entries, in discovery order.
+    pub socket_structures: Vec<SocketStructure>,
+    /// DLL filenames referenced by the payload.
+    pub dlls: Vec<String>,
+    /// API / syscall function names (Windows + Linux).
+    pub apis: Vec<String>,
+    /// File paths (Windows + Linux).
+    pub file_paths: Vec<String>,
+    /// Command-line invocations.
+    pub commands: Vec<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -9,10 +9,11 @@
 //!
 //! Beyond version/schema introspection (used by the Python loader to verify the
 //! boundary and fail closed on a mismatch), the ported analysers live here:
-//! [`shannon_entropy`] and [`detect_os_format`].
+//! [`shannon_entropy`], [`detect_os_format`] and [`ioc::IocScanner`].
 
 mod detect_os;
 mod entropy;
+mod ioc;
 
 use corebytes_schema::{EngineInfo, SCHEMA_VERSION};
 use pyo3::prelude::*;
@@ -111,5 +112,6 @@ fn corebytes_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(info, m)?)?;
     m.add_function(wrap_pyfunction!(shannon_entropy, m)?)?;
     m.add_function(wrap_pyfunction!(detect_os_format, m)?)?;
+    m.add_class::<ioc::IocScanner>()?;
     Ok(())
 }

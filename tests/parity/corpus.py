@@ -82,6 +82,37 @@ def _minimal_elf() -> bytes:
     return header + b"\x00" * (128 - len(header))
 
 
+def _ioc_rich() -> bytes:
+    """
+    Build a synthetic buffer exercising every IoC category at once.
+
+    Hand-made so the IoC extractor and its Rust port are compared on sockets
+    (both the forward and backward two-``push`` layouts), URLs, domains, DLLs,
+    API names, file paths and command invocations - without a real payload.
+    Every address/name is a reserved documentation value (RFC 5737 TEST-NET,
+    RFC 2606 ``.test``/``.example``), never live infrastructure.
+
+    Returns:
+        bytes: A buffer containing at least one of each IoC type.
+    """
+    return (
+        # Forward sockaddr_in: AF_INET, port 4444, 203.0.113.5 (TEST-NET-3).
+        b"\x02\x00\x11\x5c\xcb\x00\x71\x05"
+        # Backward two-push: IP 198.51.100.7 (TEST-NET-2), port 8080.
+        b"\x68\xc6\x33\x64\x07\x68\x02\x00\x1f\x90"
+        b"\x00http://example.test/path?q=1\x00"
+        b"www.mirror.test\x00"
+        b"sub.domain.test\x00"
+        b"KERNEL32.dll\x00ADVapi32.dll\x00"
+        b"VirtualProtect\x00CreateFileW\x00execve\x00setuid\x00"
+        b"C:\\Windows\\System32\\cmd.exe\x00"
+        b"/usr/bin/python3\x00"
+        b"cmd.exe /c calc.exe...\x00"
+        b"/bin/sh -c id\x00"
+        b"powershell -enc ABCD\x00"
+    )
+
+
 def _minimal_pe() -> bytes:
     """
     Build a minimal PE: an ``MZ`` DOS stub pointing at a ``PE\\0\\0`` signature.
@@ -121,6 +152,7 @@ def byte_samples() -> dict[str, bytes]:
         "high_entropy_64k": _prng_bytes(65536, seed=b"corebytes-parity-64k"),
         "elf_header": _minimal_elf(),
         "pe_header": _minimal_pe(),
+        "ioc_rich": _ioc_rich(),
     }
 
 

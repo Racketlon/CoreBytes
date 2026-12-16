@@ -38,6 +38,11 @@ import corpus  # noqa: E402  (path set above)
 
 from corebytes.analysis.static.detect_os import DetectOS  # noqa: E402
 from corebytes.analysis.static.entropy import Entropy  # noqa: E402
+from corebytes.analysis.static.ioc_extractor import IOCExtractor  # noqa: E402
+
+# One extractor instance reused across samples (compiles patterns once). Its
+# pure-Python reference is the baseline; the engine-backed path is the twin.
+_ioc = IOCExtractor()
 
 # Registry of benchmarked analysers: a stable name mapped to a bytes -> result
 # callable. A Rust port adds its own entry next to the Python one so the gate
@@ -48,6 +53,7 @@ from corebytes.analysis.static.entropy import Entropy  # noqa: E402
 ANALYSERS: dict[str, Callable[[bytes], object]] = {
     "entropy": Entropy()._shannon_entropy_python,
     "detect_os": DetectOS._detect_format_python,
+    "ioc": lambda data: _ioc._extract_python(data, True),
 }
 
 # Add each Rust port next to its Python reference when the engine is built, so
@@ -60,6 +66,9 @@ try:
         ANALYSERS["entropy_rust"] = _engine.shannon_entropy
     if hasattr(_engine, "detect_os_format"):
         ANALYSERS["detect_os_rust"] = _engine.detect_os_format
+    # The engine-backed IoC path exists only when the scanner compiled.
+    if _ioc._scanner is not None:
+        ANALYSERS["ioc_rust"] = lambda data: _ioc.extract(data, True)
 except Exception:
     # The engine is optional here; a missing or mismatched build just means the
     # harness reports the Python baseline alone (it never fails the run).

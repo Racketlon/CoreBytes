@@ -5,6 +5,20 @@ pipeline. It consumes whichever IOC-priority bytes the decoder pipeline
 produced and turns plain/decoy bytes into *typed indicators* that the
 verdict layer can print, the AI can quote, and the cache can store.
 
+> **CoreBytes 2.0:** extraction is ported to the native engine. `extract`
+> dispatches to `corebytes_engine.IocScanner` — a scanner compiled once from the
+> `configs.py` patterns (the config still owns them; they are passed in, never
+> duplicated in Rust) — and falls back to the pure-Python `_extract_python`
+> otherwise (fail closed). The two return an identical `IOCResult` across the
+> parity corpus in both `structural` modes (`tests/parity`), and the engine
+> returns facts only — it computes no verdict and sets no marker (invariant 9).
+> The Rust `regex` engine is linear-time, so a hostile buffer cannot trigger
+> catastrophic backtracking.
+>
+> *Note:* the field table and method names further down this page predate the
+> current code and are inaccurate (a separate docs cleanup); the authoritative
+> shape is the `IOCResult` dataclass in `ioc_extractor.py`.
+
 Every analyser returns `IOCResult` (`@dataclass`) — one instance per
 analyser, never a mixed one:
 

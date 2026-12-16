@@ -17,3 +17,7 @@ crate-type = ["cdylib", "rlib"]
 # works across 3.11 .. 3.14+ without a per-version rebuild.
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py311"] }
 corebytes_schema = { workspace = true }
+# IoC string filtering. The config patterns use only features the regex crate
+# supports (no lookaround/backreferences), and its linear-time engine avoids
+# catastrophic backtracking on hostile input.
+regex = "1"

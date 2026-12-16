@@ -134,8 +134,14 @@ a separate PR.
       a pure-Python fallback (kept as the parity reference). Same string on the
       parity corpus, ~3× faster. The keyword-to-OS map and the `.sh`/`.bash`
       filename fallback stay in Python (the engine never sees the filename).
-- [ ] `analysis/static/ioc_extractor.py` → Rust (strings, IPs, URLs, domains,
-      API names); patterns still come from `config/configs.py`
+- [x] `analysis/static/ioc_extractor.py` → Rust — `corebytes_engine.IocScanner`
+      ports socket-structure scanning, the `strings` algorithm and all the regex
+      filters (URLs, domains, DLLs, APIs, file paths, commands). Patterns are
+      passed in from `config/configs.py` (never duplicated in Rust). `extract`
+      dispatches to it with the pure-Python `_extract_python` as the parity
+      reference and fallback. Identical `IOCResult` on the parity corpus in both
+      `structural` modes; 5×–2000× faster (`benchmarks/`), with an empty-input
+      fast path so it is never slower.
 - [ ] `analysis/static/elf_analyzer.py` (lief) → Rust with `goblin`/`object`
 - [ ] `analysis/static/pefile_analyzer.py` (pefile) → Rust; add imphash,
       overlay, section entropy, packer hints, Authenticode present/absent

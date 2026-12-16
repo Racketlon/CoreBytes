@@ -53,6 +53,9 @@ installer = ["pyinstaller>=6.0.0"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
+markers = [
+    "network: needs live internet / an external API (VirusTotal, Hybrid Analysis). Run everything else in CI with -m 'not network'.",
+]
 
 [build-system]
 requires = ["setuptools"]

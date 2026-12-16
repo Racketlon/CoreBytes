@@ -10,6 +10,8 @@ at the boundaries: missing files, ELF binaries, no internet.
 
 from pathlib import Path
 
+import pytest
+
 from corebytes.core.engine import Engine
 
 
@@ -59,10 +61,17 @@ class TestEngine:
         assert result[0] is True
         assert result[1] is None
 
+    @pytest.mark.network
     def test_osint_clean_file(self):
         """
         osint on a known benign file returns ['Clean'] when
         VirusTotal has seen it with no malicious detections.
+
+        Needs live VirusTotal connectivity and a configured API key, so it is
+        marked ``network`` and skipped in CI (``-m "not network"``); the result
+        also depends on VT's current view of the sample (it may answer
+        "Unknown or Unseen"), which is why it is an integration check, not a
+        unit test.
         """
         engine = Engine()
         result = engine.osint(Path("/bin/ls"))

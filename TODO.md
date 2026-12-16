@@ -70,8 +70,11 @@ phases can land on `master` afterwards as normal feature branches.
 Goal: the refactor branch builds and tests itself, with no user-visible change.
 
 - [x] Create `refactor/corebytes-2.0` from `master`
-- [ ] Add GitHub Actions CI (none exists yet): Linux + Windows, `uv sync`,
-      pytest core suite, `black --check`, `ruff`
+- [x] Add GitHub Actions CI (none exists yet): Linux + Windows, `uv sync`,
+      pytest core suite, `black --check`, `ruff` — `.github/workflows/ci.yml`:
+      Linux runs the full gated suite (`-m "not network"`, skipping the live
+      VirusTotal test) + black + ruff; Windows builds and imports the engine
+      (the `.pyd` path). Full Windows test coverage is a later pass.
 - [x] Add `rust/` Cargo workspace with `rust-toolchain.toml` (stable) and an
       empty `corebytes_engine` PyO3 crate that exposes `version()`
 - [x] Add `corebytes_schema` crate: fact types with `schema_version`, plus the
@@ -87,7 +90,8 @@ Goal: the refactor branch builds and tests itself, with no user-visible change.
       wired but still blocked on the missing offline wheel kit
 - [ ] Keep PyInstaller **`--onedir`** for installed builds (no temp-folder
       extraction, which matters once a root helper exists)
-- [ ] CI: add `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`
+- [x] CI: add `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`
+      (the `rust` job in `.github/workflows/ci.yml`)
 - [ ] `tests/parity/`: harness that runs a Python analyser and its Rust port on
       the same input and diffs the facts
 - [ ] Parity corpus: synthetic and benign files only (system binaries, built

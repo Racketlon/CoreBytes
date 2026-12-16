@@ -1,0 +1,130 @@
+name: CI
+
+# Phase 0 groundwork (TODO.md): the refactor branch builds and tests itself.
+# Linux runs the full gated suite + formatters + the Rust checks; Windows only
+# proves the native engine builds and imports (the .pyd path), which is the
+# fragile cross-platform piece. No sample is ever run here - CI builds and
+# tests, nothing detonates.
+
+on:
+  push:
+    branches: [master, "refactor/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-linux:
+    name: Python suite + formatters (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Install the Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      # bubblewrap gives the sandbox tests a real backend (they skipif it is
+      # missing); the Qt libraries let PySide6 import under the offscreen
+      # platform the GUI tests select.
+      - name: System libraries for sandbox + GUI tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bubblewrap libegl1 libgl1 libxkbcommon0 libdbus-1-3 \
+            libfontconfig1 libglib2.0-0
+
+      - name: Sync Python dependencies
+        run: uv sync --extra cli --extra analysis --extra gui
+
+      # Build the native engine and install it into the venv so the engine
+      # loader tests exercise the real module instead of skipping. --no-sync
+      # everywhere after this keeps uv from pruning the engine (it is not a
+      # locked dependency).
+      - name: Build + install the native engine
+        run: |
+          uv pip install maturin
+          ( cd rust/corebytes_engine \
+              && "$GITHUB_WORKSPACE/.venv/bin/maturin" build --release \
+                 --out "$GITHUB_WORKSPACE/rust/target/wheels" )
+          uv pip install --reinstall-package corebytes_engine \
+            "$(ls -t rust/target/wheels/corebytes_engine-*.whl | head -1)"
+
+      - name: Run the gated test suite (no network)
+        run: |
+          uv run --no-sync pytest \
+            tests/sandbox tests/cli tests/core tests/security tests/gui \
+            tests/analysis/test_rust_engine.py \
+            -m "not network" -q
+
+      - name: Check formatting (black)
+        run: uv run --no-sync black --check src tests scripts
+
+      - name: Lint unused imports/names (ruff)
+        run: |
+          uv pip install ruff
+          uv run --no-sync ruff check src tests scripts \
+            --select F401,F811,F841
+
+  rust:
+    name: Rust checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      # pyo3 (extension-module) needs a Python interpreter available at build
+      # time to resolve its config; the runner's system python3 is enough.
+      - name: Ensure a Python interpreter is present
+        run: python3 --version
+
+      - name: cargo fmt
+        working-directory: rust
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        working-directory: rust
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: cargo test
+        working-directory: rust
+        run: cargo test
+
+  engine-windows:
+    name: Native engine build + import (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+
+      # Windows runners ship the MSVC toolchain, so the engine builds abi3
+      # against CPython's own ABI with no extra linker setup.
+      - name: Install the Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build + install + import the native engine
+        shell: pwsh
+        run: |
+          uv venv
+          uv pip install maturin
+          Push-Location rust/corebytes_engine
+          & "$env:GITHUB_WORKSPACE\.venv\Scripts\maturin.exe" build --release --out "$env:GITHUB_WORKSPACE\rust\target\wheels"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          $wheel = Get-ChildItem rust/target/wheels/corebytes_engine-*.whl | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          uv pip install --reinstall-package corebytes_engine $wheel.FullName
+          uv run --no-sync python -c "import corebytes_engine as e; print(e.info()); assert e.schema_version() == 1"

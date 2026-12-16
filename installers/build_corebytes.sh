@@ -30,14 +30,18 @@ build_and_install_engine() {
 echo "Building standalone CoreBytes executable..."
 # The analysis extra (lief/pefile/unicorn/yara/oletools) plus the default dev
 # group (which carries pyinstaller) make a from-source checkout buildable; this
-# sync never mutates pyproject.
-uv sync --extra cli --extra analysis
+# sync never mutates pyproject. COREBYTES_SKIP_SYNC=1 leaves a pre-populated
+# venv alone - used by the manylinux build, which syncs CLI-only because the
+# dev group's PySide6 has no wheel for an old glibc baseline.
+if [ "${COREBYTES_SKIP_SYNC:-}" != "1" ]; then
+  uv sync --extra cli --extra analysis
+fi
 build_and_install_engine
 uv run --no-sync pyinstaller --version >/dev/null 2>&1 || {
   echo "pyinstaller not available in the build env (dev group)" >&2
   exit 1
 }
-uv run pyinstaller --noconfirm --onedir --name corebytes \
+uv run --no-sync pyinstaller --noconfirm --onedir --name corebytes \
   --add-data "src/corebytes/analysis/static/yara:corebytes/analysis/static/yara" \
   --hidden-import=corebytes.config.constants \
   --hidden-import=corebytes.config.env \
@@ -77,9 +81,13 @@ echo "Installer archive: dist/corebytes-installer.tar.gz"
 # stays CLI-only; this produces a separate dev archive.
 if [[ "${1:-}" == "--gui" ]]; then
   echo "Building standalone CoreBytes GUI executable..."
-  uv sync --extra cli --extra analysis --extra gui --extra dev
+  # The GUI needs PySide6, which pins a newer glibc; a --gui build is therefore
+  # not attempted on the old-glibc baseline. SKIP_SYNC still honoured for parity.
+  if [ "${COREBYTES_SKIP_SYNC:-}" != "1" ]; then
+    uv sync --extra cli --extra analysis --extra gui --extra dev
+  fi
   build_and_install_engine
-  uv run pyinstaller --noconfirm --onedir --name corebytes-gui \
+  uv run --no-sync pyinstaller --noconfirm --onedir --name corebytes-gui \
     --add-data "Logo:Logo" \
     --add-data "src/corebytes/analysis/static/yara:corebytes/analysis/static/yara" \
     --hidden-import=corebytes.config.constants \

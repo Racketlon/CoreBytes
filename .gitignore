@@ -55,3 +55,6 @@ rust/target/
 
 # Benchmark timing output is machine-specific; keep it out of git.
 benchmarks/results/
+
+# Old-glibc (manylinux) release build output
+dist-manylinux/

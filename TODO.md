@@ -106,8 +106,13 @@ Goal: the refactor branch builds and tests itself, with no user-visible change.
       the corpus; store results as JSON so CI can compare branches —
       `benchmarks/bench_static.py` (entropy baseline today; each port adds a
       twin entry). Results are git-ignored.
-- [ ] Linux release builds on an older distribution (glibc baseline), not on
-      the dev machine
+- [x] Linux release builds on an older distribution (glibc baseline), not on
+      the dev machine — `installers/build_corebytes_manylinux.sh` runs the
+      normal build inside `manylinux_2_28` (an isolated copy of the committed
+      tree, so the host checkout/`.venv`/`rust/target` are untouched). CLI-only,
+      since PySide6 pins a newer glibc; the resulting installer needs only
+      **glibc 2.28** (vs a bleeding-edge dev host) — driven by the native engine
+      `.so`, everything else ≤2.25.
 - [x] Fix `docs/testing.md`: it names `tests/sandbox/test_bwrap_args.py`, which
       no longer exists (the argv tests are in `tests/sandbox/linux/test_backends.py`)
 - [x] Fix `pyproject.toml` URLs that point to `tree/main` / `blob/main`

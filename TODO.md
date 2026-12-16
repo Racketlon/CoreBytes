@@ -88,16 +88,24 @@ Goal: the refactor branch builds and tests itself, with no user-visible change.
       FlareVM). Windows release builds need a Rust toolchain on the VM (GNU +
       mingw `dlltool`); the kit-based `build_corebytes_windows.ps1` path is
       wired but still blocked on the missing offline wheel kit
-- [ ] Keep PyInstaller **`--onedir`** for installed builds (no temp-folder
-      extraction, which matters once a root helper exists)
+- [x] Keep PyInstaller **`--onedir`** for installed builds (no temp-folder
+      extraction, which matters once a root helper exists) — the `.tar.gz`/`.zip`
+      installers (CLI + GUI) stay `--onedir`; only the `.msi` wraps a `--onefile`
+      exe by design. The engine wiring preserved this.
 - [x] CI: add `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`
       (the `rust` job in `.github/workflows/ci.yml`)
-- [ ] `tests/parity/`: harness that runs a Python analyser and its Rust port on
-      the same input and diffs the facts
-- [ ] Parity corpus: synthetic and benign files only (system binaries, built
-      test programs, crafted edge cases). No malware in the repo
-- [ ] `benchmarks/`: time each static analyser and the whole static stage on
-      the corpus; store results as JSON so CI can compare branches
+- [x] `tests/parity/`: harness that runs a Python analyser and its Rust port on
+      the same input and diffs the facts — `test_entropy_parity.py` is the first,
+      skipping until `corebytes_engine.shannon_entropy` exists, then a hard gate.
+      Gated in CI.
+- [x] Parity corpus: synthetic and benign files only (system binaries, built
+      test programs, crafted edge cases). No malware in the repo —
+      `tests/parity/corpus.py`, deterministic synthetic blobs, shared with
+      benchmarks.
+- [x] `benchmarks/`: time each static analyser and the whole static stage on
+      the corpus; store results as JSON so CI can compare branches —
+      `benchmarks/bench_static.py` (entropy baseline today; each port adds a
+      twin entry). Results are git-ignored.
 - [ ] Linux release builds on an older distribution (glibc baseline), not on
       the dev machine
 - [x] Fix `docs/testing.md`: it names `tests/sandbox/test_bwrap_args.py`, which

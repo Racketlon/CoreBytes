@@ -65,13 +65,18 @@ jobs:
             tests/analysis/test_rust_engine.py \
             -m "not network" -q
 
+      # Python-vs-Rust parity. Cases skip until an analyser is ported, so this
+      # is green today and becomes a hard gate as each port lands.
+      - name: Run the parity harness
+        run: uv run --no-sync pytest tests/parity -q
+
       - name: Check formatting (black)
-        run: uv run --no-sync black --check src tests scripts
+        run: uv run --no-sync black --check src tests scripts benchmarks
 
       - name: Lint unused imports/names (ruff)
         run: |
           uv pip install ruff
-          uv run --no-sync ruff check src tests scripts \
+          uv run --no-sync ruff check src tests scripts benchmarks \
             --select F401,F811,F841
 
   rust:

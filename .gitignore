@@ -52,3 +52,6 @@ exploits/
 rust/target/
 **/*.so
 **/*.pyd
+
+# Benchmark timing output is machine-specific; keep it out of git.
+benchmarks/results/

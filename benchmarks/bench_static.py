@@ -36,18 +36,21 @@ sys.path.insert(0, str(_REPO_ROOT / "tests" / "parity"))
 
 import corpus  # noqa: E402  (path set above)
 
+from corebytes.analysis.static.detect_os import DetectOS  # noqa: E402
 from corebytes.analysis.static.entropy import Entropy  # noqa: E402
 
 # Registry of benchmarked analysers: a stable name mapped to a bytes -> result
 # callable. A Rust port adds its own entry next to the Python one so the gate
 # compares like with like on the same corpus.
-# "entropy" times the pure-Python reference (not the public method, which now
-# dispatches to the engine) so it stays a true baseline for the Rust twin below.
+# Each Python entry times the pure-Python *reference* (not the public method,
+# which now dispatches to the engine) so it stays a true baseline for the Rust
+# twin below.
 ANALYSERS: dict[str, Callable[[bytes], object]] = {
     "entropy": Entropy()._shannon_entropy_python,
+    "detect_os": DetectOS._detect_format_python,
 }
 
-# Add the Rust port next to its Python reference when the engine is built, so
+# Add each Rust port next to its Python reference when the engine is built, so
 # the gate times both on the same corpus. Absent engine -> Python-only baseline.
 try:
     from corebytes.analysis.rust_engine import load_engine  # noqa: E402
@@ -55,6 +58,8 @@ try:
     _engine = load_engine()
     if hasattr(_engine, "shannon_entropy"):
         ANALYSERS["entropy_rust"] = _engine.shannon_entropy
+    if hasattr(_engine, "detect_os_format"):
+        ANALYSERS["detect_os_rust"] = _engine.detect_os_format
 except Exception:
     # The engine is optional here; a missing or mismatched build just means the
     # harness reports the Python baseline alone (it never fails the run).

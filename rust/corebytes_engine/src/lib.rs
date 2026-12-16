@@ -8,9 +8,10 @@
 //! Python exception rather than panicking across the FFI boundary (§6).
 //!
 //! Beyond version/schema introspection (used by the Python loader to verify the
-//! boundary and fail closed on a mismatch), the first ported analyser lives
-//! here: [`shannon_entropy`].
+//! boundary and fail closed on a mismatch), the ported analysers live here:
+//! [`shannon_entropy`] and [`detect_os_format`].
 
+mod detect_os;
 mod entropy;
 
 use corebytes_schema::{EngineInfo, SCHEMA_VERSION};
@@ -74,6 +75,24 @@ fn shannon_entropy(data: &Bound<'_, PyBytes>) -> f64 {
     entropy::shannon_entropy_bits(data.as_bytes())
 }
 
+/// Describe a file header from its magic bytes.
+///
+/// The Rust port of `DetectOS._detect_format_python`; it returns the same
+/// description as the Python reference on the parity corpus (CLAUDE.md §3.2).
+/// Byte-only and decision-free: the keyword-to-OS mapping and the
+/// shell-script-by-suffix fallback stay in Python (invariant 9).
+///
+/// # Arguments
+/// * `data` - a Python `bytes` object holding the file header.
+///
+/// # Returns
+/// A description string (ELF/PE/Mach-O/shell-script label, or `"Unknown
+/// binary"`).
+#[pyfunction]
+fn detect_os_format(data: &Bound<'_, PyBytes>) -> &'static str {
+    detect_os::detect_format(data.as_bytes())
+}
+
 /// The `corebytes_engine` Python module definition.
 ///
 /// # Arguments
@@ -91,5 +110,6 @@ fn corebytes_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(engine_version, m)?)?;
     m.add_function(wrap_pyfunction!(info, m)?)?;
     m.add_function(wrap_pyfunction!(shannon_entropy, m)?)?;
+    m.add_function(wrap_pyfunction!(detect_os_format, m)?)?;
     Ok(())
 }

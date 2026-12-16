@@ -129,7 +129,11 @@ a separate PR.
       a pure-Python fallback (kept as the parity reference). Byte-identical on
       the parity corpus, ~30–90× faster (`benchmarks/`). Section/window
       iteration stays Python until the PE/ELF parsers are ported.
-- [ ] `analysis/static/detect_os.py` → Rust (magic-byte format detection)
+- [x] `analysis/static/detect_os.py` → Rust — `corebytes_engine.detect_os_format`
+      ports the magic-byte classifier; `_header_description` dispatches to it with
+      a pure-Python fallback (kept as the parity reference). Same string on the
+      parity corpus, ~3× faster. The keyword-to-OS map and the `.sh`/`.bash`
+      filename fallback stay in Python (the engine never sees the filename).
 - [ ] `analysis/static/ioc_extractor.py` → Rust (strings, IPs, URLs, domains,
       API names); patterns still come from `config/configs.py`
 - [ ] `analysis/static/elf_analyzer.py` (lief) → Rust with `goblin`/`object`

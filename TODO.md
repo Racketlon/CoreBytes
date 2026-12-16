@@ -80,8 +80,11 @@ Goal: the refactor branch builds and tests itself, with no user-visible change.
 - [x] Hook `maturin build --release` into `installers/build_corebytes.sh`,
       `installers/build_corebytes_windows.ps1` and `scripts/create_msi_installer.py`
       before the PyInstaller step; confirm the `.so`/`.pyd` lands in the bundle
-      — Linux `.so` verified in the onedir bundle and the frozen
-      `corebytes --engine-info` loads it; Windows `.pyd` still to confirm on FlareVM
+      — verified on both OSes: the frozen `corebytes --engine-info` loads the
+      bundled engine (Linux `.so` on the host, Windows `.pyd` built GNU/abi3 on
+      FlareVM). Windows release builds need a Rust toolchain on the VM (GNU +
+      mingw `dlltool`); the kit-based `build_corebytes_windows.ps1` path is
+      wired but still blocked on the missing offline wheel kit
 - [ ] Keep PyInstaller **`--onedir`** for installed builds (no temp-folder
       extraction, which matters once a root helper exists)
 - [ ] CI: add `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`

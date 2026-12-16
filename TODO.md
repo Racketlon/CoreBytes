@@ -119,7 +119,11 @@ Goal: the static stage runs on Rust, same facts, faster. Port **one analyser
 per PR**; the Python version stays until parity passes, then it is removed in
 a separate PR.
 
-- [ ] `analysis/static/entropy.py` → Rust (whole-file and per-section/window)
+- [x] `analysis/static/entropy.py` → Rust — `corebytes_engine.shannon_entropy`
+      ports the per-byte loop; `calculate_shannon_entropy` dispatches to it with
+      a pure-Python fallback (kept as the parity reference). Byte-identical on
+      the parity corpus, ~30–90× faster (`benchmarks/`). Section/window
+      iteration stays Python until the PE/ELF parsers are ported.
 - [ ] `analysis/static/detect_os.py` → Rust (magic-byte format detection)
 - [ ] `analysis/static/ioc_extractor.py` → Rust (strings, IPs, URLs, domains,
       API names); patterns still come from `config/configs.py`

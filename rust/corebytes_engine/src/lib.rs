@@ -7,12 +7,15 @@
 //! invariant 9). Every `#[pyfunction]` returns `PyResult` and maps errors to a
 //! Python exception rather than panicking across the FFI boundary (§6).
 //!
-//! In Phase 0 the module exposes only version/schema introspection, enough for
-//! the Python loader to verify the boundary and fail closed on a mismatch.
+//! Beyond version/schema introspection (used by the Python loader to verify the
+//! boundary and fail closed on a mismatch), the first ported analyser lives
+//! here: [`shannon_entropy`].
+
+mod entropy;
 
 use corebytes_schema::{EngineInfo, SCHEMA_VERSION};
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyBytes, PyDict};
 
 /// The engine crate version, taken from Cargo at compile time.
 const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -54,6 +57,23 @@ fn info(py: Python<'_>) -> PyResult<Py<PyDict>> {
     Ok(dict.into())
 }
 
+/// Compute the Shannon entropy of a bytes object, in bits per byte.
+///
+/// The Rust port of `Entropy.calculate_shannon_entropy`; it returns the same
+/// value as the Python reference on the parity corpus (CLAUDE.md §3.2). This is
+/// a leaf computation (a float), not an analyser fact set, so it is returned as
+/// a plain float; it never computes a verdict or a marker (invariant 9).
+///
+/// # Arguments
+/// * `data` - a Python `bytes` object to measure.
+///
+/// # Returns
+/// Entropy in `[0.0, 8.0]`; `0.0` for empty input.
+#[pyfunction]
+fn shannon_entropy(data: &Bound<'_, PyBytes>) -> f64 {
+    entropy::shannon_entropy_bits(data.as_bytes())
+}
+
 /// The `corebytes_engine` Python module definition.
 ///
 /// # Arguments
@@ -70,5 +90,6 @@ fn corebytes_engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(schema_version, m)?)?;
     m.add_function(wrap_pyfunction!(engine_version, m)?)?;
     m.add_function(wrap_pyfunction!(info, m)?)?;
+    m.add_function(wrap_pyfunction!(shannon_entropy, m)?)?;
     Ok(())
 }

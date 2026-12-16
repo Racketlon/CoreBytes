@@ -68,6 +68,8 @@ def test_entropy_matches_python_reference(name: str) -> None:
             f"{RUST_ENTROPY_ATTR}() yet (entropy not ported)"
         )
     data = corpus.byte_samples()[name]
-    expected = Entropy().calculate_shannon_entropy(data)
+    # Compare against the pure-Python reference, never the public method (which
+    # now dispatches to the engine) - otherwise this would compare Rust to Rust.
+    expected = Entropy()._shannon_entropy_python(data)
     actual = rust_fn(data)
     assert actual == pytest.approx(expected, abs=ABS_TOLERANCE)

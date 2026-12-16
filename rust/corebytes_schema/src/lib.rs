@@ -133,13 +133,25 @@ pub struct ElfFacts {
 
 /// The structural facts parsed from a PE file.
 ///
-/// The PE analyser extracts only sections (no imports/libraries today), in
-/// section-table order, so this is just the section list the Python layer turns
-/// into its `SectionInfo` map.
+/// Sections (in section-table order) plus the derived facts the Python
+/// `PEFileAnalyzer` surfaces. The engine returns facts only; interpretation (the
+/// packer heuristic, any verdict use) stays in Python (invariant 9).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeFacts {
     /// Sections, in section-table order.
     pub sections: Vec<Section>,
+    /// The import hash (imphash), matching pefile's `get_imphash`; `""` when the
+    /// file has no import directory.
+    pub imphash: String,
+    /// File offset where appended overlay data begins, if any (matching
+    /// pefile's `get_overlay_data_start_offset`).
+    pub overlay_offset: Option<u64>,
+    /// Number of overlay bytes (file length minus `overlay_offset`); `0` when
+    /// there is no overlay.
+    pub overlay_size: u64,
+    /// Whether an Authenticode signature is present (the security data
+    /// directory is non-empty). Presence only - the signature is not validated.
+    pub has_authenticode: bool,
 }
 
 #[cfg(test)]

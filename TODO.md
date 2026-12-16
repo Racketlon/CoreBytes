@@ -158,9 +158,16 @@ a separate PR.
       re-raised as `pefile.PEFormatError` so bad input is rejected the same way
       on either path (`tests/parity`). Entropy/`is_encoded` still derived in
       Python. (pefile stays installed for the fallback until Phase 1 removes it.)
-- [ ] PE feature-add (not a parity port, no pefile reference): imphash, overlay,
-      section entropy exposure, packer hints, Authenticode present/absent —
-      additive facts on top of `parse_pe`, each with its own tests
+- [x] PE feature-add: imphash, overlay, section entropy exposure, packer hints,
+      Authenticode present/absent. imphash/overlay/Authenticode-presence are
+      engine facts on `parse_pe` (goblin), each byte-identical to pefile on
+      synthetic fixtures — a named+ordinal import directory (imphash, with the
+      oleaut32/ws2_32/wsock32 ordinal tables vendored from pefile's ordlookup),
+      an appended-overlay image, and a security-directory image. The engine
+      skips Authenticode blob parsing (presence only), so a malformed signature
+      never makes goblin reject a real sample. Packer hints are a Python
+      heuristic over the sections (tunable names + exec-entropy in `configs.py`),
+      a hint only (invariant 5). Section entropy is already per-`SectionInfo`.
 - [ ] `analysis/static/yara_analyzer.py` (yara-python) → YARA-X. First check
       that every rule in `analysis/static/yara/` and `yara/vendor/` compiles
       and matches the same test files; list any rule that needs changes.

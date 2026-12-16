@@ -335,21 +335,31 @@ def _stripped_elf() -> bytes:
     return ehdr + phdrs + code
 
 
-def _pe_image(sections: list[tuple[bytes, int, int, int, int]], body: bytes) -> bytes:
+def _pe_image(
+    sections: list[tuple[bytes, int, int, int, int]],
+    body: bytes,
+    data_dirs: dict[int, tuple[int, int]] | None = None,
+    trailing: bytes = b"",
+) -> bytes:
     """
     Assemble a PE32+ image from section-header specs and a data body.
 
     Builds an ``MZ`` DOS stub, a ``PE\\0\\0`` signature, a PE32+ optional header
     (FileAlignment 0x200, SectionAlignment 0x1000) and the given section table,
-    then appends ``body`` after a 0x200-byte header region. Everything is
-    synthetic (not a runnable program), so pefile and the ``goblin`` port can be
-    compared without a binary in the repo.
+    then appends ``body`` after a 0x200-byte header region, then ``trailing``.
+    Everything is synthetic (not a runnable program), so pefile and the
+    ``goblin`` port can be compared without a binary in the repo.
 
     Args:
         sections (list[tuple[bytes, int, int, int, int]]): One
             ``(name, rva, raw_pointer, raw_size, characteristics)`` per section.
         body (bytes): The bytes placed after the 0x200 header region (the section
             data, laid out by the ``raw_pointer`` values).
+        data_dirs (dict[int, tuple[int, int]] | None): Optional data-directory
+            overrides, index -> ``(virtual_address, size)`` (e.g. ``1`` for the
+            import table, ``4`` for the security/Authenticode table).
+        trailing (bytes): Bytes appended after ``body`` (e.g. an overlay or a
+            certificate blob).
 
     Returns:
         bytes: The assembled PE32+ image.
@@ -385,15 +395,28 @@ def _pe_image(sections: list[tuple[bytes, int, int, int, int]], body: bytes) -> 
         0,  # LoaderFlags
         16,  # NumberOfRvaAndSizes
     )
-    datadirs = b"\x00" * (16 * 8)
-    opt = opt_std + opt_win + datadirs
+    datadirs = bytearray(16 * 8)
+    for index, (virtual_address, size) in (data_dirs or {}).items():
+        struct.pack_into("<II", datadirs, index * 8, virtual_address, size)
+    opt = opt_std + opt_win + bytes(datadirs)
 
     table = b""
     for name, rva, raw_pointer, raw_size, chars in sections:
         # Name, VirtualSize, VirtualAddress, SizeOfRawData, PointerToRawData,
         # relocation/line-number pointers and counts (unused), Characteristics.
+        # VirtualSize mirrors the raw size, so section RVAs cover their content.
         table += struct.pack(
-            "<8sIIIIIIHHI", name, 0x200, rva, raw_size, raw_pointer, 0, 0, 0, 0, chars
+            "<8sIIIIIIHHI",
+            name,
+            raw_size,
+            rva,
+            raw_size,
+            raw_pointer,
+            0,
+            0,
+            0,
+            0,
+            chars,
         )
 
     dos = b"MZ" + b"\x00" * (0x3C - 2) + struct.pack("<I", e_lfanew)
@@ -401,7 +424,7 @@ def _pe_image(sections: list[tuple[bytes, int, int, int, int]], body: bytes) -> 
     headers = dos + b"PE\x00\x00" + coff + opt + table
     # Pad the headers out to SizeOfHeaders (0x200), where section data begins.
     headers = headers + b"\x00" * (0x200 - len(headers))
-    return headers + body
+    return headers + body + trailing
 
 
 def _pe_no_sections() -> bytes:
@@ -459,6 +482,136 @@ def _pe_clamped_section() -> bytes:
     return _pe_image(sections, text_data + data_data)
 
 
+def _pe_with_imports() -> bytes:
+    """
+    Build a PE32+ image with an import directory (for imphash parity).
+
+    An ``.idata`` section imports two functions from ``KERNEL32.dll`` by name
+    (``GetProcAddress``, ``GetLastError``) and two from ``WS2_32.dll`` by ordinal
+    (1, 3). The ordinal imports exercise the imphash ordinal-name resolution
+    (ordinals 1/3 of ws2_32 are ``accept``/``closesocket``), so pefile and the
+    port must produce the same imphash. Fully synthetic.
+
+    Returns:
+        bytes: A parseable PE32+ image with a two-DLL import directory.
+    """
+    sec_rva = 0x4000
+    sec_raw = 0x200  # section data begins right after the 0x200 header region
+    idata = bytearray()
+
+    def rva_of(offset: int) -> int:
+        return sec_rva + offset
+
+    # Reserve the import directory table: two real descriptors + a null one.
+    idata += b"\x00" * (3 * 20)
+
+    def add_hint_name(name: bytes) -> int:
+        # Hint (2 bytes, 0) + name + NUL, padded to an even length.
+        nonlocal idata
+        offset = len(idata)
+        entry = struct.pack("<H", 0) + name + b"\x00"
+        if len(entry) % 2:
+            entry += b"\x00"
+        idata += entry
+        return offset
+
+    hn_getprocaddress = add_hint_name(b"GetProcAddress")
+    hn_getlasterror = add_hint_name(b"GetLastError")
+
+    def add_string(text: bytes) -> int:
+        nonlocal idata
+        offset = len(idata)
+        idata += text + b"\x00"
+        if len(idata) % 2:
+            idata += b"\x00"
+        return offset
+
+    name_kernel32 = add_string(b"KERNEL32.dll")
+    name_ws2_32 = add_string(b"WS2_32.dll")
+
+    def named_thunk(hint_name_offset: int) -> bytes:
+        # High bit clear: the thunk is an RVA to a hint/name entry.
+        return struct.pack("<Q", rva_of(hint_name_offset))
+
+    def ordinal_thunk(ordinal: int) -> bytes:
+        # High bit set (PE32+): the low bits are the import ordinal.
+        return struct.pack("<Q", 0x8000000000000000 | ordinal)
+
+    null_thunk = struct.pack("<Q", 0)
+    ilt_kernel32 = len(idata)
+    idata += named_thunk(hn_getprocaddress) + named_thunk(hn_getlasterror) + null_thunk
+    ilt_ws2_32 = len(idata)
+    idata += ordinal_thunk(1) + ordinal_thunk(3) + null_thunk
+    # The IATs mirror the ILTs; goblin and pefile read the ILT (OriginalFirstThunk).
+    iat_kernel32 = len(idata)
+    idata += named_thunk(hn_getprocaddress) + named_thunk(hn_getlasterror) + null_thunk
+    iat_ws2_32 = len(idata)
+    idata += ordinal_thunk(1) + ordinal_thunk(3) + null_thunk
+
+    def descriptor(ilt: int, name: int, iat: int) -> bytes:
+        # OriginalFirstThunk (ILT RVA), TimeDateStamp, ForwarderChain,
+        # Name (dll-name RVA), FirstThunk (IAT RVA).
+        return struct.pack("<IIIII", rva_of(ilt), 0, 0, rva_of(name), rva_of(iat))
+
+    import_table = (
+        descriptor(ilt_kernel32, name_kernel32, iat_kernel32)
+        + descriptor(ilt_ws2_32, name_ws2_32, iat_ws2_32)
+        + b"\x00" * 20
+    )
+    idata[0 : len(import_table)] = import_table
+
+    sections = [(b".idata", sec_rva, sec_raw, len(idata), 0xC0000040)]
+    # Data directory 1 (import table) points at the descriptor array.
+    return _pe_image(sections, bytes(idata), data_dirs={1: (sec_rva, 3 * 20)})
+
+
+def _pe_overlay() -> bytes:
+    """
+    Build a PE32+ image with appended overlay data.
+
+    The three-section image plus trailing bytes beyond the last section, so
+    overlay detection reports a non-null offset and size.
+
+    Returns:
+        bytes: A parseable PE32+ image with an overlay.
+    """
+    text_data = bytes(range(16)) + b"\x90" * (0x200 - 16)
+    rdata_data = b"hello rdata\x00" + b"\x00" * (0x200 - 12)
+    data_data = b"DATA" * (0x200 // 4)
+    sections = [
+        (b".text", 0x1000, 0x200, 0x200, 0x60000020),
+        (b".rdata", 0x2000, 0x400, 0x200, 0x40000040),
+        (b".data", 0x3000, 0x600, 0x200, 0xC0000040),
+    ]
+    overlay = b"OVERLAY-DATA-APPENDED-AFTER-SECTIONS" * 4
+    return _pe_image(sections, text_data + rdata_data + data_data, trailing=overlay)
+
+
+def _pe_authenticode() -> bytes:
+    """
+    Build a PE32+ image whose security (Authenticode) directory is non-empty.
+
+    The security data directory points at a trailing blob by file offset (the
+    certificate table is addressed by offset, not RVA). The blob is not a real
+    signature - only directory presence is tested. Fully synthetic.
+
+    Returns:
+        bytes: A parseable PE32+ image flagged as Authenticode-signed.
+    """
+    text_data = bytes(range(16)) + b"\x90" * (0x200 - 16)
+    data_data = b"DATA" * (0x200 // 4)
+    sections = [
+        (b".text", 0x1000, 0x200, 0x200, 0x60000020),
+        (b".data", 0x2000, 0x400, 0x200, 0xC0000040),
+    ]
+    body = text_data + data_data
+    cert = b"\x00\x02\x00\x00" + b"FAKE-CERT-BLOB" * 4  # WIN_CERTIFICATE-ish header
+    cert_offset = 0x200 + len(body)  # file offset of the appended blob
+    return _pe_image(
+        sections, body, data_dirs={4: (cert_offset, len(cert))}, trailing=cert
+    )
+
+
 def byte_samples() -> dict[str, bytes]:
     """
     Return the named byte blobs the harnesses analyse.
@@ -487,6 +640,9 @@ def byte_samples() -> dict[str, bytes]:
         "pe_no_sections": _pe_no_sections(),
         "pe_sections": _pe_sections(),
         "pe_clamped_section": _pe_clamped_section(),
+        "pe_with_imports": _pe_with_imports(),
+        "pe_overlay": _pe_overlay(),
+        "pe_authenticode": _pe_authenticode(),
     }
 
 
@@ -517,9 +673,11 @@ def pe_samples() -> dict[str, bytes]:
     image with an empty section map; ``pe_sections`` exercises the section map
     (names, RVAs, raw offsets, executable flag and section bytes);
     ``pe_clamped_section`` exercises a final section whose raw data runs past the
-    file end (the content must clamp). ``pe_header`` is excluded: it has no
-    optional header, which pefile rejects (its error-path parity lives in the
-    PE parity test's rejection case).
+    file end (the content must clamp); ``pe_with_imports`` exercises imphash
+    (named + ordinal imports); ``pe_overlay`` exercises overlay detection; and
+    ``pe_authenticode`` exercises Authenticode-presence. ``pe_header`` is
+    excluded: it has no optional header, which pefile rejects (its error-path
+    parity lives in the PE parity test's rejection case).
 
     Returns:
         dict[str, bytes]: PE sample names mapped to their bytes.
@@ -527,7 +685,14 @@ def pe_samples() -> dict[str, bytes]:
     samples = byte_samples()
     return {
         name: samples[name]
-        for name in ("pe_no_sections", "pe_sections", "pe_clamped_section")
+        for name in (
+            "pe_no_sections",
+            "pe_sections",
+            "pe_clamped_section",
+            "pe_with_imports",
+            "pe_overlay",
+            "pe_authenticode",
+        )
     }
 
 

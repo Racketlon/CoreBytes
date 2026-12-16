@@ -121,6 +121,66 @@ THRESHOLD = 4.0
 # Entropy threshold for PE section analysis (PEFileAnalyzer).
 PE_SECTION_HIGH_ENTROPY_THRESHOLD = 5.0
 
+# PE packer heuristic (PEFileAnalyzer.get_packer_hints). These are *hints* only:
+# a match is shown to the human and gives detonation context, but on its own it
+# never moves a verdict (CLAUDE.md invariant 5). Both values are tunable.
+#
+# Section names commonly written by well-known packers (lowercased, compared
+# after stripping trailing NULs). A section named like one of these is a hint
+# that the file may be packed.
+PACKER_SECTION_NAMES = frozenset(
+    {
+        "upx0",
+        "upx1",
+        "upx2",
+        ".upx",
+        ".aspack",
+        ".adata",
+        "aspack",
+        ".nsp0",
+        ".nsp1",
+        ".nsp2",
+        "nsp0",
+        "nsp1",
+        "nsp2",
+        "fsg!",
+        ".fsg",
+        ".petite",
+        "petite",
+        "mpress1",
+        "mpress2",
+        ".mpress",
+        ".boom",
+        ".ccg",
+        ".charmve",
+        "pebundle",
+        "pec1",
+        "pec2",
+        ".pec",
+        ".y0da",
+        ".sforce",
+        "themida",
+        ".themida",
+        ".winlice",
+        ".vmp0",
+        ".vmp1",
+        ".vmp2",
+        ".enigma1",
+        ".enigma2",
+        ".packed",
+        ".rlpack",
+        ".mackt",
+        ".perplex",
+        ".seau",
+    }
+)
+
+# An executable section at or above this entropy is a packing/encryption hint
+# (plain x86 code sits well below; packed/encrypted payloads exceed it). Higher
+# than PE_SECTION_HIGH_ENTROPY_THRESHOLD because a packer hint is a stronger
+# claim than "this one section looks encoded".
+PACKER_EXEC_ENTROPY_THRESHOLD = 7.0
+
 # Decoder analysis.
 # Max bytes to decode in brute-force decoders; avoids huge work on large
 # binaries. YARA/entropy/raw extraction still see the full section.

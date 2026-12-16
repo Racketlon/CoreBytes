@@ -62,6 +62,13 @@ def test_pe_matches_pefile_reference(name: str) -> None:
     for key in reference.sections:
         assert asdict(native.sections[key]) == asdict(reference.sections[key])
 
+    # Derived facts: imphash, overlay, Authenticode presence and packer hints.
+    assert native.imphash == reference.imphash
+    assert native.overlay_offset == reference.overlay_offset
+    assert native.overlay_size == reference.overlay_size
+    assert native.has_authenticode == reference.has_authenticode
+    assert native.packer_hints == reference.packer_hints
+
 
 @pytest.mark.parametrize("name", ["empty", "benign_text", "elf_header", "pe_header"])
 def test_malformed_pe_is_rejected_on_both_paths(name: str) -> None:

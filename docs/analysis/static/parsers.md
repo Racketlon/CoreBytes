@@ -64,6 +64,26 @@ Same shape over PE files. Differences worth knowing:
   (`0x20000000`), not from permissions;
 - `is_encoded` uses `PE_SECTION_HIGH_ENTROPY_THRESHOLD` (5.0).
 
+Beyond sections, the PE analyser surfaces derived triage facts, all parity-
+checked against pefile on synthetic fixtures (`tests/parity`):
+
+- **imphash** (`get_imphash`) — MD5 over the imported symbol names, byte-
+  identical to pefile's (the engine ports pefile's extension-stripping and the
+  oleaut32/ws2_32/wsock32 ordinal tables); `""` when the file imports nothing.
+  A clustering fact for the human, never a verdict signal.
+- **overlay** (`get_overlay`) — `(offset, size)` of data appended past the last
+  section, matching pefile's `get_overlay_data_start_offset` (it scans the
+  optional header, sections and non-security data directories).
+- **Authenticode presence** (`is_authenticode_present`) — whether the security
+  data directory is non-empty. Presence only; the signature is **not** validated
+  (a present signature is not trust, an absent one is not malice). The engine
+  does not parse the certificate blob, so a malformed/stripped signature never
+  turns a real sample into "not a PE".
+- **packer hints** (`get_packer_hints`) — computed in Python from the sections
+  (known packer section names + high-entropy executable sections, both tunable
+  in `configs.py`). A *hint* only: it is shown and gives detonation context, but
+  on its own never moves a verdict (invariant 5).
+
 ## Why the identical interface matters
 
 `engine.static_malware_analysis` selects the parser by the OS detect result

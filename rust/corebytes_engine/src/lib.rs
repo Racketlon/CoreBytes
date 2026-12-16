@@ -17,6 +17,7 @@ mod elf;
 mod entropy;
 mod ioc;
 mod pe;
+mod pe_ordlookup;
 
 use corebytes_schema::{EngineInfo, SCHEMA_VERSION};
 use pyo3::prelude::*;
@@ -182,17 +183,19 @@ fn elf_facts_to_pydict(py: Python<'_>, facts: &corebytes_schema::ElfFacts) -> Py
 /// Parse a PE file into a facts dict for the Python `PEFileAnalyzer`.
 ///
 /// The Rust port of `PEFileAnalyzer.parse` (via `goblin`); it returns the same
-/// section map the pefile path produces on the parity corpus (CLAUDE.md §3.2).
-/// Facts only - no entropy, no verdict, no marker (invariant 9); Python derives
-/// entropy and `is_encoded` from each section's `data`.
+/// section map the pefile path produces on the parity corpus (CLAUDE.md §3.2),
+/// plus the derived facts the analyser surfaces (imphash, overlay, Authenticode
+/// presence). Facts only - no entropy, no verdict, no marker (invariant 9);
+/// Python derives entropy, `is_encoded` and the packer heuristic from them.
 ///
 /// # Arguments
 /// * `py` - the active Python token.
 /// * `data` - the whole PE file as `bytes`.
 ///
 /// # Returns
-/// A dict `{sections}`; each section is
-/// `{name, data, virtual_address, raw_offset, is_executable}`.
+/// A dict `{sections, imphash, overlay_offset, overlay_size, has_authenticode}`;
+/// each section is `{name, data, virtual_address, raw_offset, is_executable}`.
+/// `overlay_offset` is `None` when there is no overlay.
 ///
 /// # Errors
 /// `ValueError("Not a valid PE file")` if `goblin` rejects the bytes (the Python
@@ -204,6 +207,10 @@ fn parse_pe(py: Python<'_>, data: &Bound<'_, PyBytes>) -> PyResult<Py<PyDict>> {
     })?;
     let dict = PyDict::new(py);
     dict.set_item("sections", sections_to_pylist(py, &facts.sections)?)?;
+    dict.set_item("imphash", &facts.imphash)?;
+    dict.set_item("overlay_offset", facts.overlay_offset)?;
+    dict.set_item("overlay_size", facts.overlay_size)?;
+    dict.set_item("has_authenticode", facts.has_authenticode)?;
     Ok(dict.into())
 }
 

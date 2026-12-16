@@ -2,12 +2,17 @@
 PE File Analyzer Module
 
 Parses PE (Portable Executable) files and extracts section information
-including entropy analysis for identifying encoded payloads.
+(including entropy analysis for identifying encoded payloads) plus the derived
+facts used for triage: the import hash (imphash), the overlay offset/size,
+Authenticode-signature presence, and packer hints.
 
 Parsing dispatches to the native ``corebytes_engine`` (goblin) when it is
 available; the ``pefile`` path is kept as the parity reference and the
 fail-closed fallback (CLAUDE.md §3.2, invariant 8). Both produce the same
-section map on the parity corpus.
+section map and derived facts on the parity corpus. imphash, overlay and
+Authenticode presence are read from the engine (facts); the packer heuristic is
+computed here from the sections and is a *hint* only, never a verdict on its own
+(invariant 5).
 """
 
 from dataclasses import dataclass
@@ -19,13 +24,21 @@ from corebytes.analysis.rust_engine import RustEngineUnavailable, load_engine
 
 from .entropy import Entropy
 
-from corebytes.config.configs import PE_SECTION_HIGH_ENTROPY_THRESHOLD
+from corebytes.config.configs import (
+    PACKER_EXEC_ENTROPY_THRESHOLD,
+    PACKER_SECTION_NAMES,
+    PE_SECTION_HIGH_ENTROPY_THRESHOLD,
+)
 
 # IMAGE_SCN_MEM_EXECUTE: the PE section characteristic bit that marks a section
 # as executable. Fixed by the PE/COFF format (not a CoreBytes tunable), named
 # once here (CLAUDE.md §6) for the pefile path; the native engine carries its
 # own copy from the format spec.
 _IMAGE_SCN_MEM_EXECUTE = 0x20000000
+
+# Data-directory index of the Authenticode/security (certificate) table. Fixed
+# by the PE/COFF format; used only to read signature *presence*.
+_SECURITY_DIRECTORY_INDEX = 4
 
 
 @dataclass
@@ -82,6 +95,15 @@ class PEFileAnalyzer:
         self.pe: pefile.PE | None = None
         self.entropy = Entropy()
         self.sections: dict[str, SectionInfo] = {}
+        # Derived facts surfaced alongside the section map (both parse paths set
+        # them). imphash is pefile's import hash ("" when the file imports
+        # nothing); overlay_offset/size describe appended data; has_authenticode
+        # is signature *presence* only.
+        self.imphash: str = ""
+        self.overlay_offset: int | None = None
+        self.overlay_size: int = 0
+        self.has_authenticode: bool = False
+        self.packer_hints: list[str] = []
         # True once parse() has run (either path). The helper methods use this to
         # lazily parse, so the native path (which leaves self.pe as None) is not
         # mistaken for "not yet parsed".
@@ -177,6 +199,11 @@ class PEFileAnalyzer:
                 raw_offset=section["raw_offset"],
                 is_executable=section["is_executable"],
             )
+        self.imphash = facts["imphash"]
+        self.overlay_offset = facts["overlay_offset"]
+        self.overlay_size = facts["overlay_size"]
+        self.has_authenticode = facts["has_authenticode"]
+        self.packer_hints = self._compute_packer_hints()
         self._parsed = True
 
     def _parse_python(self, raw: bytes) -> None:
@@ -212,7 +239,40 @@ class PEFileAnalyzer:
                 raw_offset=section.PointerToRawData,
                 is_executable=is_exec,
             )
+
+        self.imphash = self.pe.get_imphash()
+        overlay_start = self.pe.get_overlay_data_start_offset()
+        self.overlay_offset = overlay_start
+        self.overlay_size = 0 if overlay_start is None else len(raw) - overlay_start
+        # Authenticode presence only: the security data directory is non-empty.
+        security = self.pe.OPTIONAL_HEADER.DATA_DIRECTORY[_SECURITY_DIRECTORY_INDEX]
+        self.has_authenticode = bool(security.VirtualAddress or security.Size)
+        self.packer_hints = self._compute_packer_hints()
         self._parsed = True
+
+    def _compute_packer_hints(self) -> list[str]:
+        """
+        Derive packer *hints* from the parsed sections (path-independent).
+
+        A hint is never on its own evidence of packing or maliciousness
+        (invariant 5): it flags a known packer section name, or an executable
+        section whose entropy is high enough to suggest compression/encryption.
+        The signal set is tunable in ``configs.py``. Computed the same way for
+        both parse paths, since it reads only ``self.sections``.
+
+        Returns:
+            list[str]: Sorted, de-duplicated hint strings.
+        """
+        hints: set[str] = set()
+        for name, section in self.sections.items():
+            if name.lower() in PACKER_SECTION_NAMES:
+                hints.add(f"packer_section:{name}")
+            if (
+                section.is_executable
+                and section.entropy >= PACKER_EXEC_ENTROPY_THRESHOLD
+            ):
+                hints.add(f"high_entropy_executable:{name}")
+        return sorted(hints)
 
     def get_high_entropy_sections(
         self, threshold: float = PE_SECTION_HIGH_ENTROPY_THRESHOLD
@@ -302,3 +362,69 @@ class PEFileAnalyzer:
             self.parse()
 
         return self.sections.get(section_name)
+
+    def get_imphash(self) -> str:
+        """
+        Get the import hash (imphash) of the PE.
+
+        Matches pefile's ``get_imphash`` - an MD5 over the imported symbol
+        names, used to cluster related samples. Empty when the file imports
+        nothing. A fact for the human/report, not a verdict signal.
+
+        Returns:
+            str: The imphash hex digest, or ``""`` when there are no imports.
+
+        """
+        if not self._parsed:
+            self.parse()
+
+        return self.imphash
+
+    def get_overlay(self) -> tuple[int, int] | None:
+        """
+        Get the overlay (data appended after the last section), if any.
+
+        Returns:
+            tuple[int, int] | None: ``(offset, size)`` of the overlay, or None
+            when the file has no overlay.
+
+        """
+        if not self._parsed:
+            self.parse()
+
+        if self.overlay_offset is None:
+            return None
+        return (self.overlay_offset, self.overlay_size)
+
+    def is_authenticode_present(self) -> bool:
+        """
+        Report whether an Authenticode signature is present (presence only).
+
+        True when the security data directory is non-empty. The signature is
+        *not* validated - a present signature is not a trust signal, and an
+        absent one is not a malice signal; both are context for the human.
+
+        Returns:
+            bool: Whether a signature is present.
+
+        """
+        if not self._parsed:
+            self.parse()
+
+        return self.has_authenticode
+
+    def get_packer_hints(self) -> list[str]:
+        """
+        Get packer hints derived from the sections.
+
+        Hints only (invariant 5): a known packer section name, or an executable
+        section with high entropy. Never on their own a verdict.
+
+        Returns:
+            list[str]: Sorted hint strings (empty when none apply).
+
+        """
+        if not self._parsed:
+            self.parse()
+
+        return list(self.packer_hints)

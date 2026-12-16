@@ -69,16 +69,19 @@ phases can land on `master` afterwards as normal feature branches.
 
 Goal: the refactor branch builds and tests itself, with no user-visible change.
 
-- [ ] Create `refactor/corebytes-2.0` from `master`
+- [x] Create `refactor/corebytes-2.0` from `master`
 - [ ] Add GitHub Actions CI (none exists yet): Linux + Windows, `uv sync`,
       pytest core suite, `black --check`, `ruff`
-- [ ] Add `rust/` Cargo workspace with `rust-toolchain.toml` (stable) and an
+- [x] Add `rust/` Cargo workspace with `rust-toolchain.toml` (stable) and an
       empty `corebytes_engine` PyO3 crate that exposes `version()`
-- [ ] Add `corebytes_schema` crate: fact types with `schema_version`, plus the
+- [x] Add `corebytes_schema` crate: fact types with `schema_version`, plus the
       Python-side check that turns a version mismatch into a parse error
-- [ ] Hook `maturin build --release` into `installers/build_corebytes.sh`,
+      (`analysis/rust_engine.py`, fails closed on mismatch)
+- [x] Hook `maturin build --release` into `installers/build_corebytes.sh`,
       `installers/build_corebytes_windows.ps1` and `scripts/create_msi_installer.py`
       before the PyInstaller step; confirm the `.so`/`.pyd` lands in the bundle
+      — Linux `.so` verified in the onedir bundle and the frozen
+      `corebytes --engine-info` loads it; Windows `.pyd` still to confirm on FlareVM
 - [ ] Keep PyInstaller **`--onedir`** for installed builds (no temp-folder
       extraction, which matters once a root helper exists)
 - [ ] CI: add `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test`
@@ -90,9 +93,9 @@ Goal: the refactor branch builds and tests itself, with no user-visible change.
       the corpus; store results as JSON so CI can compare branches
 - [ ] Linux release builds on an older distribution (glibc baseline), not on
       the dev machine
-- [ ] Fix `docs/testing.md`: it names `tests/sandbox/test_bwrap_args.py`, which
+- [x] Fix `docs/testing.md`: it names `tests/sandbox/test_bwrap_args.py`, which
       no longer exists (the argv tests are in `tests/sandbox/linux/test_backends.py`)
-- [ ] Fix `pyproject.toml` URLs that point to `tree/main` / `blob/main`
+- [x] Fix `pyproject.toml` URLs that point to `tree/main` / `blob/main`
       (the branch is `master`)
 
 ## Phase 1 — Rust engine (`corebytes_engine`)

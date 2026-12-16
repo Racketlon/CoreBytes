@@ -118,6 +118,72 @@ def install_wix_tools() -> bool:
     return bool(wix_major_version())
 
 
+def ensure_engine() -> bool:
+    """
+    Build the native engine (CoreBytes 2.0) and install it into the build venv.
+
+    PyInstaller bundles the compiled module via ``--collect-all=corebytes_engine``,
+    so it must be importable before the onefile build. On the analysis VM the
+    pre-populated venv already carries it (``COREBYTES_SKIP_SYNC``), and the
+    ``--collect-all`` step fails loudly if it is somehow absent; off the VM this
+    builds it with maturin, mirroring the shell installers.
+
+    Returns:
+        bool: True when the engine is installed (or assumed present on the VM),
+        False if the Rust build or the wheel install failed.
+    """
+    if SKIP_SYNC:
+        # The pre-populated VM venv already holds the engine; the --collect-all
+        # flag enforces its presence at build time.
+        return True
+    root = Path(__file__).resolve().parent.parent
+    wheels = root / "rust" / "target" / "wheels"
+    print("[+] Building the native engine (corebytes_engine)")
+    build = subprocess.run(
+        [
+            "uv",
+            "run",
+            "maturin",
+            "build",
+            "--release",
+            "--manifest-path",
+            str(root / "rust" / "corebytes_engine" / "Cargo.toml"),
+            "--out",
+            str(wheels),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if build.returncode != 0:
+        print(f"[!] engine build failed: {build.stderr}")
+        return False
+    built = sorted(
+        wheels.glob("corebytes_engine-*.whl"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    if not built:
+        print("[!] engine wheel was not produced")
+        return False
+    inst = subprocess.run(
+        [
+            "uv",
+            "pip",
+            "install",
+            "--reinstall-package",
+            "corebytes_engine",
+            str(built[0]),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if inst.returncode != 0:
+        print(f"[!] engine install failed: {inst.stderr}")
+        return False
+    print("[+] native engine installed into the build venv")
+    return True
+
+
 def prepare_environment() -> bool:
     """
     Install the GUI + analysis extras PyInstaller needs at analysis time.
@@ -125,7 +191,7 @@ def prepare_environment() -> bool:
     print("[+] Preparing the GUI build environment")
     if SKIP_SYNC:
         print("[+] Using the pre-populated build environment")
-        return True
+        return ensure_engine()
     try:
         output = subprocess.run(
             ["uv", "sync", "--extra", "gui", "--extra", "analysis", "--extra", "dev"],
@@ -133,7 +199,7 @@ def prepare_environment() -> bool:
             text=True,
         )
         if output.returncode == 0:
-            return True
+            return ensure_engine()
         print(f"uv sync Error: {output.stderr}")
         return False
     except Exception as exc:
@@ -214,6 +280,8 @@ def create_exe_file() -> bool:
                 # PyInstaller's static analysis misses it; collect it explicitly
                 # or the frozen MSI loses macro execution-indicator detection.
                 "--collect-all=oletools",
+                # The native engine (CoreBytes 2.0): bundle its compiled module.
+                "--collect-all=corebytes_engine",
                 # Bundle the distribution metadata so importlib.metadata can
                 # resolve the version inside the frozen app (--version).
                 "--copy-metadata=corebytes",
@@ -308,6 +376,8 @@ def create_cli_exe_file() -> bool:
                 # PyInstaller's static analysis misses it; collect it explicitly
                 # or the frozen MSI loses macro execution-indicator detection.
                 "--collect-all=oletools",
+                # The native engine (CoreBytes 2.0): bundle its compiled module.
+                "--collect-all=corebytes_engine",
                 # Bundle the distribution metadata so importlib.metadata can
                 # resolve the version inside the frozen app (--version).
                 "--copy-metadata=corebytes",

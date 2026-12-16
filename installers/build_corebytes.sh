@@ -1,11 +1,38 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"   # repo root (script lives in installers/)
+VENV_PY="${ROOT}/.venv/bin/python"
+MATURIN="${ROOT}/.venv/bin/maturin"
+ENGINE_WHEELS="${ROOT}/rust/target/wheels"
+
+# Build the native engine (CoreBytes 2.0) and install it into the build venv so
+# PyInstaller bundles the compiled extension. The refactor build requires a Rust
+# toolchain + maturin; fail loudly rather than silently shipping without it. A
+# plain `uv sync` removes packages it does not manage, so this is re-run after
+# every sync, before the matching PyInstaller step.
+build_and_install_engine() {
+  echo "Building the native engine (corebytes_engine)..."
+  command -v cargo >/dev/null 2>&1 || {
+    echo "cargo (Rust toolchain) not found - install rustup" >&2
+    exit 1
+  }
+  [ -x "${MATURIN}" ] || uv pip install maturin >/dev/null
+  # Build from the crate directory so rust/rust-toolchain.toml (stable) applies.
+  ( cd "${ROOT}/rust/corebytes_engine" \
+      && "${MATURIN}" build --release -i "${VENV_PY}" --out "${ENGINE_WHEELS}" )
+  local wheel
+  wheel="$(ls -t "${ENGINE_WHEELS}"/corebytes_engine-*.whl 2>/dev/null | head -1)"
+  [ -n "${wheel}" ] || { echo "engine wheel was not produced" >&2; exit 1; }
+  uv pip install --reinstall-package corebytes_engine "${wheel}"
+}
+
 echo "Building standalone CoreBytes executable..."
 # The analysis extra (lief/pefile/unicorn/yara/oletools) plus the default dev
 # group (which carries pyinstaller) make a from-source checkout buildable; this
 # sync never mutates pyproject.
 uv sync --extra cli --extra analysis
+build_and_install_engine
 uv run --no-sync pyinstaller --version >/dev/null 2>&1 || {
   echo "pyinstaller not available in the build env (dev group)" >&2
   exit 1
@@ -21,6 +48,7 @@ uv run pyinstaller --noconfirm --onedir --name corebytes \
   --copy-metadata=corebytes \
   --collect-all=unicorn \
   --collect-all=oletools \
+  --collect-all=corebytes_engine \
   --collect-submodules=corebytes.analysis \
   --collect-submodules=corebytes.ai \
   --collect-submodules=corebytes.cli \
@@ -50,6 +78,7 @@ echo "Installer archive: dist/corebytes-installer.tar.gz"
 if [[ "${1:-}" == "--gui" ]]; then
   echo "Building standalone CoreBytes GUI executable..."
   uv sync --extra cli --extra analysis --extra gui --extra dev
+  build_and_install_engine
   uv run pyinstaller --noconfirm --onedir --name corebytes-gui \
     --add-data "Logo:Logo" \
     --add-data "src/corebytes/analysis/static/yara:corebytes/analysis/static/yara" \
@@ -62,6 +91,7 @@ if [[ "${1:-}" == "--gui" ]]; then
     --copy-metadata=corebytes \
     --collect-all=unicorn \
     --collect-all=oletools \
+    --collect-all=corebytes_engine \
     --collect-submodules=corebytes.analysis \
     --collect-submodules=corebytes.ai \
     --collect-submodules=corebytes.cli \

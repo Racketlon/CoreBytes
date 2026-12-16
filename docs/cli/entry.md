@@ -24,6 +24,12 @@
 `corebytes.version.__version__` (resolved from the installed metadata, with a
 `pyproject.toml` fallback) and exits, so the banner and the flag never drift.
 
+`--engine-info` is handled next, the same way: it asks
+`analysis/rust_engine.load_engine()` whether the bundled native engine
+(`corebytes_engine`, CoreBytes 2.0) loads and passes its schema gate, prints
+`present (version …, schema …)` or a `not available` line, and exits. It is a
+diagnostic only — it never runs analysis and never changes a verdict.
+
 After the handover `main()` never touches the file again.
 
 ## `cli/arguments.py`
@@ -32,6 +38,7 @@ After the handover `main()` never touches the file again.
 |---|---|
 | `file` (positional, optional) | the binary; bare names are resolved via `PATH` |
 | `--version` / `-v` | print the CoreBytes version and exit |
+| `--engine-info` | print whether the native Rust engine is available, then exit |
 | `--no-vt` / `--skip-osint` | skip VirusTotal (raises the human gate) |
 | `--no-ha` / `--skip-dynamic` | skip Hybrid Analysis (raises the human gate) |
 | `--no-cache` | ignore cached results, analyse again |

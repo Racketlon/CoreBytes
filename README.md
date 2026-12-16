@@ -117,6 +117,7 @@ uv run corebytes sample.elf                     # analyse a file
 uv run corebytes report.pdf                     # inspect a document (static-only)
 uv run corebytes sample.elf --no-cache          # ignore the cache, re-analyse
 uv run corebytes --version                       # print the version and exit
+uv run corebytes --engine-info                   # report the native engine status
 uv run corebytes --background chrome            # detached sandbox run
 uv run corebytes --ps                           # list instances
 uv run corebytes --check chrome                 # status and evidence

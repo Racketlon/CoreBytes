@@ -58,6 +58,41 @@ decides "malicious" — static suspicion never blocks by itself.** The model
 (`ai/ai.py`) never owns the decision either; `cli/verdict.py` computes the
 required sentence and forces it onto the model's prose.
 
+## The native engine (Python ↔ Rust)
+
+The static analysers run in a compiled Rust extension, `corebytes_engine`
+(PyO3), for speed; everything that decides — pipeline, verdict rules, policy,
+the human gate, the AI — stays in Python. The boundary is deliberately coarse:
+one call per analyser takes bytes or a path and returns a plain dict built from
+a versioned `corebytes_schema` type. Python checks the `schema_version`, and a
+mismatch — like a Rust panic or parse error — is treated as a parse error and
+**fails closed** (CLAUDE.md invariants 8, 9). The engine returns *facts only*;
+it never computes a verdict, picks a policy or sets a trusted marker.
+
+The engine is **optional**. Each ported analyser keeps its pure-Python
+implementation as both the parity reference and a runtime fallback:
+`analysis/rust_engine.run_with_engine_fallback(engine_call, python_call, *,
+context, reraise=())` runs the engine, re-raises a small set of *contract*
+exceptions (so e.g. a genuinely malformed PE is still rejected, not silently
+"clean"), and on any other error logs and falls back to the Python path. A
+missing or broken engine therefore means *slower*, never a wrong or missing
+result. `corebytes --engine-info` reports which path is active.
+
+| Analyser | Engine entry | Fallback / parity reference |
+|---|---|---|
+| entropy | `shannon_entropy` | pure-Python per-byte loop |
+| OS detect | `detect_os_format` | pure-Python magic-byte classifier |
+| IoC extraction | `IocScanner` (patterns passed from `configs.py`) | `_extract_python` |
+| ELF parse | `parse_elf` (goblin) | `_parse_python` (lief) |
+| PE parse + imphash/overlay/Authenticode | `parse_pe` (goblin) | `_parse_python` (pefile) |
+| YARA | `YaraScanner` (YARA-X) | `_scan_python` (yara-python) |
+| math / format decoders | `math_decode` / `format_decode` | `_decode_python` |
+
+The Unicorn decoder and the document analyser (oletools) stay in Python (no
+speed win / no mature Rust option). Parser-byte parsing is verified against the
+Python reference in `tests/parity/` and timed in `benchmarks/`; the Rust work
+lives on the `refactor/corebytes-2.0` branch.
+
 ## Crossing data structures
 
 | Structure | Where you meet it | Note |

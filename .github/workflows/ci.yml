@@ -107,6 +107,42 @@ jobs:
         working-directory: rust
         run: cargo test
 
+  fuzz:
+    name: Fuzz parsers (short)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # cargo-fuzz needs the nightly libFuzzer sanitizer; the fuzz crate is a
+      # standalone package (own [workspace]) so this never touches the main build.
+      - name: Install the nightly Rust toolchain
+        uses: dtolnay/rust-toolchain@nightly
+
+      # pyo3 (extension-module) needs a Python interpreter at build time.
+      - name: Ensure a Python interpreter is present
+        run: python3 --version
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+
+      # A crash is a security bug (CLAUDE.md §5), so a find fails the build.
+      # Each parser target runs briefly from its synthetic seed corpus - a
+      # smoke-level guard per push, not an exhaustive campaign; a longer run
+      # belongs in a scheduled job.
+      - name: Fuzz each parser target briefly
+        working-directory: rust/corebytes_engine
+        run: |
+          for t in elf pe decoders; do
+            echo "::group::fuzz $t"
+            # First dir is the writable corpus (gitignored, must pre-exist); the
+            # seeds dir is read-only input, so the curated synthetic seeds are
+            # never mutated.
+            mkdir -p "fuzz/corpus/$t"
+            cargo +nightly fuzz run "$t" "fuzz/corpus/$t" "fuzz/seeds/$t" \
+              -- -max_total_time=30 -timeout=10
+            echo "::endgroup::"
+          done
+
   engine-windows:
     name: Native engine build + import (Windows)
     runs-on: windows-latest

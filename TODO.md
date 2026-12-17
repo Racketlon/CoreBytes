@@ -190,14 +190,22 @@ a separate PR.
       lenient `b64decode`). Math ~53× faster, format ~3.3× (direct measurement on
       representative decoder inputs; not wired into the file-corpus benchmark,
       where brute-forcing a 64 KiB blob is unrepresentative and pathological)
-- [ ] Stay in Python for now: `decoders/unicorn_decoder.py` (unicorn),
-      `document_analyzer.py` (oletools). Revisit later
-- [~] `cargo fuzz` target for every parser; run in CI for a short time per PR.
+- [x] `decoders/unicorn_decoder.py` — investigated a Rust port, decided to stay
+      in Python. Measured: both the Python `unicorn` bindings and the Rust
+      `unicorn-engine` crate drive the *same* libunicorn C library, so emulation
+      (~3 ms for a real XOR-loop stub) and setup (~0.2 ms) costs are in C and
+      identical; the only binding-level difference, Python's per-instruction
+      `hook_code` callback, is ~1 ns/instruction (~0.3 ms total) — negligible. A
+      port would add a heavy C-library build to the single-executable frozen
+      binary and need emulation-parity checks for zero speed gain. Keep in Python.
+- [ ] Stay in Python for now: `document_analyzer.py` (oletools). Revisit later
+- [x] `cargo fuzz` target for every parser; run in CI for a short time per PR.
       Targets added under `rust/corebytes_engine/fuzz/`: `elf` and `pe` (goblin
       parsers) and `decoders` (math + format), each with synthetic seeds from the
       parity corpus. Standalone package (its own `[workspace]`), so it never
-      enters the main `cargo build`/`clippy`/`test`. First run (40s each) found no
-      crash. STILL TODO: wire a short time-boxed fuzz run into CI.
+      enters the main `cargo build`/`clippy`/`test`. A `fuzz` CI job installs
+      nightly + cargo-fuzz and runs each target 30s from its seed corpus per
+      push; a crash fails the build. A longer campaign belongs in a scheduled job.
 - [ ] Remove `lief`, `pefile`, `yara-python` from the `analysis` extra once
       nothing imports them
 - [ ] Update `docs/analysis/` and `docs/architecture.md`

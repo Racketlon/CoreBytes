@@ -20,7 +20,11 @@ from pathlib import Path
 
 import pefile
 
-from corebytes.analysis.rust_engine import RustEngineUnavailable, load_engine
+from corebytes.analysis.rust_engine import (
+    RustEngineUnavailable,
+    load_engine,
+    run_with_engine_fallback,
+)
 
 from .entropy import Entropy
 
@@ -131,7 +135,15 @@ class PEFileAnalyzer:
         raw = Path(self.file_path).read_bytes()
 
         if self._engine is not None:
-            self._parse_rust(raw)
+            # A genuine "not a PE" verdict (PEFormatError) propagates from both
+            # backends; any other engine error falls back to pefile so parsing
+            # still completes (CLAUDE.md invariant 9).
+            run_with_engine_fallback(
+                lambda: self._parse_rust(raw),
+                lambda: self._parse_python(raw),
+                context="parse_pe",
+                reraise=(pefile.PEFormatError,),
+            )
         else:
             self._parse_python(raw)
 

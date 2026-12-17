@@ -182,9 +182,18 @@ PACKER_SECTION_NAMES = frozenset(
 PACKER_EXEC_ENTROPY_THRESHOLD = 7.0
 
 # Decoder analysis.
-# Max bytes to decode in brute-force decoders; avoids huge work on large
-# binaries. YARA/entropy/raw extraction still see the full section.
-DECODER_MAX_DECODE_BYTES = 1024 * 1024
+# Window the decoder analyzer passes to the decoders. The native engine decodes
+# the math brute force from a one-time byte histogram (O(256) per key), so a
+# multi-megabyte section is cheap (sub-millisecond on high-entropy data, ~0.1s
+# per MiB on fully decodable text); 8 MiB lets it see far more than the old
+# 1 MiB without hanging. YARA/entropy/raw extraction still see the full section.
+DECODER_MAX_DECODE_BYTES = 8 * 1024 * 1024
+
+# Window the *pure-Python* math brute force decodes when the native engine is
+# unavailable or fell back. The Python path is O(keys * bytes) and would hang on
+# a multi-megabyte buffer, so it re-caps to this smaller window regardless of the
+# analyzer window above. (Kept at the old engine-less bound.)
+DECODER_PY_MAX_DECODE_BYTES = 1024 * 1024
 
 # Math decoder heuristic.
 MATH_DECODER_PRINTABLE_THRESHOLD = 0.4

@@ -22,7 +22,11 @@ import socket
 import struct
 from dataclasses import dataclass
 
-from corebytes.analysis.rust_engine import RustEngineUnavailable, load_engine
+from corebytes.analysis.rust_engine import (
+    RustEngineUnavailable,
+    load_engine,
+    run_with_engine_fallback,
+)
 from corebytes.config.configs import (
     IOC_API_PREFIX_PATTERN_LINUX,
     IOC_API_PREFIX_PATTERN_WINDOWS,
@@ -395,7 +399,8 @@ class IOCExtractor:
         # rule). Both paths return the same all-empty result for empty input.
         if not data:
             return IOCResult([], [], [], [], [], [], [], [], [])
-        if self._scanner is not None:
+
+        def _engine() -> IOCResult:
             raw = self._scanner.extract(bytes(data), structural)
             return IOCResult(
                 ips=raw["ips"],
@@ -407,6 +412,15 @@ class IOCExtractor:
                 apis=raw["apis"],
                 file_paths=raw["file_paths"],
                 commands=raw["commands"],
+            )
+
+        if self._scanner is not None:
+            # On any engine error, fall back to the Python reference so IoC
+            # extraction still runs (CLAUDE.md invariant 9).
+            return run_with_engine_fallback(
+                _engine,
+                lambda: self._extract_python(data, structural),
+                context="ioc_extract",
             )
         return self._extract_python(data, structural)
 

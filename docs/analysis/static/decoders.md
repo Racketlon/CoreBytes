@@ -15,8 +15,26 @@ built on one ABC, orchestrated by one analyzer.
 > XOR/base64/hex stress inputs (`tests/parity`); the base64 decoder is
 > configured to allow non-canonical trailing bits so it matches Python's lenient
 > `b64decode` byte-for-byte. Decoders return *facts* only — the caller still
-> judges the output (invariant 9). The math brute force is ~53× faster, the
-> format detection ~3.3×. `UnicornDecoder` stays in Python (emulation).
+> judges the output (invariant 9). The format detection is ~3.3× faster.
+>
+> The math brute force uses a **histogram** shortcut: every transform is a
+> bijection on the byte space, so a key's printable ratio is a one-time
+> O(256)-per-key fold over the input's byte histogram, and the order-sensitive
+> letter-run pass runs only for the few keys that clear the ratio gate. This is
+> an exact-parity speedup (same selection) that makes a multi-megabyte section
+> cheap — sub-millisecond on high-entropy data, ~0.1 s/MiB on fully decodable
+> text — so the analyzer window (`DECODER_MAX_DECODE_BYTES`) is raised from 1 MiB
+> to 8 MiB. The pure-Python fallback stays O(keys·bytes), so it re-caps to the
+> old 1 MiB window (`DECODER_PY_MAX_DECODE_BYTES`); `UnicornDecoder` caps its
+> input to its 1 MiB emulated code region.
+>
+> **Engine-then-Python, per call.** Every ported analyser runs the engine and,
+> on *any* unexpected engine error, falls back to the Python reference for that
+> call (`rust_engine.run_with_engine_fallback`) — so a Rust bug degrades to
+> "slower", never to a missing or "clean" result (invariant 9). A genuine
+> parse-error verdict (e.g. `PEFormatError`, "not a valid ELF") is the analyser's
+> contract and propagates from both backends unchanged. `UnicornDecoder` stays
+> in Python (emulation).
 
 ## The files
 

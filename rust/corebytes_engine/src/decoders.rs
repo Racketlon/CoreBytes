@@ -48,51 +48,77 @@ pub struct FormatHit {
     pub decoded: Vec<u8>,
 }
 
-/// Fraction of bytes in the printable ASCII range, nulls excluded.
-///
-/// Mirrors `MathDecoder._printable_ratio`: printable is visible ASCII
-/// (`0x20..=0x7e`) plus tab/newline/carriage-return; null bytes are excluded
-/// from both the numerator and the denominator, because shellcode uses
-/// null-terminated API/DLL strings and counting them would let a wrong key
-/// outscore the right one.
-///
-/// # Arguments
-/// * `data` - the decoded bytes to score.
-///
-/// # Returns
-/// Printable non-null over total non-null, or `0.0` if every byte is null.
-fn printable_ratio(data: &[u8]) -> f64 {
-    let mut printable = 0usize;
-    let mut nulls = 0usize;
-    for &b in data {
-        if b == 0 {
-            nulls += 1;
-        } else if (0x20..=0x7e).contains(&b) || b == 9 || b == 10 || b == 13 {
-            printable += 1;
-        }
-    }
-    let total = data.len() - nulls;
-    if total == 0 {
-        return 0.0;
-    }
-    printable as f64 / total as f64
+/// One single-byte transform, as an enum so the inner loop branches on a cheap
+/// tag instead of matching a `&str` per byte (the brute force runs this millions
+/// of times on a large section).
+#[derive(Clone, Copy)]
+enum Op {
+    /// XOR with the key (symmetric).
+    Xor,
+    /// Reverse an ADD encode: subtract the key.
+    Add,
+    /// Reverse a SUB encode: add the key.
+    Sub,
+    /// Reverse a ROL encode: rotate right by `key` bits.
+    Ror,
+    /// Reverse a ROR encode: rotate left by `key` bits.
+    Rol,
 }
 
-/// Whether the data contains a run of 4+ consecutive ASCII letters.
+impl Op {
+    /// The method name the Python `DecoderResult` metadata uses.
+    fn name(self) -> &'static str {
+        match self {
+            Op::Xor => "xor",
+            Op::Add => "add",
+            Op::Sub => "sub",
+            Op::Ror => "ror",
+            Op::Rol => "rol",
+        }
+    }
+
+    /// Apply the transform to one byte.
+    #[inline(always)]
+    fn apply(self, b: u8, key: u8) -> u8 {
+        match self {
+            Op::Xor => b ^ key,
+            Op::Add => b.wrapping_sub(key),
+            Op::Sub => b.wrapping_add(key),
+            Op::Ror => b.rotate_right(key as u32),
+            Op::Rol => b.rotate_left(key as u32),
+        }
+    }
+}
+
+/// Whether a transformed byte is "printable non-null" for the ratio.
 ///
-/// Mirrors `MathDecoder._has_letter_run` (the regex `[A-Za-z]{4}`): real decoded
-/// shellcode carries long identifier strings (`LoadLibraryA`), while a wrong
-/// key rarely forms four letters in a row, so this filters false positives.
+/// Visible ASCII (`0x20..=0x7e`) plus tab/newline/carriage-return; the null
+/// check is done by the caller (nulls are excluded from numerator *and*
+/// denominator).
+#[inline(always)]
+fn is_printable(t: u8) -> bool {
+    (0x20..=0x7e).contains(&t) || t == 9 || t == 10 || t == 13
+}
+
+/// Whether the transformed bytes contain 4+ consecutive ASCII letters.
+///
+/// The positional part of the filter (a histogram cannot see adjacency), run
+/// only for keys that already clear the ratio gate. Transforms the bytes on the
+/// fly and short-circuits on the first run of four, so it never allocates and
+/// usually stops early.
 ///
 /// # Arguments
-/// * `data` - the decoded bytes to scan.
+/// * `op` - the transform to apply per byte.
+/// * `data` - the encoded bytes.
+/// * `key` - the single-byte key / rotation count.
 ///
 /// # Returns
-/// `true` if at least one run of four consecutive `A-Za-z` bytes is present.
-fn has_letter_run(data: &[u8]) -> bool {
+/// `true` if a run of four consecutive `A-Za-z` transformed bytes exists.
+#[inline]
+fn letter_run_after(op: Op, data: &[u8], key: u8) -> bool {
     let mut run = 0u32;
     for &b in data {
-        if b.is_ascii_alphabetic() {
+        if op.apply(b, key).is_ascii_alphabetic() {
             run += 1;
             if run >= 4 {
                 return true;
@@ -102,30 +128,6 @@ fn has_letter_run(data: &[u8]) -> bool {
         }
     }
     false
-}
-
-/// Apply one single-byte transform to `data`, writing into `out`.
-///
-/// `out` is reused across keys to avoid reallocating 255 times per method; it is
-/// resized to match `data`. The transforms are the inverses of the common
-/// encoders (see `MathDecoder`): `add` subtracts the key, `sub` adds it, `ror`
-/// rotates right (reversing a ROL encode), `rol` rotates left.
-///
-/// # Arguments
-/// * `method` - one of `xor`/`add`/`sub`/`ror`/`rol`.
-/// * `data` - the encoded bytes.
-/// * `key` - the single-byte key, or rotation count for `ror`/`rol`.
-/// * `out` - the output buffer, overwritten in place.
-fn apply(method: &str, data: &[u8], key: u8, out: &mut Vec<u8>) {
-    out.clear();
-    out.extend(data.iter().map(|&b| match method {
-        "xor" => b ^ key,
-        "add" => b.wrapping_sub(key),
-        "sub" => b.wrapping_add(key),
-        "ror" => b.rotate_right(key as u32),
-        "rol" => b.rotate_left(key as u32),
-        _ => b,
-    }));
 }
 
 /// Brute-force single-byte math encoders and return the most printable decode.
@@ -139,6 +141,16 @@ fn apply(method: &str, data: &[u8], key: u8, out: &mut Vec<u8>) {
 /// methods only a strictly greater ratio wins, so method order breaks ties -
 /// exactly the reference's selection.
 ///
+/// **Histogram trick.** Each transform is a bijection on the byte space, so the
+/// printable ratio of a key depends only on the input's byte *histogram*, not
+/// its order: it is computed in O(256) per key from a one-time O(n) histogram
+/// instead of an O(n) scan per key. The order-sensitive letter-run check is then
+/// run (O(n)) *only* for keys that already clear the ratio gate - typically none
+/// on random data (ratio < threshold) and a handful on a real encode. This is an
+/// exact-parity speedup: the ratio is the same integer `printable/total` and the
+/// combined condition is the same boolean (AND is order-independent), it just
+/// skips the positional pass for keys that cannot win (CLAUDE.md §3.2).
+///
 /// # Arguments
 /// * `data` - the raw bytes to decode (caller guarantees `len >= 4`).
 /// * `threshold` - the printable-ratio floor, from the Python config.
@@ -146,43 +158,73 @@ fn apply(method: &str, data: &[u8], key: u8, out: &mut Vec<u8>) {
 /// # Returns
 /// The winning [`MathHit`], or `None` if no method cleared both filters.
 pub fn math_decode(data: &[u8], threshold: f64) -> Option<MathHit> {
-    // (method, is-rotation) - rotations sweep 1..=7, byte keys sweep 1..=255.
-    const METHODS: [(&str, bool); 5] = [
-        ("xor", false),
-        ("add", false),
-        ("sub", false),
-        ("ror", true),
-        ("rol", true),
+    // (op, max-key) - rotations sweep 1..=7, byte keys sweep 1..=255.
+    const METHODS: [(Op, u16); 5] = [
+        (Op::Xor, 255),
+        (Op::Add, 255),
+        (Op::Sub, 255),
+        (Op::Ror, 7),
+        (Op::Rol, 7),
     ];
+
+    // One pass over the input: how many times each byte value occurs. The ratio
+    // for every (op, key) is then a 256-entry fold over this.
+    let mut hist = [0usize; 256];
+    for &b in data {
+        hist[b as usize] += 1;
+    }
+    let n = data.len();
 
     let mut best: Option<MathHit> = None;
     let mut best_ratio = 0.0f64;
-    let mut buf: Vec<u8> = Vec::with_capacity(data.len());
 
-    for (method, is_rotation) in METHODS {
-        let max_key: u16 = if is_rotation { 7 } else { 255 };
+    for (op, max_key) in METHODS {
         let mut method_ratio = 0.0f64;
-        let mut method_hit: Option<(u8, Vec<u8>)> = None;
+        let mut method_key: Option<u8> = None;
 
         for key in 1..=max_key {
             let key = key as u8;
-            apply(method, data, key, &mut buf);
-            let ratio = printable_ratio(&buf);
+            // Ratio from the histogram: fold input value counts onto their
+            // transformed targets (a bijection), O(256) not O(n).
+            let mut printable = 0usize;
+            let mut nulls = 0usize;
+            for (v, &count) in hist.iter().enumerate() {
+                if count == 0 {
+                    continue;
+                }
+                let t = op.apply(v as u8, key);
+                if t == 0 {
+                    nulls += count;
+                } else if is_printable(t) {
+                    printable += count;
+                }
+            }
+            let total = n - nulls;
+            let ratio = if total == 0 {
+                0.0
+            } else {
+                printable as f64 / total as f64
+            };
             // `>=` keeps the later (higher) key on an exact tie, matching the
-            // reference; the threshold and letter-run filters reject wrong keys.
-            if ratio >= threshold && ratio >= method_ratio && has_letter_run(&buf) {
+            // reference. The cheap ratio gate runs first; only a key that could
+            // win pays for the O(n) letter-run pass (same boolean as evaluating
+            // all three conditions, AND being order-independent).
+            if ratio >= threshold && ratio >= method_ratio && letter_run_after(op, data, key) {
                 method_ratio = ratio;
-                method_hit = Some((key, buf.clone()));
+                method_key = Some(key);
             }
         }
 
         // Across methods, only a strictly better ratio replaces the global best,
         // so the method order (xor > add > sub > ror > rol) breaks equal ratios.
-        if let Some((key, decoded)) = method_hit {
+        if let Some(key) = method_key {
             if method_ratio > best_ratio {
                 best_ratio = method_ratio;
+                // Materialise the decoded bytes only now, for the one winning
+                // key per method that improves the global best (rare).
+                let decoded: Vec<u8> = data.iter().map(|&b| op.apply(b, key)).collect();
                 best = Some(MathHit {
-                    method,
+                    method: op.name(),
                     key,
                     ratio: method_ratio,
                     decoded,
@@ -358,6 +400,24 @@ pub fn format_decode_py(py: Python<'_>, data: &Bound<'_, PyBytes>) -> PyResult<O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Reference "4+ consecutive ASCII letters" check, used by the tests to
+    /// assert a hit's decoded output; the production path folds this into
+    /// [`score`].
+    fn has_letter_run(data: &[u8]) -> bool {
+        let mut run = 0u32;
+        for &b in data {
+            if b.is_ascii_alphabetic() {
+                run += 1;
+                if run >= 4 {
+                    return true;
+                }
+            } else {
+                run = 0;
+            }
+        }
+        false
+    }
 
     #[test]
     fn xor_encoded_text_decodes_to_printable_with_letter_run() {

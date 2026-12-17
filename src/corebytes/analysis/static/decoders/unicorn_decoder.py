@@ -224,6 +224,14 @@ class UnicornDecoder(BaseDecoder):
         """
         Decode shellcode by emulating it in Unicorn.
 
+        The input is capped to what fits in the emulated code region
+        (``MEMORY_SIZE`` mapped at ``CODE_BASE``). The analyzer now passes a
+        multi-megabyte window so the fast native math decoder can use it, but the
+        emulator's code map is 1 MiB; without this cap ``mem_write`` would raise
+        and the decoder would silently produce nothing on large sections. A
+        decoder stub sits at the start of its payload, so the leading window is
+        the right slice to emulate.
+
         Args:
             shellcode (bytes): The encoded shellcode bytes
 
@@ -231,4 +239,8 @@ class UnicornDecoder(BaseDecoder):
             DecoderResult: Result with decoded_data or error
 
         """
+        # Leave CODE_BASE headroom: the region is [CODE_BASE, CODE_BASE+SIZE).
+        max_input = self.MEMORY_SIZE - self.CODE_BASE
+        if len(shellcode) > max_input:
+            shellcode = shellcode[:max_input]
         return self._try_emulate(shellcode)

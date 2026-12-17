@@ -14,7 +14,13 @@ and go through this same gate.
 
 from __future__ import annotations
 
+import logging
 from types import ModuleType
+from typing import Callable, TypeVar
+
+_log = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 # The fact-schema version this Python build was written against. It must match
 # the Rust ``corebytes_schema::SCHEMA_VERSION``. A mismatch means the bundled
@@ -69,6 +75,56 @@ def load_engine() -> ModuleType:
         )
 
     return corebytes_engine
+
+
+def run_with_engine_fallback(
+    engine_call: Callable[[], T],
+    python_call: Callable[[], T],
+    *,
+    context: str,
+    reraise: tuple[type[BaseException], ...] = (),
+) -> T:
+    """Run the native-engine path, falling back to the Python reference on error.
+
+    Summary:
+        Call ``engine_call``. If it raises one of the analyser's *contract*
+        exceptions (``reraise`` — e.g. ``pefile.PEFormatError`` for the PE
+        parser), let it propagate: that is the agreed answer and both backends
+        raise it identically. If it raises anything else — an engine bug, a
+        ``PyRuntimeError``, a panic turned into an exception — log it and run
+        ``python_call`` instead, so analysis still completes.
+
+        This never treats a Rust failure as "clean" (CLAUDE.md invariant 9): the
+        fallback performs the *same* analysis the Python reference would, which
+        parity guarantees yields the same facts, only slower. It is the per-call
+        complement to :func:`load_engine`'s load-time gate.
+
+    Args:
+        engine_call (Callable[[], T]): The native-engine path.
+        python_call (Callable[[], T]): The pure-Python reference path.
+        context (str): A short label for the log line (e.g. ``"parse_pe"``).
+        reraise (tuple[type[BaseException], ...]): Exception types that are the
+            analyser's parse-error contract and must propagate unchanged.
+
+    Returns:
+        T: The engine result, or the Python result if the engine path failed
+            with a non-contract error.
+    """
+    try:
+        return engine_call()
+    except reraise:
+        # The analyser's own parse-error contract (e.g. "not a valid PE"): the
+        # Python path raises it too, so propagate rather than redo the work.
+        raise
+    except Exception as exc:
+        # Any other engine failure: degrade to the Python reference so the
+        # pipeline keeps working (invariant 9 — never "clean" on a Rust error).
+        _log.warning(
+            "native engine path %r failed (%s); using the Python fallback",
+            context,
+            exc,
+        )
+        return python_call()
 
 
 def engine_available() -> bool:

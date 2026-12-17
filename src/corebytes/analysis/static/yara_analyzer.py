@@ -29,7 +29,11 @@ from pathlib import Path
 
 import yara
 
-from corebytes.analysis.rust_engine import RustEngineUnavailable, load_engine
+from corebytes.analysis.rust_engine import (
+    RustEngineUnavailable,
+    load_engine,
+    run_with_engine_fallback,
+)
 from corebytes.config.configs import (
     YARA_THREAT_HIGH_MATCHES,
     YARA_THREAT_SUSPICIOUS_MATCHES,
@@ -267,7 +271,14 @@ class YaraAnalyzer:
 
         """
         if self._engine is not None:
-            return self._scan_rust(file_path)
+            # On any engine error, fall back to yara-python so a scan result
+            # still comes back (CLAUDE.md invariant 9: never "clean" on a Rust
+            # failure; both backends return the same matches).
+            return run_with_engine_fallback(
+                lambda: self._scan_rust(file_path),
+                lambda: self._scan_python(file_path),
+                context="yara_scan",
+            )
         return self._scan_python(file_path)
 
     def _scan_python(self, file_path: Path) -> dict[str, list[str]]:

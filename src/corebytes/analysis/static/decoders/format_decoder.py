@@ -16,7 +16,11 @@ Supported formats:
 import base64
 import re
 
-from corebytes.analysis.rust_engine import RustEngineUnavailable, load_engine
+from corebytes.analysis.rust_engine import (
+    RustEngineUnavailable,
+    load_engine,
+    run_with_engine_fallback,
+)
 from corebytes.analysis.static.decoders.base_decoder import BaseDecoder
 from corebytes.analysis.static.decoders.decoder_result import DecoderResult
 
@@ -128,7 +132,13 @@ class FormatDecoder(BaseDecoder):
 
         """
         if self._engine is not None:
-            return self._decode_rust(shellcode)
+            # On any engine error, fall back to the Python reference so detection
+            # still happens (no contract exception — both return a result).
+            return run_with_engine_fallback(
+                lambda: self._decode_rust(shellcode),
+                lambda: self._decode_python(shellcode),
+                context="format_decode",
+            )
         return self._decode_python(shellcode)
 
     def _decode_rust(self, shellcode: bytes) -> DecoderResult:

@@ -17,10 +17,17 @@ single-byte keys. Multi-byte is left to UnicornDecoder.
 
 import re
 
-from corebytes.analysis.rust_engine import RustEngineUnavailable, load_engine
+from corebytes.analysis.rust_engine import (
+    RustEngineUnavailable,
+    load_engine,
+    run_with_engine_fallback,
+)
 from corebytes.analysis.static.decoders.base_decoder import BaseDecoder
 from corebytes.analysis.static.decoders.decoder_result import DecoderResult
-from corebytes.config.configs import MATH_DECODER_PRINTABLE_THRESHOLD
+from corebytes.config.configs import (
+    DECODER_PY_MAX_DECODE_BYTES,
+    MATH_DECODER_PRINTABLE_THRESHOLD,
+)
 
 # Map every printable byte (visible ASCII plus tab/newline/carriage return)
 # to 0 and everything else to 1, so bytes.translate(...).count(0) yields the
@@ -222,7 +229,13 @@ class MathDecoder(BaseDecoder):
             )
 
         if self._engine is not None:
-            return self._decode_rust(shellcode)
+            # On any engine error, fall back to the Python reference so a decode
+            # still happens (no contract exception here — both return a result).
+            return run_with_engine_fallback(
+                lambda: self._decode_rust(shellcode),
+                lambda: self._decode_python(shellcode),
+                context="math_decode",
+            )
         return self._decode_python(shellcode)
 
     def _decode_rust(self, shellcode: bytes) -> DecoderResult:
@@ -282,6 +295,12 @@ class MathDecoder(BaseDecoder):
                 "No valid math transformation found".
 
         """
+        # The pure-Python brute force is O(keys * bytes); cap the window so a
+        # large section (passed through from the engine-sized analyzer window)
+        # cannot hang this fallback path. The engine path has no such cap.
+        if len(shellcode) > DECODER_PY_MAX_DECODE_BYTES:
+            shellcode = shellcode[:DECODER_PY_MAX_DECODE_BYTES]
+
         # Methods in order: xor first (most common encoder), then add, sub, ror, rol
         methods = [
             ("xor", self._xor, range(1, 256)),

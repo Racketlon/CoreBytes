@@ -14,7 +14,11 @@ from pathlib import Path
 
 import lief
 
-from corebytes.analysis.rust_engine import RustEngineUnavailable, load_engine
+from corebytes.analysis.rust_engine import (
+    RustEngineUnavailable,
+    load_engine,
+    run_with_engine_fallback,
+)
 
 from .entropy import Entropy
 
@@ -103,7 +107,15 @@ class ELFAnalyzer:
             raise ValueError("Not a valid ELF file")
 
         if self._engine is not None:
-            self._parse_rust(raw)
+            # A genuine "not a valid ELF" verdict (ValueError) propagates from
+            # both backends; any other engine error falls back to LIEF so parsing
+            # still completes (CLAUDE.md invariant 9).
+            run_with_engine_fallback(
+                lambda: self._parse_rust(raw),
+                lambda: self._parse_python(raw),
+                context="parse_elf",
+                reraise=(ValueError,),
+            )
         else:
             self._parse_python(raw)
 

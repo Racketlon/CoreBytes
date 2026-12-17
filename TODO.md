@@ -179,7 +179,17 @@ a separate PR.
       real packs vs benign/synthetic files (`tests/parity`). The
       `__yara_verdict__` marker and threat level stay set by Python (invariants
       5, 9). 1.08x faster scan. (yara-python stays installed for the fallback.)
-- [ ] `decoders/math_decoder.py` and `decoders/format_decoder.py` → Rust
+- [x] `decoders/math_decoder.py` and `decoders/format_decoder.py` → Rust.
+      `corebytes_engine.math_decode(data, threshold)` brute-forces the single-byte
+      XOR/ADD/SUB/ROL/ROR encoders (threshold passed from the config, not
+      duplicated, §6); `format_decode(data)` detects+reverses hex/base64/UTF-16.
+      Both dispatch with the pure-Python `_decode_python` as the parity reference
+      and fallback; facts only, no verdict (inv. 9). Parity: identical
+      `DecoderResult` on the corpus plus 600 random XOR/base64/hex stress inputs
+      (the base64 engine allows non-canonical trailing bits to match Python's
+      lenient `b64decode`). Math ~53× faster, format ~3.3× (direct measurement on
+      representative decoder inputs; not wired into the file-corpus benchmark,
+      where brute-forcing a 64 KiB blob is unrepresentative and pathological)
 - [ ] Stay in Python for now: `decoders/unicorn_decoder.py` (unicorn),
       `document_analyzer.py` (oletools). Revisit later
 - [ ] `cargo fuzz` target for every parser; run in CI for a short time per PR

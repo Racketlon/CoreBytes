@@ -30,3 +30,7 @@ md5 = "0.7"
 # YARA matching (replaces yara-python). YARA-X is the official pure-Rust YARA
 # engine (VirusTotal); the vendored rule packs already compile under it.
 yara-x = "1.25"
+# Base64 decode for the FormatDecoder port. The engine is configured to allow
+# non-canonical trailing bits so it matches Python's lenient stdlib b64decode
+# byte-for-byte (see decoders.rs). Pure Rust, no C.
+base64 = "0.22"

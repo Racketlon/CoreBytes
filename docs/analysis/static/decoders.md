@@ -5,6 +5,19 @@ reverse the encoding layers between raw section bytes and readable
 shellcode/config strings. It is small by design: three concrete decoders
 built on one ABC, orchestrated by one analyzer.
 
+> **CoreBytes 2.0:** the `MathDecoder` and `FormatDecoder` are ported to the
+> native engine. `corebytes_engine.math_decode(data, threshold)` runs the
+> single-byte brute force and `format_decode(data)` the text-format detection;
+> `decode()` dispatches to them, keeping the pure-Python `_decode_python` as the
+> parity reference and the fail-closed fallback. The printable-ratio threshold
+> is passed from the Python config, never duplicated in Rust. The two paths
+> return the same `DecoderResult` on the parity corpus plus 600 random
+> XOR/base64/hex stress inputs (`tests/parity`); the base64 decoder is
+> configured to allow non-canonical trailing bits so it matches Python's lenient
+> `b64decode` byte-for-byte. Decoders return *facts* only — the caller still
+> judges the output (invariant 9). The math brute force is ~53× faster, the
+> format detection ~3.3×. `UnicornDecoder` stays in Python (emulation).
+
 ## The files
 
 | File | Class | Job |

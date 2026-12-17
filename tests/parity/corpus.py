@@ -14,6 +14,7 @@ for byte the same input, and so a benchmark is comparable run to run.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import struct
 from pathlib import Path
@@ -694,6 +695,61 @@ def pe_samples() -> dict[str, bytes]:
             "pe_authenticode",
         )
     }
+
+
+def _rotl(b: int, n: int) -> int:
+    """Rotate a byte left by ``n`` bits (helper for encoded decoder samples)."""
+    return ((b << n) | (b >> (8 - n))) & 0xFF
+
+
+def _rotr(b: int, n: int) -> int:
+    """Rotate a byte right by ``n`` bits (helper for encoded decoder samples)."""
+    return ((b >> n) | (b << (8 - n))) & 0xFF
+
+
+def decoder_samples() -> dict[str, bytes]:
+    """
+    Return byte blobs that exercise the math and format decoders.
+
+    Spans every math transform (an identifier-rich payload re-encoded with
+    XOR/ADD/SUB/ROL/ROR under several keys, so the brute force has a real
+    decode to find), plus each text format (hex in both cases, base64 with
+    0/1/2 padding, UTF-16-LE), hex that is also valid base64 (the ordering
+    case), and inputs that match no format. The exact winning key is not the
+    point - the harness only checks the Python reference and the Rust port
+    agree - so tie-prone cases (text that stays printable under many keys) are
+    deliberately included.
+
+    Returns:
+        dict[str, bytes]: Stable names mapped to their byte contents.
+    """
+    plain = b"CreateProcessA LoadLibraryA VirtualProtect GetProcAddress"
+    samples: dict[str, bytes] = {
+        "raw_identifiers": plain,
+        "xor_01": bytes(b ^ 0x01 for b in plain),
+        "xor_55": bytes(b ^ 0x55 for b in plain),
+        "xor_aa": bytes(b ^ 0xAA for b in plain),
+        "xor_ff": bytes(b ^ 0xFF for b in plain),
+        # ADD-encoded: (orig + key) & 0xFF, reversed by the "add" method.
+        "add_13": bytes((b + 0x13) & 0xFF for b in plain),
+        # SUB-encoded: (orig - key) & 0xFF, reversed by the "sub" method.
+        "sub_27": bytes((b - 0x27) & 0xFF for b in plain),
+        # ROL-encoded, reversed by the "ror" method; ROR-encoded by "rol".
+        "rol_3": bytes(_rotl(b, 3) for b in plain),
+        "ror_5": bytes(_rotr(b, 5) for b in plain),
+        "short_xor": bytes(b ^ 0x42 for b in b"MZCreateFile"),
+        "noise": _prng_bytes(64, seed=b"corebytes-decoder-noise"),
+        # Text formats.
+        "hex_lower": b"4d5a900048656c6c6f576f726c64",
+        "hex_upper": b"DEADBEEFCAFEBABE",
+        "hex_is_also_b64": b"deadbeef",
+        "b64_pad0": base64.b64encode(b"Hello World!!!!"),
+        "b64_pad1": base64.b64encode(b"Hello World!!"),
+        "b64_pad2": base64.b64encode(b"Hello World!"),
+        "unicode_le": b"H\x00e\x00l\x00l\x00o\x00 \x00W\x00o\x00r\x00l\x00d\x00",
+        "not_a_format": b"this is not encoded at all!!",
+    }
+    return samples
 
 
 def build_files(target_dir: Path) -> dict[str, Path]:

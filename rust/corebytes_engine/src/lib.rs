@@ -13,12 +13,16 @@
 //! [`parse_elf`], [`parse_pe`], [`yara::YaraScanner`] and the
 //! [`decoders`] (math and format).
 
-mod decoders;
+// The modules that parse hostile bytes are `pub` so the `fuzz/` crate (and any
+// future in-process consumer) can call their pure entry points directly; the
+// rest stay private to the crate. Exposing them widens no capability - they
+// still only return facts (invariant 9).
+pub mod decoders;
 mod detect_os;
-mod elf;
+pub mod elf;
 mod entropy;
 mod ioc;
-mod pe;
+pub mod pe;
 mod pe_ordlookup;
 mod yara;
 

@@ -192,7 +192,12 @@ a separate PR.
       where brute-forcing a 64 KiB blob is unrepresentative and pathological)
 - [ ] Stay in Python for now: `decoders/unicorn_decoder.py` (unicorn),
       `document_analyzer.py` (oletools). Revisit later
-- [ ] `cargo fuzz` target for every parser; run in CI for a short time per PR
+- [~] `cargo fuzz` target for every parser; run in CI for a short time per PR.
+      Targets added under `rust/corebytes_engine/fuzz/`: `elf` and `pe` (goblin
+      parsers) and `decoders` (math + format), each with synthetic seeds from the
+      parity corpus. Standalone package (its own `[workspace]`), so it never
+      enters the main `cargo build`/`clippy`/`test`. First run (40s each) found no
+      crash. STILL TODO: wire a short time-boxed fuzz run into CI.
 - [ ] Remove `lief`, `pefile`, `yara-python` from the `analysis` extra once
       nothing imports them
 - [ ] Update `docs/analysis/` and `docs/architecture.md`

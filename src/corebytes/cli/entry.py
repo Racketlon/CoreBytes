@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""
+CoreBytes executable mode dispatch (CoreBytes 2.0, Phase 2 groundwork).
+
+CoreBytes 2.0 is one executable with several modes (TODO.md Phase 2):
+
+    corebytes <file> [flags]     the classic analysis CLI (the default)
+    corebytes gui                the PySide6 desktop shell
+    corebytes daemon             the per-user background service (not yet built)
+    corebytes helper             the privileged root helper (not yet built)
+    corebytes run --profile <n>  launch an app box (not yet built)
+
+This module is the single entry point the `corebytes` console script and the
+frozen binary resolve to. It is deliberately thin and does its own argument
+peeking *before* importing anything heavy, for two reasons:
+
+  * The privileged ``helper`` mode (CLAUDE.md invariant 11) must reach its
+    dispatch without dragging in the GUI, the pipeline or the sandbox stack.
+    Only the mode keyword is inspected here; the heavy module for the chosen
+    mode is imported lazily, inside its branch.
+  * The sandbox worker re-exec (`WORKER_ENV`) has to win before any mode
+    parsing, exactly as it did when the console script pointed straight at
+    ``cli.main``.
+
+The daemon, helper and app-box modes are **fail-closed stubs** in this build:
+they are not implemented, so they refuse and exit non-zero rather than do
+anything (CLAUDE.md invariants 2 and 8). No mode here runs a sample, grants a
+capability or acts as root.
+"""
+
+import os
+import sys
+
+from corebytes.config.constants import WORKER_ENV
+
+# The bare-word first arguments that select a non-default mode. Anything else -
+# a path, a flag such as ``--version``, or no argument at all - is the classic
+# analysis CLI, so every existing ``corebytes <file> [flags]`` invocation keeps
+# working unchanged. (A file literally named after a mode must be given with a
+# leading path, e.g. ``./gui``; this ambiguity is documented in the README.)
+_MODES = frozenset({"gui", "daemon", "helper", "run"})
+
+# Exit status for a mode that this build does not implement yet. Non-zero so a
+# caller (a script, a systemd unit, a test) can never mistake "refused because
+# unimplemented" for success - the fail-closed contract (invariant 8).
+_EXIT_UNIMPLEMENTED = 2
+
+
+def _refuse_unimplemented(mode: str, detail: str) -> int:
+    """
+    Report that a mode is not available in this build and fail closed.
+
+    Args:
+        mode (str): The mode keyword the user asked for.
+        detail (str): A one-line explanation of what the mode will do once
+            it exists, shown after the refusal.
+
+    Returns:
+        int: ``_EXIT_UNIMPLEMENTED`` always; the caller passes it to
+            ``sys.exit`` so the process ends non-zero.
+    """
+    # Plain stderr, no rich/console import: the helper path in particular must
+    # stay free of heavy imports, and a refusal needs nothing more.
+    print(
+        f"corebytes {mode}: not available in this build.\n{detail}",
+        file=sys.stderr,
+    )
+    return _EXIT_UNIMPLEMENTED
+
+
+def _run_helper(argv: list[str]) -> int:
+    """
+    Dispatch the privileged helper mode (fail-closed stub).
+
+    The helper is the only component that will run as root. It is a fixed menu
+    of typed operations, never a shell (CLAUDE.md invariant 11), and it is not
+    implemented in this build, so it refuses. It is handled here, before any
+    heavy import, so the eventual real helper never pulls in the GUI or the
+    analysis stack.
+
+    Args:
+        argv (list[str]): Arguments after the ``helper`` keyword (ignored while
+            the mode is a stub).
+
+    Returns:
+        int: A non-zero exit status (the mode is unimplemented).
+    """
+    return _refuse_unimplemented(
+        "helper",
+        "The privileged helper (a fixed menu of typed operations, run as "
+        "root) is planned for a later phase and is intentionally absent here.",
+    )
+
+
+def _run_daemon(argv: list[str]) -> int:
+    """
+    Dispatch the per-user daemon mode (fail-closed stub).
+
+    Args:
+        argv (list[str]): Arguments after the ``daemon`` keyword (ignored while
+            the mode is a stub).
+
+    Returns:
+        int: A non-zero exit status (the mode is unimplemented).
+    """
+    return _refuse_unimplemented(
+        "daemon",
+        "The per-user background service (Downloads watcher, scheduled scans, "
+        "app-box manager) is planned for a later phase.",
+    )
+
+
+def _run_app_box(argv: list[str]) -> int:
+    """
+    Dispatch the app-box launch mode (fail-closed stub).
+
+    Args:
+        argv (list[str]): Arguments after the ``run`` keyword (ignored while
+            the mode is a stub).
+
+    Returns:
+        int: A non-zero exit status (the mode is unimplemented).
+    """
+    return _refuse_unimplemented(
+        "run",
+        "App boxes (persistent profiled sandboxes) are planned for a later " "phase.",
+    )
+
+
+def _run_gui(argv: list[str]) -> int:
+    """
+    Launch the PySide6 desktop shell.
+
+    Unlike the stubbed modes this one is real: it is the same shell as the
+    ``corebytes-gui`` console script, reached here as ``corebytes gui``. The
+    import is lazy so the default CLI and the helper path never load PySide6.
+
+    Args:
+        argv (list[str]): Arguments after the ``gui`` keyword (the GUI reads
+            ``sys.argv`` itself; nothing extra is passed in yet).
+
+    Returns:
+        int: 0 on a normal GUI exit, or a non-zero status when the GUI extra
+            is not installed.
+    """
+    try:
+        from corebytes.gui.main import main_app
+    except ImportError as exc:
+        # Fail closed with a clear cause rather than a bare traceback: the GUI
+        # extra (PySide6) is optional and may simply be absent.
+        print(
+            f"corebytes gui: the GUI is not available ({exc}). Install the "
+            "'gui' extra (pyside6) to use it.",
+            file=sys.stderr,
+        )
+        return _EXIT_UNIMPLEMENTED
+    main_app()
+    return 0
+
+
+def main() -> None:
+    """
+    Resolve the executable's mode and hand over to it.
+
+    Order matters: the sandbox worker re-exec is honoured first (it travels as
+    an environment variable, not an argument), then an explicit mode keyword,
+    and otherwise the classic analysis CLI. The classic CLI is imported lazily
+    so that choosing another mode - especially ``helper`` - does not pay for
+    the pipeline's imports.
+
+    Returns:
+        None. Each terminal branch calls ``sys.exit`` (directly or via the
+        delegated entry point), so this function does not return normally for
+        the mode branches; the default CLI returns through ``cli.main.main``.
+    """
+    # 1. The sandbox worker re-exec must win before any mode parsing: a frozen
+    #    worker is launched as the same binary with WORKER_ENV=1 and sandbox
+    #    flags (not a mode keyword) in argv. Keep this identical to the behaviour
+    #    the console script had when it pointed straight at cli.main.
+    if os.environ.get(WORKER_ENV) == "1":
+        from corebytes.sandbox.background import run_worker
+
+        sys.exit(run_worker(sys.argv[1:]))
+
+    # 2. Explicit mode keyword as the first argument.
+    mode = sys.argv[1] if len(sys.argv) > 1 else None
+    if mode in _MODES:
+        rest = sys.argv[2:]
+        if mode == "helper":
+            sys.exit(_run_helper(rest))
+        if mode == "daemon":
+            sys.exit(_run_daemon(rest))
+        if mode == "gui":
+            sys.exit(_run_gui(rest))
+        if mode == "run":
+            sys.exit(_run_app_box(rest))
+
+    # 3. Default: the classic analysis CLI, unchanged. Imported here so the
+    #    mode branches above never trigger its (moderately heavy) imports.
+    from corebytes.cli.main import main as cli_main
+
+    cli_main()
+
+
+if __name__ == "__main__":
+    main()

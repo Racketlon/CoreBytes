@@ -214,8 +214,15 @@ a separate PR.
 
 Goal: one executable, several modes; only a small Rust helper runs as root.
 
-- [ ] Modes of the same executable: `corebytes gui`, `corebytes <cli flags>`,
-      `corebytes daemon`, `corebytes helper`, `corebytes run --profile <name>`
+- [~] Modes of the same executable: `corebytes gui`, `corebytes <cli flags>`,
+      `corebytes daemon`, `corebytes helper`, `corebytes run --profile <name>`.
+      Skeleton landed: `cli/entry.py` is the console-script + frozen entry; it
+      honours the sandbox worker re-exec first, routes the mode keywords, and
+      otherwise hands over to the classic CLI (fully backward compatible). `gui`
+      is wired to the real shell; `daemon`/`helper`/`run` are **fail-closed
+      stubs** (refuse, exit non-zero — no privileged op yet). The helper branch
+      reaches its refusal before any heavy import (invariant 11). Next: give
+      each stub a real implementation (below).
 - [ ] `corebytes daemon` (Python): Downloads watcher, scheduled scans, app-box
       manager, later sync. Started by a systemd **user** unit / Windows login
 - [ ] `corebytes helper` (Rust, `corebytes_helper`): fixed list of typed

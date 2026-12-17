@@ -169,6 +169,25 @@ uv run corebytes --cached                       # shared analysis cache
 uv run corebytes --setup                        # API keys
 ```
 
+### Executable modes (CoreBytes 2.0)
+
+CoreBytes is moving to one executable with several modes, selected by a
+bare-word first argument:
+
+```bash
+uv run corebytes sample.elf       # (default) the analysis CLI — no keyword needed
+uv run corebytes gui              # the PySide6 desktop shell (same as corebytes-gui)
+uv run corebytes daemon           # per-user background service      (not yet built)
+uv run corebytes helper           # privileged root helper           (not yet built)
+uv run corebytes run --profile X  # launch an app box                (not yet built)
+```
+
+`daemon`, `helper` and `run` are **fail-closed stubs** today: they refuse and
+exit non-zero rather than do anything. Anything that is not one of these
+keywords — a file path, a flag such as `--version`, or no argument at all — is
+the classic analysis CLI, so existing commands are unchanged. (A file literally
+named after a mode must be given with a path, e.g. `./gui`.)
+
 CoreBytes options work before or after the file path; anything after a `--`
 separator is passed to the sample itself. A file the host cannot natively
 execute — a document, or a binary built for the other OS — is still inspected

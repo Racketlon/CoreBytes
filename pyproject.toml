@@ -104,7 +104,7 @@ include-package-data = false
 where = ["src"]
 
 [project.scripts]
-corebytes = "corebytes.cli.main:main"
+corebytes = "corebytes.cli.entry:main"
 corebytes-gui = "corebytes.gui.main:main_app"
 
 [tool.black]

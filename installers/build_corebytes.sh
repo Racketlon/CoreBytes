@@ -83,7 +83,7 @@ build_and_install_engine
   --collect-submodules=corebytes.security \
   --collect-submodules=corebytes.utils \
   --collect-data=corebytes \
-  src/corebytes/cli/main.py
+  src/corebytes/cli/entry.py
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # The collected package must never ship the developer's dotenv: the user's

@@ -24,7 +24,8 @@ corebytes/
 │   │                  YARA, decoder pipeline, IoC extraction, document
 │   │                  inspection (PDF/OOXML/OLE/RTF — hints only)
 │   └── dynamic/       Hybrid Analysis (Falcon Sandbox) cloud client
-├── cli/               entry point, pipeline orchestration, verdict rules
+├── cli/               mode dispatch (entry.py: gui/daemon/helper/run or the
+│                      default analysis CLI), pipeline orchestration, verdict rules
 ├── config/            central tuning (configs.py) + fixed ABI (constants.py)
 ├── core/              the Engine and the analysis cache
 ├── gui/               PySide6 shell (optional extra, not wired yet)

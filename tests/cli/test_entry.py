@@ -1,0 +1,166 @@
+"""
+Tests for the CoreBytes executable mode dispatch (``corebytes.cli.entry``).
+
+The dispatcher is deliberately thin: it honours the sandbox worker re-exec
+first, then routes an explicit mode keyword (``gui``/``daemon``/``helper``/
+``run``), and otherwise hands over to the classic analysis CLI. These tests
+pin that wiring and, above all, the fail-closed contract: the unimplemented
+modes refuse with a non-zero exit (CLAUDE.md invariants 2 and 8), and nothing
+here runs a sample or acts as root. Every collaborator is replaced with a
+recorder so no heavy module is actually imported.
+"""
+
+import sys
+
+import pytest
+
+import corebytes.cli.entry as entry
+from corebytes.config.constants import WORKER_ENV
+
+
+class TestWorkerPrecedence:
+    """The sandbox worker re-exec must win before any mode parsing."""
+
+    def test_worker_env_dispatches_before_mode(self, monkeypatch):
+        """
+        With WORKER_ENV set, the worker runs even if argv[1] looks like a mode.
+        """
+        monkeypatch.setenv(WORKER_ENV, "1")
+        # argv[1] is a real mode keyword: the worker check must still win, so a
+        # worker is never mistaken for a GUI/helper launch.
+        monkeypatch.setattr(sys, "argv", ["corebytes", "gui", "--file", "x"])
+        seen = []
+        monkeypatch.setattr(
+            "corebytes.sandbox.background.run_worker",
+            lambda argv: seen.append(argv) or 0,
+        )
+
+        with pytest.raises(SystemExit) as exc:
+            entry.main()
+
+        assert exc.value.code == 0
+        # The worker receives everything after argv[0], mode keyword included.
+        assert seen == [["gui", "--file", "x"]]
+
+
+class TestFailClosedStubs:
+    """daemon/helper/run are not implemented and must refuse non-zero."""
+
+    @pytest.mark.parametrize("mode", ["helper", "daemon", "run"])
+    def test_stub_mode_exits_nonzero(self, monkeypatch, capsys, mode):
+        """
+        An unimplemented mode refuses with the fail-closed exit status.
+        """
+        monkeypatch.delenv(WORKER_ENV, raising=False)
+        monkeypatch.setattr(sys, "argv", ["corebytes", mode])
+
+        with pytest.raises(SystemExit) as exc:
+            entry.main()
+
+        assert exc.value.code == entry._EXIT_UNIMPLEMENTED
+        assert exc.value.code != 0  # never mistakable for success
+        err = capsys.readouterr().err
+        assert f"corebytes {mode}: not available" in err
+
+    def test_helper_does_not_import_heavy_modules(self, monkeypatch):
+        """
+        The helper path must reach its refusal without importing the pipeline
+        or the GUI (invariant 11: the privileged path stays minimal).
+        """
+        monkeypatch.delenv(WORKER_ENV, raising=False)
+        monkeypatch.setattr(sys, "argv", ["corebytes", "helper"])
+        # If the helper branch tried to import these, this would blow up loudly
+        # instead of silently pulling them in.
+        monkeypatch.setitem(sys.modules, "corebytes.cli.pipeline", None)
+        monkeypatch.setitem(sys.modules, "corebytes.gui.main", None)
+
+        with pytest.raises(SystemExit) as exc:
+            entry.main()
+
+        assert exc.value.code == entry._EXIT_UNIMPLEMENTED
+
+
+class TestGuiMode:
+    """``corebytes gui`` launches the real desktop shell, lazily."""
+
+    def test_gui_calls_main_app(self, monkeypatch):
+        """
+        The gui mode imports and calls the GUI entry point, then exits 0.
+        """
+        monkeypatch.delenv(WORKER_ENV, raising=False)
+        monkeypatch.setattr(sys, "argv", ["corebytes", "gui"])
+        called = []
+        # Stand in for the PySide6 shell so no Qt loop starts.
+        fake_gui = type(sys)("corebytes.gui.main")
+        fake_gui.main_app = lambda: called.append(True)
+        monkeypatch.setitem(sys.modules, "corebytes.gui.main", fake_gui)
+
+        with pytest.raises(SystemExit) as exc:
+            entry.main()
+
+        assert exc.value.code == 0
+        assert called == [True]
+
+    def test_gui_missing_extra_fails_closed(self, monkeypatch, capsys):
+        """
+        When the GUI extra is absent, gui mode refuses non-zero, not a crash.
+        """
+        monkeypatch.delenv(WORKER_ENV, raising=False)
+        monkeypatch.setattr(sys, "argv", ["corebytes", "gui"])
+        # A None entry in sys.modules makes `from ... import` raise ImportError.
+        monkeypatch.setitem(sys.modules, "corebytes.gui.main", None)
+
+        with pytest.raises(SystemExit) as exc:
+            entry.main()
+
+        assert exc.value.code == entry._EXIT_UNIMPLEMENTED
+        assert "not available" in capsys.readouterr().err
+
+
+class TestDefaultCli:
+    """Anything that is not a mode is the classic analysis CLI, unchanged."""
+
+    def test_file_argument_delegates_to_cli_main(self, monkeypatch):
+        """
+        A file path (not a mode keyword) hands over to cli.main.main.
+        """
+        monkeypatch.delenv(WORKER_ENV, raising=False)
+        monkeypatch.setattr(sys, "argv", ["corebytes", "sample.elf"])
+        called = []
+        fake_main = type(sys)("corebytes.cli.main")
+        fake_main.main = lambda: called.append(True)
+        monkeypatch.setitem(sys.modules, "corebytes.cli.main", fake_main)
+
+        entry.main()  # the default path returns normally
+
+        assert called == [True]
+
+    def test_flag_is_not_a_mode(self, monkeypatch):
+        """
+        A leading flag (e.g. --version) is the classic CLI, not a mode.
+        """
+        monkeypatch.delenv(WORKER_ENV, raising=False)
+        monkeypatch.setattr(sys, "argv", ["corebytes", "--version"])
+        called = []
+        fake_main = type(sys)("corebytes.cli.main")
+        fake_main.main = lambda: called.append(True)
+        monkeypatch.setitem(sys.modules, "corebytes.cli.main", fake_main)
+
+        entry.main()
+
+        assert called == [True]
+
+    def test_no_arguments_is_default(self, monkeypatch):
+        """
+        Bare ``corebytes`` is the classic interactive CLI.
+        """
+        monkeypatch.delenv(WORKER_ENV, raising=False)
+        monkeypatch.setattr(sys, "argv", ["corebytes"])
+        called = []
+        fake_main = type(sys)("corebytes.cli.main")
+        fake_main.main = lambda: called.append(True)
+        monkeypatch.setitem(sys.modules, "corebytes.cli.main", fake_main)
+
+        entry.main()
+
+        assert called == [True]

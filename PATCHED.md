@@ -190,6 +190,10 @@ before the release.
 - **Patch**: Strict type checking and failure-closed logic in `ELFAnalyzer` and `DecoderAnalyzer`.
 - **Status**: **PATCHED**
 
+- **Vulnerability**: Native-engine panic on a crafted PE (CoreBytes 2.0). The CI parser fuzzer found that a PE whose TLS data directory describes a raw-data span far larger than the file makes `goblin` 0.9 slice `bytes[offset..offset + size]` with no upper bound (`pe/tls.rs`), panicking the Rust engine. Unhandled, that is a denial-of-service on the static stage and a panic across the PyO3 boundary — which invariant 9 forbids (a Rust panic must be a fail-closed parse error, never a crash or "clean").
+- **Patch**: `corebytes_engine`'s PE parser neutralises the TLS data-directory entry before `goblin` parses (the engine surfaces no TLS fact, and the entry lives in the optional header, so no section/imphash/overlay/Authenticode fact changes), removing the panic path at source; `parse_facts` keeps a `catch_unwind` backstop that maps any *other* dependency panic to `PeError::NotValid` (fail closed). The crashing input is kept as a synthetic fuzz seed (`fuzz/seeds/pe/tls_overflow`) and drives Rust regression tests (`raw_goblin_panics_on_the_tls_overflow_seed`, `tls_overflow_seed_parses_without_panic`, `strip_tls_directory_zeroes_a_set_entry`); the `fuzz` CI job runs each parser per push so a future panic fails the build.
+- **Status**: **PATCHED**
+
 - **Vulnerability**: Detection gap for installer-class droppers. A dropper that writes an MSI and spawns `msiexec` stayed inside the setup behaviour envelope and escaped detection until its custom actions ran.
 - **Patch**: Two detonate-only signal rows in the Windows syscall table: `msiexec` spawn after a dropped installer package, and DNS query phone-home attempts. The run stops at the first matched row.
 - **Status**: **PATCHED**

@@ -14,6 +14,7 @@ use corebytes_schema::{PeFacts, Section};
 use goblin::pe::import::SyntheticImportLookupTableEntry;
 use goblin::pe::options::ParseOptions;
 use goblin::pe::PE;
+use std::borrow::Cow;
 
 /// pefile's hard-coded file-alignment floor used when adjusting raw pointers.
 const FILE_ALIGNMENT_FLOOR: u64 = 0x200;
@@ -23,6 +24,111 @@ const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
 const SECURITY_DIRECTORY_INDEX: usize = 4;
 /// Extensions pefile strips from a DLL name when building the imphash string.
 const IMPHASH_STRIPPED_EXTS: [&str; 3] = ["ocx", "sys", "dll"];
+
+// PE structural offsets (fixed by the PE/COFF ABI) used only to locate and
+// neutralise the TLS data-directory entry before `goblin` parses it; see
+// `strip_tls_directory`.
+/// Offset of `e_lfanew` (the PE-header pointer) in the DOS header.
+const DOS_LFANEW_OFFSET: usize = 0x3C;
+/// Size of the COFF file header that follows the `PE\0\0` signature.
+const COFF_HEADER_SIZE: usize = 20;
+/// Offset of `SizeOfOptionalHeader` within the COFF file header.
+const COFF_SIZEOFOPT_OFFSET: usize = 16;
+/// Optional-header magic for a 32-bit (PE32) image.
+const OPT_MAGIC_PE32: u16 = 0x10b;
+/// Optional-header magic for a 64-bit (PE32+) image.
+const OPT_MAGIC_PE32_PLUS: u16 = 0x20b;
+/// Offset of the data-directory array within a PE32 optional header.
+const DATA_DIR_OFFSET_PE32: usize = 96;
+/// Offset of the data-directory array within a PE32+ optional header.
+const DATA_DIR_OFFSET_PE32_PLUS: usize = 112;
+/// Bytes per data-directory entry (a u32 RVA and a u32 size).
+const DATA_DIR_ENTRY_SIZE: usize = 8;
+/// Data-directory index of the TLS table.
+const TLS_DIRECTORY_INDEX: usize = 9;
+
+/// Read a little-endian `u16` at `off`, or `None` if it runs off the end.
+fn read_u16_le(data: &[u8], off: usize) -> Option<u16> {
+    let bytes = data.get(off..off.checked_add(2)?)?;
+    Some(u16::from_le_bytes(bytes.try_into().ok()?))
+}
+
+/// Read a little-endian `u32` at `off`, or `None` if it runs off the end.
+fn read_u32_le(data: &[u8], off: usize) -> Option<u32> {
+    let bytes = data.get(off..off.checked_add(4)?)?;
+    Some(u32::from_le_bytes(bytes.try_into().ok()?))
+}
+
+/// File offset of the 8-byte TLS data-directory entry, if `data` looks enough
+/// like a PE to carry directory index 9.
+///
+/// Every read is bounds-checked (this helper must never panic on hostile input,
+/// §6). Returns `None` when the bytes are not a PE, the optional header is too
+/// short, or the TLS entry would fall outside the declared header or the file.
+fn tls_directory_entry_offset(data: &[u8]) -> Option<usize> {
+    let e_lfanew = read_u32_le(data, DOS_LFANEW_OFFSET)? as usize;
+    // Require the "PE\0\0" signature where e_lfanew points.
+    if data.get(e_lfanew..e_lfanew.checked_add(4)?)? != b"PE\0\0" {
+        return None;
+    }
+    let opt_start = e_lfanew.checked_add(4)?.checked_add(COFF_HEADER_SIZE)?;
+    let size_of_opt = read_u16_le(
+        data,
+        e_lfanew
+            .checked_add(4)?
+            .checked_add(COFF_SIZEOFOPT_OFFSET)?,
+    )? as usize;
+    let dir_off = match read_u16_le(data, opt_start)? {
+        OPT_MAGIC_PE32 => DATA_DIR_OFFSET_PE32,
+        OPT_MAGIC_PE32_PLUS => DATA_DIR_OFFSET_PE32_PLUS,
+        _ => return None,
+    };
+    // NumberOfRvaAndSizes occupies the 4 bytes just before the directory array;
+    // the TLS directory only exists when the count exceeds its index.
+    let num_dirs = read_u32_le(data, opt_start.checked_add(dir_off)?.checked_sub(4)?)? as usize;
+    if num_dirs <= TLS_DIRECTORY_INDEX {
+        return None;
+    }
+    let entry_in_opt =
+        dir_off.checked_add(TLS_DIRECTORY_INDEX.checked_mul(DATA_DIR_ENTRY_SIZE)?)?;
+    // The entry must sit inside the declared optional header and the file.
+    if entry_in_opt.checked_add(DATA_DIR_ENTRY_SIZE)? > size_of_opt {
+        return None;
+    }
+    let abs = opt_start.checked_add(entry_in_opt)?;
+    if abs.checked_add(DATA_DIR_ENTRY_SIZE)? > data.len() {
+        return None;
+    }
+    Some(abs)
+}
+
+/// Return `data` with the TLS data-directory entry zeroed, if it has one.
+///
+/// `goblin` 0.9's TLS parser slices `bytes[offset..offset + size]` with no
+/// upper bound (pe/tls.rs), so a crafted TLS entry with an over-large span
+/// panics it - the crash the CI fuzzer found. CoreBytes reads no TLS facts, so
+/// clearing the directory entry before parsing removes the panic path without
+/// changing any fact we surface: the entry lives in the optional header, never
+/// in section data, the overlay or the import table, so sections, imphash,
+/// overlay and Authenticode are untouched. [`parse_facts`] keeps a
+/// `catch_unwind` guard as a backstop for any *other* dependency panic.
+fn strip_tls_directory(data: &[u8]) -> Cow<'_, [u8]> {
+    match tls_directory_entry_offset(data) {
+        // Only copy when the entry is actually set; a zero entry already means
+        // "no TLS" and `goblin` skips it.
+        Some(off)
+            if read_u32_le(data, off) != Some(0)
+                || read_u32_le(data, off.saturating_add(4)) != Some(0) =>
+        {
+            let mut owned = data.to_vec();
+            for byte in &mut owned[off..off + DATA_DIR_ENTRY_SIZE] {
+                *byte = 0;
+            }
+            Cow::Owned(owned)
+        }
+        _ => Cow::Borrowed(data),
+    }
+}
 
 /// Why a PE could not be turned into facts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,8 +183,43 @@ fn section_name(raw: &[u8]) -> String {
 /// The parsed [`PeFacts`].
 ///
 /// # Errors
-/// [`PeError::NotValid`] if `goblin` rejects the bytes.
+/// [`PeError::NotValid`] if `goblin` rejects the bytes *or panics on them*.
+///
+/// `goblin` does not merely return `Err` on hostile input: some paths panic.
+/// The known one is the TLS directory parser slicing `bytes[offset..offset +
+/// size]` with no upper-bound check (`goblin` pe/tls.rs), which the CI fuzzer
+/// found. [`parse_facts_inner`] removes that path at source via
+/// [`strip_tls_directory`]; this wrapper then adds a `catch_unwind` backstop so
+/// that *any other* dependency panic still becomes [`PeError::NotValid`] rather
+/// than unwinding across the FFI boundary or aborting - invariant 9 makes a
+/// Rust panic a parse error that fails closed, never a crash or "clean".
 pub fn parse_facts(data: &[u8]) -> Result<PeFacts, PeError> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parse_facts_inner(data))) {
+        Ok(result) => result,
+        Err(_) => Err(PeError::NotValid),
+    }
+}
+
+/// Parse a PE into [`PeFacts`], assuming `goblin` does not panic.
+///
+/// The real work; [`parse_facts`] wraps it in `catch_unwind` so a `goblin`
+/// panic becomes [`PeError::NotValid`] rather than unwinding across FFI.
+///
+/// # Arguments
+/// * `data` - the whole PE file.
+///
+/// # Returns
+/// The parsed [`PeFacts`].
+///
+/// # Errors
+/// [`PeError::NotValid`] if `goblin` rejects the bytes.
+fn parse_facts_inner(data: &[u8]) -> Result<PeFacts, PeError> {
+    // Neutralise the TLS data directory first: goblin 0.9 panics on a crafted
+    // one (see strip_tls_directory), and CoreBytes reads no TLS facts, so this
+    // removes the hazard without changing any surfaced fact.
+    let data = strip_tls_directory(data);
+    let data = data.as_ref();
+
     // Do not parse the Authenticode certificate blob: presence is read from the
     // data directory, and parsing it would make goblin reject an image with a
     // malformed/stripped certificate that pefile accepts - a parity break and,
@@ -295,6 +436,53 @@ fn overlay(data: &[u8], pe: &PE) -> Option<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A minimal PE32 whose TLS data directory points at a TLS structure with a
+    // start/end span far larger than the file. goblin's TLS parser slices
+    // bytes[offset..offset + size] with no upper bound, so parsing it *raw*
+    // panics - the crash the CI fuzzer found. Kept as a synthetic seed
+    // (fuzz/seeds/pe), reused here so the regression is deterministic.
+    const TLS_OVERFLOW_PE: &[u8] = include_bytes!("../fuzz/seeds/pe/tls_overflow");
+
+    #[test]
+    #[should_panic]
+    fn raw_goblin_panics_on_the_tls_overflow_seed() {
+        // Proves the seed genuinely triggers goblin's unchecked TLS slice (not
+        // some earlier Err), which is what strip_tls_directory defends against.
+        // If goblin ever fixes the bug this test fails - a signal the TLS strip
+        // (and the catch_unwind backstop) may then be removed.
+        let opts = ParseOptions {
+            parse_attribute_certificates: false,
+            ..ParseOptions::default()
+        };
+        let _ = PE::parse_with_opts(TLS_OVERFLOW_PE, &opts);
+    }
+
+    #[test]
+    fn tls_overflow_seed_parses_without_panic() {
+        // With the directory neutralised the otherwise-valid PE parses cleanly:
+        // no panic, no crash. (The 8 zeroed bytes are in the optional header,
+        // so no surfaced fact changes.)
+        assert!(parse_facts(TLS_OVERFLOW_PE).is_ok());
+    }
+
+    #[test]
+    fn strip_tls_directory_zeroes_a_set_entry() {
+        let off = tls_directory_entry_offset(TLS_OVERFLOW_PE)
+            .expect("the seed has a TLS directory entry");
+        // Raw bytes carry a non-zero TLS directory; after stripping it is zero.
+        assert!(read_u32_le(TLS_OVERFLOW_PE, off) != Some(0));
+        let stripped = strip_tls_directory(TLS_OVERFLOW_PE);
+        assert_eq!(read_u32_le(&stripped, off), Some(0));
+        assert_eq!(read_u32_le(&stripped, off + 4), Some(0));
+    }
+
+    #[test]
+    fn strip_tls_directory_leaves_non_pe_bytes_borrowed() {
+        // No PE, nothing to strip: the input is returned untouched (borrowed).
+        assert!(matches!(strip_tls_directory(b"not a pe"), Cow::Borrowed(_)));
+        assert!(matches!(strip_tls_directory(b""), Cow::Borrowed(_)));
+    }
 
     #[test]
     fn garbage_is_not_valid() {

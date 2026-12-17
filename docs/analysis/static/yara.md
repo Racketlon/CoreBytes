@@ -5,6 +5,19 @@ Conventions carried over from the PoC: **{ string = ... ; } all pattern
 blocks** and the scan strategy of multi-target hunting in **sample files
 that are as close to the target as possible**.
 
+> **CoreBytes 2.0:** YARA matching is ported to the native engine.
+> `corebytes_engine.YaraScanner` (built on the `yara-x` crate, pure Rust)
+> compiles one namespace per discovered rule file — same fail-closed-per-rule
+> behaviour — and `scan()` dispatches to it, falling back to yara-python (the
+> parity reference) otherwise. All 1054 vendored rules compile under YARA-X
+> unchanged. The two paths return the same matched rules and matched pattern
+> identifiers (`$a`, …) on the parity corpus — synthetic rules spanning
+> string/hex/regex/nocase/`uint16`+wildcards, and the real packs scanned against
+> benign/synthetic files (`tests/parity`). The engine only *reports* matches:
+> the `__yara_verdict__` marker and the threat level are still decided in Python
+> (invariants 5, 9). The sections below describe the PoC rule base and predate
+> the auto-discovery rewrite.
+
 ## Rule base
 
 `RULES` (a Python list of source strings):

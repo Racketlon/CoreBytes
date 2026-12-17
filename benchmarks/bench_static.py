@@ -43,6 +43,7 @@ from corebytes.analysis.static.elf_analyzer import ELFAnalyzer  # noqa: E402
 from corebytes.analysis.static.entropy import Entropy  # noqa: E402
 from corebytes.analysis.static.ioc_extractor import IOCExtractor  # noqa: E402
 from corebytes.analysis.static.pefile_analyzer import PEFileAnalyzer  # noqa: E402
+from corebytes.analysis.static.yara_analyzer import YaraAnalyzer  # noqa: E402
 
 # One extractor instance reused across samples (compiles patterns once). Its
 # pure-Python reference is the baseline; the engine-backed path is the twin.
@@ -123,6 +124,38 @@ def _bench_pe_rust(data: bytes) -> object:
     return analyzer.sections
 
 
+# One analyzer reused for YARA timing. Compiling ~1k rules is costly, so it is
+# built lazily on first scan (and cached by the analyzer), keeping the other
+# benchmarks fast when YARA is not timed.
+_yara = YaraAnalyzer()
+
+
+def _bench_yara_python(data: bytes) -> object:
+    """
+    Scan bytes with the yara-python reference.
+
+    Args:
+        data (bytes): The bytes to scan.
+
+    Returns:
+        object: The number of matching rules.
+    """
+    return len(_yara.rules.match(data=data))
+
+
+def _bench_yara_rust(data: bytes) -> object:
+    """
+    Scan bytes with the native YARA-X engine.
+
+    Args:
+        data (bytes): The bytes to scan.
+
+    Returns:
+        object: The number of matching rules.
+    """
+    return len(_yara._scanner.scan(data))
+
+
 # Registry of benchmarked analysers: a stable name mapped to a bytes -> result
 # callable. A Rust port adds its own entry next to the Python one so the gate
 # compares like with like on the same corpus.
@@ -135,6 +168,7 @@ ANALYSERS: dict[str, Callable[[bytes], object]] = {
     "ioc": lambda data: _ioc._extract_python(data, True),
     "elf": _bench_elf_python,
     "pe": _bench_pe_python,
+    "yara": _bench_yara_python,
 }
 
 # Add each Rust port next to its Python reference when the engine is built, so
@@ -154,6 +188,8 @@ try:
         ANALYSERS["elf_rust"] = _bench_elf_rust
     if hasattr(_engine, "parse_pe"):
         ANALYSERS["pe_rust"] = _bench_pe_rust
+    if hasattr(_engine, "YaraScanner"):
+        ANALYSERS["yara_rust"] = _bench_yara_rust
 except Exception:
     # The engine is optional here; a missing or mismatched build just means the
     # harness reports the Python baseline alone (it never fails the run).

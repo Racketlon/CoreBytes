@@ -6,13 +6,19 @@ under the ``yara/`` directory (recursively, so vendored rule packs under
 ``yara/vendor/<source>/`` are picked up) and compiles them into one rule set.
 Drop new rule files in to extend detection without code changes.
 
+Matching dispatches to the native ``corebytes_engine`` (YARA-X) when it is
+available; the ``yara`` (yara-python) path is kept as the parity reference and
+the fail-closed fallback (CLAUDE.md §3.2, invariant 8). Both produce the same
+matches on the parity corpus. The engine only *reports* matches: the
+``__yara_verdict__`` marker and the threat level are still decided in Python
+(invariants 5, 9).
+
 Robustness (CLAUDE.md §2.8, fail closed *per rule*): one malformed or
-module-missing rule file must never disable the whole scanner. The compile is
-tried as a single fast pass; if that fails, each file is compiled in isolation
-and the ones that do not build are skipped and recorded, so the good rules keep
-protecting. Compilation is also lazy and memoised per process: the rule set is
-built on first use and reused across analyzer instances, so constructing an
-Engine (which the test-suite does repeatedly) stays cheap.
+module-missing rule file must never disable the whole scanner. A file that does
+not build is skipped and recorded, so the good rules keep protecting.
+Compilation is lazy and memoised per process: the rule set is built on first use
+and reused across analyzer instances, so constructing an Engine (which the
+test-suite does repeatedly) stays cheap.
 
 Usage:
     analyzer = YaraAnalyzer()
@@ -23,16 +29,18 @@ from pathlib import Path
 
 import yara
 
+from corebytes.analysis.rust_engine import RustEngineUnavailable, load_engine
 from corebytes.config.configs import (
     YARA_THREAT_HIGH_MATCHES,
     YARA_THREAT_SUSPICIOUS_MATCHES,
 )
 
 # Process-level cache of compiled rule sets, keyed by the rules directory and a
-# cheap signature of its files (path, mtime, size). Compiling ~1k rules takes a
-# fraction of a second, but an Engine is built many times in one test run, so
-# the first build is shared by every later analyzer in the same process.
+# cheap signature of its files (path, mtime, size). Compiling ~1k rules is not
+# free, but an Engine is built many times in one test run, so the first build is
+# shared by every later analyzer in the same process. One cache per backend.
 _COMPILED_CACHE: dict[tuple, "yara.Rules"] = {}
+_RUST_SCANNER_CACHE: dict[tuple, object] = {}
 
 
 class YaraAnalyzer:
@@ -42,24 +50,40 @@ class YaraAnalyzer:
     Every ``.yar``/``.yara`` file under the folder (recursively) becomes a
     namespace in one compiled rule set. A file that fails to compile is
     skipped, never fatal, so a third-party rule pack cannot take the scanner
-    down with it.
+    down with it. Matching runs on the native YARA-X engine when present, else
+    on yara-python; both yield the same matches on the parity corpus.
 
     """
 
-    def __init__(self) -> None:
+    def __init__(self, rules_dir: Path | None = None) -> None:
         """
         Initialise the scanner over the ``yara/`` folder beside this module.
 
-        Compilation is deferred to first use (see :attr:`rules`); the folder
-        is created if missing so a fresh checkout without a vendored pack still
-        has a valid, if minimal, rules directory.
+        Compilation is deferred to first use; the folder is created if missing
+        so a fresh checkout without a vendored pack still has a valid, if
+        minimal, rules directory.
+
+        Args:
+            rules_dir (Path | None): Override the rules directory (used by the
+                parity tests). Defaults to ``yara/`` beside this module.
 
         """
-        self.rules_dir = Path(__file__).resolve().parent / "yara"
+        self.rules_dir = (
+            rules_dir
+            if rules_dir is not None
+            else Path(__file__).resolve().parent / "yara"
+        )
         self._ensure_rules_dir()
         # Files skipped because they would not compile; populated lazily.
         self.skipped: list[tuple[Path, str]] = []
         self._rules: yara.Rules | None = None
+        self._rust_scanner: object | None = None
+        # Native scanner (YARA-X) when available; the yara-python path is the
+        # parity reference and the fallback (fail closed, CLAUDE.md invariant 8).
+        try:
+            self._engine = load_engine()
+        except RustEngineUnavailable:
+            self._engine = None
 
     def _ensure_rules_dir(self) -> None:
         """
@@ -120,7 +144,7 @@ class YaraAnalyzer:
         a YARA module this build lacks — each file is compiled in isolation and
         only the ones that build are combined, with the rest recorded in
         :attr:`skipped`. The scanner thus degrades to "fewer rules", never to
-        "no scanner".
+        "no scanner". This is the yara-python reference path.
 
         Returns:
             yara.Rules: The compiled rule set.
@@ -153,10 +177,41 @@ class YaraAnalyzer:
                 raise
             return yara.compile(filepaths=good)
 
+    def _compile_rust_scanner(self) -> object:
+        """
+        Compile every discovered rule file into a native YARA-X scanner.
+
+        Reads each file's source and hands the ``(namespace, source)`` pairs to
+        the engine, which skips any source that will not build (recorded in
+        :attr:`skipped`) and keeps the rest — the same fail-closed-per-rule
+        behaviour as the yara-python path.
+
+        Returns:
+            object: The compiled ``corebytes_engine.YaraScanner``.
+
+        Raises:
+            ValueError: No rule files were found at all.
+
+        """
+        rules_map = self._get_rules_map()
+        if not rules_map:
+            raise ValueError("No YARA rules found in yara/ directory")
+
+        sources: list[tuple[str, str]] = []
+        for namespace, path in rules_map.items():
+            sources.append(
+                (namespace, path.read_text(encoding="utf-8", errors="replace"))
+            )
+        scanner = self._engine.YaraScanner(sources)
+        # Record skipped sources so callers see the same contract as yara-python.
+        for namespace, error in scanner.skipped():
+            self.skipped.append((rules_map[namespace], error))
+        return scanner
+
     @property
     def rules(self) -> yara.Rules:
         """
-        The compiled rule set, built on first use and memoised per process.
+        The compiled yara-python rule set, built on first use and memoised.
 
         Returns:
             yara.Rules: The compiled rules.
@@ -172,6 +227,25 @@ class YaraAnalyzer:
             self._rules = cached
         return self._rules
 
+    @property
+    def _scanner(self) -> object:
+        """
+        The compiled native YARA-X scanner, built on first use and memoised.
+
+        Returns:
+            object: The cached ``corebytes_engine.YaraScanner``.
+
+        """
+        if self._rust_scanner is None:
+            rules_map = self._get_rules_map()
+            key = self._signature(rules_map)
+            cached = _RUST_SCANNER_CACHE.get(key)
+            if cached is None:
+                cached = self._compile_rust_scanner()
+                _RUST_SCANNER_CACHE[key] = cached
+            self._rust_scanner = cached
+        return self._rust_scanner
+
     def list_rules(self) -> list[str]:
         """
         List the namespaces of all discovered rule files.
@@ -182,6 +256,9 @@ class YaraAnalyzer:
         """
         Scan a file against all YARA rules.
 
+        Dispatches to the native engine when available, falling back to
+        yara-python otherwise; both return the same matches on the parity corpus.
+
         Args:
             file_path (Path): Path to the file to scan.
 
@@ -189,10 +266,37 @@ class YaraAnalyzer:
             dict[str, list[str]]: Matched rule name -> matched string patterns.
 
         """
+        if self._engine is not None:
+            return self._scan_rust(file_path)
+        return self._scan_python(file_path)
+
+    def _scan_python(self, file_path: Path) -> dict[str, list[str]]:
+        """
+        Scan a file with yara-python (the parity reference).
+
+        Args:
+            file_path (Path): Path to the file to scan.
+
+        Returns:
+            dict[str, list[str]]: Matched rule name -> matched string identifiers.
+        """
         matches = self.rules.match(str(file_path))
         if not matches:
             return {}
         return {match.rule: [str(s) for s in match.strings] for match in matches}
+
+    def _scan_rust(self, file_path: Path) -> dict[str, list[str]]:
+        """
+        Scan a file with the native YARA-X engine.
+
+        Args:
+            file_path (Path): Path to the file to scan.
+
+        Returns:
+            dict[str, list[str]]: Matched rule name -> matched string identifiers.
+        """
+        data = Path(file_path).read_bytes()
+        return self._scanner.scan(data)
 
     def get_matched_rules(self, file_path: Path) -> list[str]:
         """

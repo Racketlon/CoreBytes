@@ -27,3 +27,6 @@ goblin = "0.9"
 # (Mandiant/pefile); the hash must be byte-identical to pefile's to be useful
 # for malware-family clustering. Pure Rust, no C.
 md5 = "0.7"
+# YARA matching (replaces yara-python). YARA-X is the official pure-Rust YARA
+# engine (VirusTotal); the vendored rule packs already compile under it.
+yara-x = "1.25"

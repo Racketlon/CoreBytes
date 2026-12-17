@@ -168,10 +168,17 @@ a separate PR.
       never makes goblin reject a real sample. Packer hints are a Python
       heuristic over the sections (tunable names + exec-entropy in `configs.py`),
       a hint only (invariant 5). Section entropy is already per-`SectionInfo`.
-- [ ] `analysis/static/yara_analyzer.py` (yara-python) → YARA-X. First check
-      that every rule in `analysis/static/yara/` and `yara/vendor/` compiles
-      and matches the same test files; list any rule that needs changes.
-      The `__yara_verdict__` marker is still set by Python
+- [x] `analysis/static/yara_analyzer.py` (yara-python) → YARA-X. Audit: all
+      1054 rule files under `analysis/static/yara/` (+ `yara/vendor/`) compile
+      under YARA-X unchanged (combined and in isolation) - no rule needed
+      changes. The engine exposes `YaraScanner` (yara-x 1.25 crate), compiling
+      one namespace per file with the same fail-closed-per-rule behaviour;
+      `scan()` dispatches to it with the yara-python `_scan_python` as the parity
+      reference and fallback. Parity: same matched rules + matched pattern ids on
+      synthetic rules (string/hex/regex/nocase/`uint16`+wildcards) and on the
+      real packs vs benign/synthetic files (`tests/parity`). The
+      `__yara_verdict__` marker and threat level stay set by Python (invariants
+      5, 9). 1.08x faster scan. (yara-python stays installed for the fallback.)
 - [ ] `decoders/math_decoder.py` and `decoders/format_decoder.py` → Rust
 - [ ] Stay in Python for now: `decoders/unicorn_decoder.py` (unicorn),
       `document_analyzer.py` (oletools). Revisit later

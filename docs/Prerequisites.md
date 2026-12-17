@@ -97,3 +97,29 @@ Then the CLI is just:
 ```bash
 corebytes --help
 ```
+
+## 7. The native engine (CoreBytes 2.0, optional)
+
+The static analysers run in a compiled Rust engine (`corebytes_engine`) for
+speed, with the pure-Python implementation as an automatic fallback: if the
+engine is absent, or any single call into it fails, CoreBytes uses the Python
+path for that step — same result, slower. Confirm which is active with
+`corebytes --engine-info`.
+
+Installed builds (any installer archive / `CoreBytes.msi`) bundle the engine, so
+it is always present there. In a **source checkout** the engine needs a Rust
+toolchain and is built out-of-band, so it is *not* a uv-managed package — a plain
+`uv sync` / `uv run` prunes it from `.venv`, and `--engine-info` then reports the
+Python fallback. Build it (needs [rustup](https://rustup.rs) + `maturin`):
+
+```bash
+uv pip install maturin
+cd rust/corebytes_engine && maturin develop --release   # installs into the active venv
+```
+
+`maturin develop` installs into the **active** virtualenv. If you work in a
+global `~/.venv`, build there — but do not run `uv sync` against it (it prunes
+anything outside the project's deps, which is what strips `maturin`); for the
+full installer build from a non-project venv, use
+`COREBYTES_SKIP_SYNC=1 ./installers/build_corebytes.sh`. See the README's *The
+native engine* section for details.

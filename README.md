@@ -108,6 +108,49 @@ uv run corebytes --help
 uv run python -m corebytes.gui.main   # or: uv run corebytes-gui
 ```
 
+### The native engine (CoreBytes 2.0)
+
+The static analysers (parsers, entropy, strings/IoC, YARA, decoders) run in a
+native Rust engine, `corebytes_engine`, for speed. **It is optional:** if the
+engine cannot be loaded, or any single call into it fails, CoreBytes
+transparently falls back to the pure-Python implementation for that step — you
+get the same result, only slower, never a missing or wrong one. Check which path
+is active with:
+
+```bash
+uv run corebytes --engine-info     # "present (…)" or "not available, using the pure-Python path"
+```
+
+- **Installed builds always include the engine.** The frozen `corebytes` binary
+  (from any installer archive or `CoreBytes.msi`) bundles the compiled engine, so
+  it loads in every shell. If `corebytes` on your `PATH` reports the engine as
+  *not available* in a fresh shell, a **development** `corebytes` (a venv console
+  script) is shadowing the installed one — check with `which -a corebytes`.
+
+- **In a source checkout, `uv sync` removes the engine.** The engine is built
+  out-of-band (it needs a Rust toolchain), so it is not one of uv's managed
+  packages; a plain `uv sync` / `uv run` prunes it from `.venv`, after which
+  `--engine-info` reports the Python fallback. Rebuild it into the venv with
+  either:
+
+  ```bash
+  ./installers/build_corebytes.sh                      # full build (also makes the installer)
+  # or just the engine, for iterating:
+  cd rust/corebytes_engine && maturin develop --release
+  ```
+
+- **Building from a different venv than the project `.venv`.** `build_corebytes.sh`
+  builds into the active virtualenv (`$VIRTUAL_ENV`) when one is set, else the
+  project `.venv`. Because `uv sync` would prune a non-project env (this is what
+  strips `maturin` from a global `~/.venv`), the script refuses to sync one
+  unless you pass `COREBYTES_SKIP_SYNC=1` and manage that env yourself:
+
+  ```bash
+  source ~/.venv/bin/activate
+  # ensure cli+analysis deps, maturin and pyinstaller are installed in ~/.venv
+  COREBYTES_SKIP_SYNC=1 ./installers/build_corebytes.sh
+  ```
+
 ---
 
 ## Usage at a glance

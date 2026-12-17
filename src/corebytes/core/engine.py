@@ -378,6 +378,35 @@ class Engine:
 
         return results
 
+    def _parse_error_finding(self, kind: str, exc: Exception) -> list[str]:
+        """
+        Build a visible finding for a structural parse that failed.
+
+        Used when a PE/ELF parser raises after the YARA scan has already run, so
+        the trusted YARA verdict and the OS entry are kept while only the
+        structural facts are dropped (fail closed on structure, never on the
+        detection; invariants 5, 8 & 9). The returned entry is plain free text:
+        it is shown to the human and counted as a finding, but it carries no
+        trusted marker, so it can never move the verdict on its own (§2.5).
+
+        Args:
+            kind (str): The format that could not be parsed, e.g. ``"ELF"`` or
+                ``"PE"``.
+            exc (Exception): The parser exception (its type and message are
+                surfaced so the human can see why structural analysis stopped).
+
+        Returns:
+            list[str]: A ``[title, body]`` finding entry describing the gap.
+        """
+        return [
+            f"{kind} structure unavailable",
+            f"The {kind} parser could not read this file "
+            f"({type(exc).__name__}: {exc}). The YARA scan and OS detection "
+            f"still ran, but the structural analysis (sections, entropy, "
+            f"decoders) was skipped. Treat this file with extra caution and "
+            f"rely on the sandbox.",
+        ]
+
     def static_malware_analysis(self, file_path: Path, ai: bool = False) -> list:
         """
         Perform static malware analysis on a file.
@@ -427,12 +456,22 @@ class Engine:
 
         if detected[0] == "Windows":
             self.pefile_analyzer.file_path = file_path
-            self.pefile_analyzer.parse()
-            section_results = self._analyze_sections(
-                file_path,
-                self.pefile_analyzer,
-                yara_malicious,
-            )
+            # A structural parse failure must never discard the trusted YARA
+            # verdict already recorded above. The parser can raise on a
+            # malformed PE; treating that as fail-closed means dropping only the
+            # *structural* facts (sections, entropy, decoders), while the YARA
+            # marker and OS entry are kept so a real detection still moves the
+            # verdict (invariants 5, 8 & 9). Raw static suspicion still never
+            # convicts on its own.
+            try:
+                self.pefile_analyzer.parse()
+                section_results = self._analyze_sections(
+                    file_path,
+                    self.pefile_analyzer,
+                    yara_malicious,
+                )
+            except Exception as exc:
+                section_results = [self._parse_error_finding("PE", exc)]
             results.extend(section_results)
             return results[1:] if not ai else results
 
@@ -442,12 +481,21 @@ class Engine:
                 results.append("Unsupported file format")
                 return results[1:] if not ai else results
             self.elf_analyzer.file_path = Path(file_path)
-            self.elf_analyzer.parse()
-            section_results = self._analyze_sections(
-                file_path,
-                self.elf_analyzer,
-                yara_malicious,
-            )
+            # As with PE above: a malformed or big-endian ELF makes the parser
+            # raise, but the YARA scan already ran. Keep its verdict and the OS
+            # entry; drop only the structural facts (fail closed on structure,
+            # never on the detection). This is the fix for real stripped-header
+            # / malformed ELFs that goblin rejects but that still carry a YARA
+            # match (§8 hardening, invariants 5 & 9).
+            try:
+                self.elf_analyzer.parse()
+                section_results = self._analyze_sections(
+                    file_path,
+                    self.elf_analyzer,
+                    yara_malicious,
+                )
+            except Exception as exc:
+                section_results = [self._parse_error_finding("ELF", exc)]
             results.extend(section_results)
             return results[1:] if not ai else results
 

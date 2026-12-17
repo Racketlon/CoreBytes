@@ -336,6 +336,55 @@ def _stripped_elf() -> bytes:
     return ehdr + phdrs + code
 
 
+def _malformed_section_elf() -> bytes:
+    """
+    Build an ELF64 whose section-header table is unreadable (bad `e_shoff`).
+
+    `e_shoff` points well past the end of the file with `e_shnum = 1`, so
+    goblin's strict `Elf::parse` rejects the whole file, while LIEF tolerates it
+    and falls back to the single `PT_LOAD` segment. This is the shape real
+    malware produces by corrupting or stripping the section table (observed on
+    live MalwareBazaar ELF samples): it exercises the engine's *tolerant* parse
+    tier, which must match LIEF field-for-field - no sections, one segment, no
+    imports or libraries. Before that tier existed the native path raised here,
+    which aborted static analysis and discarded the YARA verdict.
+
+    Returns:
+        bytes: A section-corrupt ELF64 that only the tolerant tier parses.
+    """
+    base = 0x400000
+    code = bytes(range(32))
+    ph_off = 64
+    phentsize, phnum = 56, 1
+    code_off = ph_off + phentsize * phnum
+    total = code_off + len(code)
+    phdr = struct.pack(  # one PT_LOAD R+X segment covering the whole file
+        "<IIQQQQQQ", 1, 5, 0, base, base, total, total, 0x1000
+    )
+    ehdr = (
+        b"\x7fELF"
+        + bytes([2, 1, 1, 0])
+        + b"\x00" * 8
+        + struct.pack(
+            "<HHIQQQIHHHHHH",
+            2,  # e_type = ET_EXEC
+            0x3E,  # e_machine = x86-64
+            1,  # e_version
+            base + code_off,  # e_entry
+            ph_off,  # e_phoff
+            total + 0x1000,  # e_shoff: well past EOF -> goblin strict rejects
+            0,  # e_flags
+            64,  # e_ehsize
+            phentsize,  # e_phentsize
+            phnum,  # e_phnum
+            64,  # e_shentsize
+            1,  # e_shnum = 1, so the parser tries (and fails) to read it
+            0,  # e_shstrndx
+        )
+    )
+    return ehdr + phdr + code
+
+
 def _pe_image(
     sections: list[tuple[bytes, int, int, int, int]],
     body: bytes,
@@ -638,6 +687,7 @@ def byte_samples() -> dict[str, bytes]:
         "ioc_rich": _ioc_rich(),
         "elf_dynamic": _dynamic_elf(),
         "elf_stripped": _stripped_elf(),
+        "elf_malformed_sections": _malformed_section_elf(),
         "pe_no_sections": _pe_no_sections(),
         "pe_sections": _pe_sections(),
         "pe_clamped_section": _pe_clamped_section(),
@@ -655,14 +705,22 @@ def elf_samples() -> dict[str, bytes]:
     parser is a different test - it should raise on both paths). ``elf_header``
     is a header with no sections or segments (an empty-result case);
     ``elf_dynamic`` exercises sections/symbols/libraries; ``elf_stripped``
-    exercises the LOAD-segment fallback.
+    exercises the LOAD-segment fallback; ``elf_malformed_sections`` exercises the
+    tolerant parse tier (goblin's strict parse rejects it, LIEF and the tolerant
+    tier fall back to the segment).
 
     Returns:
         dict[str, bytes]: ELF sample names mapped to their bytes.
     """
     samples = byte_samples()
     return {
-        name: samples[name] for name in ("elf_header", "elf_dynamic", "elf_stripped")
+        name: samples[name]
+        for name in (
+            "elf_header",
+            "elf_dynamic",
+            "elf_stripped",
+            "elf_malformed_sections",
+        )
     }
 
 

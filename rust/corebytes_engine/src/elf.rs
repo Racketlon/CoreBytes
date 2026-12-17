@@ -5,13 +5,30 @@
 //! and the LOAD-segment fallback - as [`ElfFacts`]. It makes no judgement and
 //! computes no entropy: the Python layer derives entropy and the `is_encoded`
 //! flag from each section's `data` (invariant 9). `goblin` is pure, memory-safe
-//! Rust, so a malformed ELF cannot read out of bounds; a parse failure becomes a
-//! Python error that the caller treats as "not a valid ELF" (fail closed).
+//! Rust, so a malformed ELF cannot read out of bounds.
+//!
+//! Two parse tiers, so a real-but-malformed ELF is still analysed instead of
+//! erroring out (which would, upstream, discard the YARA verdict that already
+//! ran). The strict tier is `goblin`'s all-or-nothing [`Elf::parse`], used on
+//! well-formed files - this is what the parity corpus pins. When it fails (real
+//! malware routinely zeroes section headers or corrupts the symbol/note tables,
+//! which `goblin` rejects outright but LIEF tolerates), a best-effort tier
+//! re-parses the header, program headers and section headers independently,
+//! swallowing a failure in any one table (§3.2 parity with LIEF, §8 hardening).
+//! Only a header that is not an ELF at all, or a big-endian ELF (the decoders
+//! are little-endian only), is still an error the caller fails closed on.
 
 use corebytes_schema::{ElfFacts, Section};
-use goblin::elf::program_header::{PF_X, PT_LOAD};
-use goblin::elf::section_header::SHF_EXECINSTR;
+use goblin::container::Ctx;
+use goblin::elf::program_header::{ProgramHeader, PF_X, PT_LOAD};
+use goblin::elf::section_header::{SectionHeader, SHF_EXECINSTR};
 use goblin::elf::Elf;
+use goblin::strtab::Strtab;
+
+/// `e_ident` index of the data-encoding byte (EI_DATA).
+const EI_DATA: usize = 5;
+/// EI_DATA value for a little-endian (LSB) ELF (ELFDATA2LSB).
+const ELFDATA2LSB: u8 = 1;
 
 /// Why an ELF could not be turned into facts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,43 +54,34 @@ fn clamped(data: &[u8], offset: u64, size: u64) -> Vec<u8> {
     data[start..end].to_vec()
 }
 
-/// Parse an ELF into [`ElfFacts`].
+/// Build the section and LOAD-segment lists from parsed headers.
+///
+/// Shared by both parse tiers so the mapping (names, clamped bytes, virtual
+/// address, raw offset, executable flag, segment naming) is identical whatever
+/// produced the headers. The `shstrtab` supplies section names; a missing or
+/// corrupt one just yields empty names.
 ///
 /// # Arguments
-/// * `data` - the whole ELF file.
+/// * `section_headers` - the parsed section headers, in order.
+/// * `shstrtab` - the section-header string table (may be empty).
+/// * `program_headers` - the parsed program headers, in order.
+/// * `data` - the whole ELF file, for the clamped byte reads.
 ///
 /// # Returns
-/// The parsed [`ElfFacts`].
-///
-/// # Errors
-/// [`ElfError::NotValid`] if `goblin` rejects the bytes, [`ElfError::BigEndian`]
-/// for a big-endian ELF.
-pub fn parse_facts(data: &[u8]) -> Result<ElfFacts, ElfError> {
-    let elf = Elf::parse(data).map_err(|_| ElfError::NotValid)?;
-    if !elf.little_endian {
-        return Err(ElfError::BigEndian);
-    }
-
-    // Imports: every non-empty dynamic-symbol name, in table order. The null
-    // symbol (name "") is skipped, exactly as the Python reference skips it.
-    let imports: Vec<String> = elf
-        .dynsyms
-        .iter()
-        .filter_map(|sym| elf.dynstrtab.get_at(sym.st_name))
-        .filter(|name| !name.is_empty())
-        .map(|name| name.to_string())
-        .collect();
-
-    // Linked libraries from DT_NEEDED, in order.
-    let libraries: Vec<String> = elf.libraries.iter().map(|lib| lib.to_string()).collect();
-
+/// `(sections, load_segments)`, each in header order; `load_segments` keeps
+/// only `PT_LOAD` entries, named by program-header index as LIEF names them.
+fn sections_and_segments(
+    section_headers: &[SectionHeader],
+    shstrtab: &Strtab,
+    program_headers: &[ProgramHeader],
+    data: &[u8],
+) -> (Vec<Section>, Vec<Section>) {
     // Every section, in section-header order (including the null section and
     // the string tables, as LIEF reports them).
-    let sections: Vec<Section> = elf
-        .section_headers
+    let sections = section_headers
         .iter()
         .map(|sh| Section {
-            name: elf.shdr_strtab.get_at(sh.sh_name).unwrap_or("").to_string(),
+            name: shstrtab.get_at(sh.sh_name).unwrap_or("").to_string(),
             data: clamped(data, sh.sh_offset, sh.sh_size),
             virtual_address: sh.sh_addr,
             raw_offset: sh.sh_offset,
@@ -83,8 +91,7 @@ pub fn parse_facts(data: &[u8]) -> Result<ElfFacts, ElfError> {
 
     // LOAD-segment fallback, named by the program-header index (as the Python
     // reference names them), used by Python only when there are no sections.
-    let load_segments: Vec<Section> = elf
-        .program_headers
+    let load_segments = program_headers
         .iter()
         .enumerate()
         .filter(|(_, ph)| ph.p_type == PT_LOAD)
@@ -97,12 +104,139 @@ pub fn parse_facts(data: &[u8]) -> Result<ElfFacts, ElfError> {
         })
         .collect();
 
-    Ok(ElfFacts {
+    (sections, load_segments)
+}
+
+/// Build full facts from a strictly-parsed [`Elf`] (the happy path).
+///
+/// Only reached when `goblin` fully parsed the file, so the dynamic symbol and
+/// library tables are trustworthy and included. This is the exact behaviour the
+/// parity corpus pins.
+///
+/// # Arguments
+/// * `elf` - the fully parsed ELF.
+/// * `data` - the whole ELF file.
+///
+/// # Returns
+/// The complete [`ElfFacts`], imports and libraries included.
+fn facts_from_elf(elf: &Elf, data: &[u8]) -> ElfFacts {
+    // Imports: every non-empty dynamic-symbol name, in table order. The null
+    // symbol (name "") is skipped, exactly as the Python reference skips it.
+    let imports = elf
+        .dynsyms
+        .iter()
+        .filter_map(|sym| elf.dynstrtab.get_at(sym.st_name))
+        .filter(|name| !name.is_empty())
+        .map(|name| name.to_string())
+        .collect();
+
+    // Linked libraries from DT_NEEDED, in order.
+    let libraries = elf.libraries.iter().map(|lib| lib.to_string()).collect();
+
+    let (sections, load_segments) = sections_and_segments(
+        &elf.section_headers,
+        &elf.shdr_strtab,
+        &elf.program_headers,
+        data,
+    );
+
+    ElfFacts {
         imports,
         libraries,
         sections,
         load_segments,
+    }
+}
+
+/// Best-effort parse for an ELF `goblin`'s strict [`Elf::parse`] rejected.
+///
+/// Parses the header, then the program and section headers independently, so a
+/// corrupt table (a stripped section header, a bogus `e_shoff`, a malformed
+/// symbol/note section) empties only that table instead of failing the whole
+/// file - mirroring LIEF, which the parity reference uses. Imports and libraries
+/// are deliberately left empty here: the strict parse usually died on exactly
+/// the dynamic/symbol tables, and the stripped static binaries this path handles
+/// carry none anyway; the sections/segments the decoder pipeline needs are what
+/// we recover.
+///
+/// # Arguments
+/// * `data` - the whole ELF file.
+///
+/// # Returns
+/// The recovered [`ElfFacts`] (no imports/libraries).
+///
+/// # Errors
+/// [`ElfError::NotValid`] if the ELF header itself is unreadable,
+/// [`ElfError::BigEndian`] for a big-endian ELF (little-endian only, as the
+/// strict path).
+fn parse_facts_tolerant(data: &[u8]) -> Result<ElfFacts, ElfError> {
+    let header = Elf::parse_header(data).map_err(|_| ElfError::NotValid)?;
+    // Reject big-endian the same as the strict path: the decoders are
+    // little-endian only. EI_DATA is a single ident byte, so it is readable
+    // even when the rest of the file is too corrupt for a full parse.
+    if header.e_ident[EI_DATA] != ELFDATA2LSB {
+        return Err(ElfError::BigEndian);
+    }
+    let container = header.container().map_err(|_| ElfError::NotValid)?;
+    let endian = header.endianness().map_err(|_| ElfError::NotValid)?;
+    let ctx = Ctx::new(container, endian);
+
+    // Each table is parsed on its own; `goblin` bounds every read against
+    // `data`, so an out-of-range offset or count returns an error we turn into
+    // an empty table rather than a panic or an out-of-bounds read.
+    let program_headers =
+        ProgramHeader::parse(data, header.e_phoff as usize, header.e_phnum as usize, ctx)
+            .unwrap_or_default();
+    let section_headers =
+        SectionHeader::parse(data, header.e_shoff as usize, header.e_shnum as usize, ctx)
+            .unwrap_or_default();
+
+    // Section-header string table, best effort; a missing/corrupt one leaves
+    // section names empty rather than failing.
+    let shstrtab = section_headers
+        .get(header.e_shstrndx as usize)
+        .and_then(|sh| Strtab::parse(data, sh.sh_offset as usize, sh.sh_size as usize, 0x0).ok())
+        .unwrap_or_else(|| Strtab::new(&[], 0x0));
+
+    let (sections, load_segments) =
+        sections_and_segments(&section_headers, &shstrtab, &program_headers, data);
+
+    Ok(ElfFacts {
+        imports: Vec::new(),
+        libraries: Vec::new(),
+        sections,
+        load_segments,
     })
+}
+
+/// Parse an ELF into [`ElfFacts`].
+///
+/// Tries the strict [`Elf::parse`] first (full facts, parity-pinned); on failure
+/// falls back to [`parse_facts_tolerant`] so a malformed-but-real ELF is still
+/// turned into sections/segments instead of erroring out.
+///
+/// # Arguments
+/// * `data` - the whole ELF file.
+///
+/// # Returns
+/// The parsed [`ElfFacts`].
+///
+/// # Errors
+/// [`ElfError::NotValid`] if even the tolerant tier cannot read an ELF header,
+/// [`ElfError::BigEndian`] for a big-endian ELF.
+pub fn parse_facts(data: &[u8]) -> Result<ElfFacts, ElfError> {
+    match Elf::parse(data) {
+        Ok(elf) => {
+            if !elf.little_endian {
+                return Err(ElfError::BigEndian);
+            }
+            Ok(facts_from_elf(&elf, data))
+        }
+        // Strict parse failed - stripped section headers or a corrupt
+        // sub-table. Recover what we can instead of failing closed on the
+        // whole file (which upstream would turn into a lost YARA verdict).
+        Err(_) => parse_facts_tolerant(data),
+    }
 }
 
 #[cfg(test)]
@@ -137,5 +271,80 @@ mod tests {
         ident[6] = 1; // EI_VERSION
         let err = parse_facts(&ident).unwrap_err();
         assert!(matches!(err, ElfError::BigEndian | ElfError::NotValid));
+    }
+
+    /// Build a minimal 64-bit little-endian ET_EXEC ELF with exactly one
+    /// executable `PT_LOAD` program header, and the given `e_shoff`/`e_shnum`.
+    /// Pointing `e_shoff` past the end with `e_shnum` > 0 is how a stripped /
+    /// malformed malware ELF makes `goblin`'s strict parse fail.
+    fn minimal_le_elf(e_shoff: u64, e_shnum: u16) -> Vec<u8> {
+        let mut b = vec![0u8; 120]; // 64-byte header + one 56-byte phdr
+        b[0..4].copy_from_slice(b"\x7fELF");
+        b[4] = 2; // EI_CLASS = ELFCLASS64
+        b[5] = ELFDATA2LSB; // EI_DATA = little-endian
+        b[6] = 1; // EI_VERSION
+        b[16..18].copy_from_slice(&2u16.to_le_bytes()); // e_type = ET_EXEC
+        b[18..20].copy_from_slice(&0x3eu16.to_le_bytes()); // e_machine = x86-64
+        b[20..24].copy_from_slice(&1u32.to_le_bytes()); // e_version
+        b[24..32].copy_from_slice(&0x400000u64.to_le_bytes()); // e_entry
+        b[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff
+        b[40..48].copy_from_slice(&e_shoff.to_le_bytes()); // e_shoff
+        b[52..54].copy_from_slice(&64u16.to_le_bytes()); // e_ehsize
+        b[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
+        b[56..58].copy_from_slice(&1u16.to_le_bytes()); // e_phnum
+        b[58..60].copy_from_slice(&64u16.to_le_bytes()); // e_shentsize
+        b[60..62].copy_from_slice(&e_shnum.to_le_bytes()); // e_shnum
+                                                           // Program header at offset 64: one executable PT_LOAD.
+        let p = 64;
+        b[p..p + 4].copy_from_slice(&1u32.to_le_bytes()); // p_type = PT_LOAD
+        b[p + 4..p + 8].copy_from_slice(&5u32.to_le_bytes()); // p_flags = R|X
+        b[p + 8..p + 16].copy_from_slice(&0u64.to_le_bytes()); // p_offset
+        b[p + 16..p + 24].copy_from_slice(&0x400000u64.to_le_bytes()); // p_vaddr
+        b[p + 24..p + 32].copy_from_slice(&0x400000u64.to_le_bytes()); // p_paddr
+        b[p + 32..p + 40].copy_from_slice(&120u64.to_le_bytes()); // p_filesz
+        b[p + 40..p + 48].copy_from_slice(&120u64.to_le_bytes()); // p_memsz
+        b[p + 48..p + 56].copy_from_slice(&0x1000u64.to_le_bytes()); // p_align
+        b
+    }
+
+    #[test]
+    fn strict_failure_falls_back_to_segments() {
+        // e_shoff points past EOF with e_shnum = 1, so goblin's strict parse
+        // fails reading the section headers...
+        let bytes = minimal_le_elf(0x9000, 1);
+        assert!(
+            Elf::parse(&bytes).is_err(),
+            "strict parse should reject the bogus section-header offset"
+        );
+        // ...but the tolerant tier still recovers the LOAD segment, exactly as
+        // LIEF would, instead of erroring the whole file.
+        let facts = parse_facts(&bytes).expect("tolerant parse should succeed");
+        assert!(facts.sections.is_empty());
+        assert_eq!(facts.load_segments.len(), 1);
+        assert!(facts.load_segments[0].is_executable);
+        assert_eq!(facts.load_segments[0].raw_offset, 0);
+        // The degraded path does not reconstruct the dynamic tables.
+        assert!(facts.imports.is_empty());
+        assert!(facts.libraries.is_empty());
+    }
+
+    #[test]
+    fn tolerant_extracts_load_segment_directly() {
+        // No section headers at all (e_shoff = 0, e_shnum = 0): the tolerant
+        // extractor yields the LOAD segment and no sections.
+        let bytes = minimal_le_elf(0, 0);
+        let facts = parse_facts_tolerant(&bytes).expect("header is well formed");
+        assert!(facts.sections.is_empty());
+        assert_eq!(facts.load_segments.len(), 1);
+        assert_eq!(facts.load_segments[0].name, "[segment 0]");
+        assert!(facts.load_segments[0].is_executable);
+    }
+
+    #[test]
+    fn tolerant_rejects_big_endian() {
+        // A big-endian header is still an error, even on the tolerant path.
+        let mut bytes = minimal_le_elf(0, 0);
+        bytes[EI_DATA] = 2; // EI_DATA = MSB
+        assert_eq!(parse_facts_tolerant(&bytes), Err(ElfError::BigEndian));
     }
 }

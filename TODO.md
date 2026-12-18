@@ -285,10 +285,20 @@ Goal: one executable, several modes; only a small Rust helper runs as root.
 Goal: run everyday apps and background jobs in persistent, profile-defined
 sandboxes. Separate from the malware analysis box: online, persistent, quiet.
 
-- [ ] Profile format (TOML) in `profiles/`: binary, read-only and read-write
+- [~] Profile format (TOML) in `profiles/`: binary, read-only and read-write
       paths, network on/off/allowlist, devices (GPU, audio, input), D-Bus
       names, limits. Profiles are data: validate and resolve every path; a
-      bad profile fails closed
+      bad profile fails closed.
+      Landed: `src/corebytes/appbox/profile.py` — frozen `Profile` + section
+      dataclasses and a fail-closed `load_profile()` (tomllib). It rejects an
+      unknown key anywhere (profiles are untrusted), a schema-version mismatch,
+      an out-of-range limit, a bad name (reused as the cgroup instance id / box
+      folder, so the helper's allowlist), and a relative or `..` path; `~` is
+      expanded and every path resolved. `profiles/linux/{spotify,obsidian}.toml`
+      ship as official examples. `constants.py`: `BOXES_DIR`,
+      `PROFILE_SCHEMA_VERSION`; `configs.py`: profile limit bounds. Tests
+      `tests/appbox/` (15, incl. loading the shipped profiles), in the CI gate.
+      **Next:** the box registry (two status fields below) and the Linux backend.
 - [ ] Two separate status fields per profile: *launches* and
       *isolation tested*. The GUI shows both
 - [ ] Signed official profiles; user profiles allowed but marked as such

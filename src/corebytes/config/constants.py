@@ -66,6 +66,22 @@ APPS_DIR = Path(
     )
 )
 
+# Per-app-box persistent data (Phase 3). Each app box keeps its home and state
+# under ~/.corebytes/boxes/<profile>/ so a box's writes never touch the real
+# home folder. Overridable for tests. Separate from APPS_DIR (malware-analysis
+# sandbox homes) because an app box is an everyday, persistent environment.
+BOXES_DIR = Path(
+    os.environ.get(
+        "CORE_BYTES_BOXES_DIR",
+        Path.home() / ".corebytes" / "boxes",
+    )
+)
+
+# The app-box profile schema version the loader understands. Profiles are
+# untrusted data; a profile whose schema_version differs is rejected (fail
+# closed), never guessed at. Bumped only on an incompatible format change.
+PROFILE_SCHEMA_VERSION = 1
+
 # Unicorn emulator memory layout (fixed structural addresses).
 # These are implementation defaults; changing them requires ensuring shellcode
 # offsets still behave as expected.

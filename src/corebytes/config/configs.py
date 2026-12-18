@@ -481,6 +481,18 @@ DAEMON_SEEN_PATH: Path = Path.home() / ".corebytes" / "daemon" / "seen.json"
 # real work. Fixed path/version live in constants.py (they are ABI, not tunable).
 HELPER_TIMEOUT_SECONDS: float = 5.0
 
+# App-box profiles (Phase 3)
+# Bounds the profile loader validates resource limits against; a profile asking
+# for anything outside these is rejected (fail closed). These mirror the helper's
+# cgroup bounds (corebytes_schema::helper::limits), expressed in the profile's
+# units (memory in MiB, not bytes) — keep them in step if the helper's change.
+PROFILE_MEMORY_MB_MIN: int = 16
+PROFILE_MEMORY_MB_MAX: int = 64 * 1024
+PROFILE_PIDS_MIN: int = 1
+PROFILE_PIDS_MAX: int = 4096
+PROFILE_CPU_PERCENT_MIN: int = 1
+PROFILE_CPU_PERCENT_MAX: int = 100
+
 # Sandbox monitor
 # Behaviour signals the runtime monitor stops a sample for. Entries pair a
 # regex with the plain-language finding the user sees; the verdict module

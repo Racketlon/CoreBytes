@@ -62,7 +62,7 @@ jobs:
         run: |
           uv run --no-sync pytest \
             tests/sandbox tests/cli tests/core tests/security tests/gui \
-            tests/daemon \
+            tests/daemon tests/appbox \
             tests/analysis/test_rust_engine.py \
             -m "not network" -q
 

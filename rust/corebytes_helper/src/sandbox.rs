@@ -147,6 +147,39 @@ impl SandboxManager {
         Ok(())
     }
 
+    /// Attach a process to an existing instance's cgroup.
+    ///
+    /// Writes `pid` to the instance's `cgroup.procs`. Run as root this migrates
+    /// the task into the capped cgroup even across the hierarchy - the cgroup v2
+    /// "common ancestor" delegation rule blocks an unprivileged box owner from
+    /// pulling a process in from `user.slice`, which is exactly why the move is
+    /// done here, in the helper. The dispatch layer has already confirmed the pid
+    /// belongs to the requesting uid (invariant 11: validate every argument);
+    /// this method does not decide who may be attached, it carries out the move.
+    ///
+    /// # Arguments
+    /// * `instance` - the validated instance id (its cgroup must already exist).
+    /// * `pid` - the process id to migrate into the instance's cgroup.
+    ///
+    /// # Returns
+    /// `Ok(())` once the pid is written to `cgroup.procs`.
+    ///
+    /// # Errors
+    /// [`SandboxError::NotFound`] if the instance has no cgroup;
+    /// [`SandboxError::Io`] if the write fails (e.g. the pid no longer exists);
+    /// [`SandboxError::BadInstancePath`] if the id resolves outside the base.
+    pub fn attach(&self, instance: &str, pid: u32) -> Result<(), SandboxError> {
+        let dir = self.instance_dir(instance)?;
+        if !dir.is_dir() {
+            return Err(SandboxError::NotFound);
+        }
+        // A bare pid written to cgroup.procs migrates exactly that task; children
+        // it forks afterwards inherit the cgroup, so placing the box's top
+        // process before it execs the app caps the whole resulting tree.
+        fs::write(dir.join("cgroup.procs"), pid.to_string())?;
+        Ok(())
+    }
+
     /// Adjust the limits on an existing instance.
     ///
     /// # Arguments
@@ -320,6 +353,25 @@ mod tests {
         mgr.stop("run-01").unwrap();
         assert!(!tmp.join("run-01").exists());
         assert!(matches!(mgr.stop("run-01"), Err(SandboxError::NotFound)));
+    }
+
+    #[test]
+    fn attach_writes_pid_to_an_existing_cgroup() {
+        let tmp = tempdir();
+        let mgr = SandboxManager::new(tmp.clone());
+        // Attaching to an instance that does not exist fails closed.
+        assert!(matches!(
+            mgr.attach("ghost", 123),
+            Err(SandboxError::NotFound)
+        ));
+
+        mgr.start("run-01", &caps(1 << 30, 10, 10), None).unwrap();
+        mgr.attach("run-01", 4242).unwrap();
+        // Off cgroupfs the write lands in a plain file we can read back.
+        assert_eq!(
+            fs::read_to_string(tmp.join("run-01").join("cgroup.procs")).unwrap(),
+            "4242"
+        );
     }
 
     #[test]

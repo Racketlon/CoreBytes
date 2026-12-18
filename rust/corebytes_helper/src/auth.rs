@@ -14,8 +14,10 @@
 #![allow(unsafe_code)]
 
 use std::ffi::CString;
+use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -70,6 +72,29 @@ pub fn effective_uid() -> u32 {
     // SAFETY: geteuid takes no arguments, dereferences nothing and cannot fail;
     // it simply returns the caller's effective uid.
     unsafe { libc::geteuid() }
+}
+
+/// Return the real uid that owns the process `pid`, read from `/proc/<pid>`.
+///
+/// The `/proc/<pid>` directory is owned by the process's real uid, so its
+/// ownership is the kernel's own record of who the process belongs to - not
+/// anything the caller can set in a message. The helper uses this to confirm an
+/// `attach_process` request names a process the *caller* owns before migrating
+/// it into a cgroup (invariant 11: validate every argument, trust the kernel,
+/// not the wire). No `unsafe` is needed; this is an ordinary stat.
+///
+/// # Arguments
+/// * `pid` - the process id to look up.
+///
+/// # Returns
+/// The real uid owning `/proc/<pid>`.
+///
+/// # Errors
+/// [`io::Error`] if `/proc/<pid>` cannot be stat'd (e.g. the process has exited
+/// or never existed). The caller treats any error as "no such process" and
+/// refuses the attach (fail closed).
+pub fn process_owner_uid(pid: u32) -> io::Result<u32> {
+    Ok(fs::metadata(format!("/proc/{pid}"))?.uid())
 }
 
 /// Change the owning uid of `path`, leaving its group unchanged.

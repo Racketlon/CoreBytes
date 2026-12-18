@@ -119,6 +119,19 @@ pub enum HelperOp {
         /// The new resource caps.
         limits: ResourceLimits,
     },
+    /// Migrate a caller-owned process into an instance's cgroup.
+    ///
+    /// The unprivileged box owner cannot move a process into the capped cgroup
+    /// itself (cgroup v2 blocks a cross-hierarchy migration without write access
+    /// to the common ancestor); the helper does it, but only after confirming the
+    /// `pid` is owned by the requesting caller. No path or command line, just a
+    /// bounded instance id and a pid.
+    AttachProcess {
+        /// The instance id whose cgroup the process joins.
+        instance: String,
+        /// The process id to migrate (must belong to the calling uid).
+        pid: u32,
+    },
 }
 
 /// One response from the helper: a protocol version and an outcome.

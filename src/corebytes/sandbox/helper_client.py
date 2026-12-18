@@ -171,6 +171,31 @@ class HelperClient:
             }
         )
 
+    def attach_process(self, instance: str, pid: int) -> dict[str, Any]:
+        """Migrate a caller-owned process into an instance's cgroup.
+
+        The unprivileged box owner cannot move a process into the capped cgroup
+        itself (cgroup v2 blocks a cross-hierarchy migration without write access
+        to the common ancestor), so the helper does it - but only after checking
+        that ``pid`` belongs to this caller. The launcher uses this to place the
+        box's top process in the cgroup before it execs the app.
+
+        Args:
+            instance (str): The instance id whose cgroup the process joins.
+            pid (int): The process id to migrate (must be this caller's own).
+
+        Returns:
+            dict[str, Any]: The ``ok`` outcome.
+
+        Raises:
+            HelperUnavailable: The socket could not be reached.
+            HelperError: The helper refused (not the caller's process), errored
+                (no such process), or the response could not be trusted.
+        """
+        return self._call(
+            {"type": "attach_process", "instance": instance, "pid": int(pid)}
+        )
+
     def stop_sandbox(self, instance: str) -> dict[str, Any]:
         """Remove a sandbox instance's cgroup.
 

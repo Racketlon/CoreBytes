@@ -183,16 +183,36 @@ profile-defined sandbox. The package `corebytes/appbox/` owns the Python side:
   profile asks. It is argv-pinned by tests, mirroring the malware backend.
 - **The launcher ties it together** (`launcher.py`, `corebytes run --profile`).
   It builds the argv first (fail-closed before any state), asks the helper to
-  create the cgroup and **delegate** its membership to the user, spawns
-  bubblewrap, and — in the child, before the app execs — joins the delegated
-  cgroup so the app is capped from its first instruction. Resource caps are the
+  create the cgroup, then spawns the box's top process **gated**: it execs
+  `/bin/sh`, which blocks on a one-shot FIFO before it execs bubblewrap. With the
+  pid in hand the launcher asks the helper to migrate it into the cgroup
+  (`attach_process`), and only then releases the gate — so bubblewrap and every
+  child it forks are capped from the first instruction. Resource caps are the
   helper's cgroup v2 limits, never bubblewrap's. If the helper is unreachable or
-  refuses, the app is **not** run (invariants 8, 9); if the spawn fails the
-  cgroup is torn down.
+  refuses, the app is **not** run (invariants 8, 9); any later failure tears the
+  cgroup down and, if the gate was never released, the app never runs at all.
+
+  Why the *helper* does the migration, not the child: cgroup v2 forbids an
+  unprivileged process from moving a task across the hierarchy (from `user.slice`
+  into the box's cgroup under `corebytes.slice`) without write access to their
+  common ancestor, the root cgroup — which the box user does not have.
+  Delegating the box cgroup to the user is necessary but not sufficient. The root
+  helper performs the move, but only after confirming the pid belongs to the
+  calling uid (read from the kernel's `/proc/<pid>` record, never the request).
+
+**Host requirement (Linux).** On a kernel that caps-strips unprivileged user
+namespaces — notably Ubuntu 23.10+ with `kernel.apparmor_restrict_unprivileged_
+userns=1` and no bubblewrap AppArmor profile — bubblewrap cannot map uids or
+bring up an isolated network, so a box fails to start (fail-closed: the app is
+never run unconfined). Such a host needs the distro's bubblewrap AppArmor profile
+installed, the restriction relaxed, or (a later phase) the privileged helper to
+set the namespaces up. The malware-detonation backend sidesteps this today by
+sharing the host network namespace (`--share-net`).
 
 Still to come: a Landlock layer, a network-allowlist proxy, D-Bus proxy wiring,
-and the GUI tab (CLI parity, invariant 6). Real isolation is lab-validated
-before any merge (§7).
+a userns preflight that turns the cryptic bubblewrap failure above into a clear
+message, and the GUI tab (CLI parity, invariant 6). Real isolation is
+lab-validated before any merge (§7).
 
 ## Crossing data structures
 

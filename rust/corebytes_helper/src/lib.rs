@@ -115,6 +115,10 @@ fn validate_op(op: &HelperOp) -> Result<(), (ErrorCode, String)> {
     match op {
         HelperOp::Version | HelperOp::Ping | HelperOp::Status => Ok(()),
         HelperOp::StopSandbox { instance } => validate_instance(instance),
+        HelperOp::AttachProcess { instance, pid } => {
+            validate_instance(instance)?;
+            validate_pid(*pid)
+        }
         // `caps` rather than `limits` to avoid shadowing the bounds module.
         HelperOp::StartSandbox {
             instance,
@@ -156,6 +160,26 @@ fn validate_instance(instance: &str) -> Result<(), (ErrorCode, String)> {
         Ok(())
     } else {
         Err((ErrorCode::InvalidArgument, "invalid instance id".into()))
+    }
+}
+
+/// Validate a pid argument for `attach_process`.
+///
+/// Rejects `0`, which cgroup v2 interprets as "the writing process" when written
+/// to `cgroup.procs` - a caller must never be able to make the helper migrate
+/// *itself*. Any positive pid is accepted here; whether it exists and belongs to
+/// the caller is checked at dispatch against the kernel's `/proc` record.
+///
+/// # Arguments
+/// * `pid` - the candidate process id.
+///
+/// # Returns
+/// `Ok(())` if `pid` is non-zero, else an `InvalidArgument` error.
+fn validate_pid(pid: u32) -> Result<(), (ErrorCode, String)> {
+    if pid == 0 {
+        Err((ErrorCode::InvalidArgument, "invalid pid".into()))
+    } else {
+        Ok(())
     }
 }
 
@@ -204,6 +228,7 @@ fn dispatch(op: &HelperOp) -> Outcome {
         HelperOp::StartSandbox { .. } => refused("start_sandbox"),
         HelperOp::StopSandbox { .. } => refused("stop_sandbox"),
         HelperOp::SetLimits { .. } => refused("set_limits"),
+        HelperOp::AttachProcess { .. } => refused("attach_process"),
     }
 }
 
@@ -266,8 +291,9 @@ impl Dispatcher {
     /// found it (fail closed).
     ///
     /// # Arguments
-    /// * `owner_uid` - the authenticated caller's uid, delegated the cgroup
-    ///   membership on `start_sandbox` so it can place its own box processes.
+    /// * `owner_uid` - the authenticated caller's uid: delegated the cgroup
+    ///   membership on `start_sandbox`, and the ownership `attach_process` checks
+    ///   a target pid against so a caller can only attach its own processes.
     /// * `raw` - the bytes of one JSON request message.
     ///
     /// # Returns
@@ -307,6 +333,42 @@ impl Dispatcher {
                 &instance,
                 self.manager.set_limits(&instance, &limits),
             ),
+            HelperOp::AttachProcess { instance, pid } => self.attach(owner_uid, instance, pid),
+        }
+    }
+
+    /// Migrate a caller-owned process into an instance's cgroup.
+    ///
+    /// The security gate lives here, not in the manager: the helper only moves a
+    /// process the *caller* owns, so a box user can never pull another user's
+    /// task into its capped cgroup (a resource-starvation vector). Ownership is
+    /// read from the kernel's `/proc/<pid>` record, never from the request.
+    ///
+    /// # Arguments
+    /// * `owner_uid` - the authenticated caller's uid (from `SO_PEERCRED`).
+    /// * `instance` - the validated instance id whose cgroup the process joins.
+    /// * `pid` - the process id to migrate (validated non-zero already).
+    ///
+    /// # Returns
+    /// [`Outcome::Ok`] once attached; [`Outcome::Refused`] if the pid is not the
+    /// caller's; [`Outcome::Error`] if the process is gone or the write fails.
+    fn attach(&self, owner_uid: u32, instance: String, pid: u32) -> Outcome {
+        match crate::auth::process_owner_uid(pid) {
+            // Only migrate a process the caller themselves owns.
+            Ok(owner) if owner == owner_uid => self.finish(
+                "attach_process",
+                &instance,
+                self.manager.attach(&instance, pid),
+            ),
+            Ok(_) => Outcome::Refused {
+                operation: "attach_process".to_string(),
+                reason: "process is not owned by the caller".to_string(),
+            },
+            // No such process (exited or never existed): fail closed.
+            Err(_) => Outcome::Error {
+                code: ErrorCode::NotFound,
+                message: "attach_process target process not found".to_string(),
+            },
         }
     }
 
@@ -562,6 +624,59 @@ mod tests {
         assert!(matches!(
             disp.handle(crate::auth::effective_uid(), stop).outcome,
             Outcome::Ok { ref operation, .. } if operation == "stop_sandbox"
+        ));
+    }
+
+    #[test]
+    fn dispatcher_attaches_a_caller_owned_process() {
+        let (disp, _root) = dispatcher();
+        let me = crate::auth::effective_uid();
+        let start = r#"{"protocol_version":1,"op":{"type":"start_sandbox",
+            "instance":"run-01","limits":{"memory_bytes":1073741824,"pids":8,
+            "cpu_percent":10}}}"#;
+        disp.handle(me, start.as_bytes());
+        // Our own process is owned by `me`, so attaching it is permitted.
+        let pid = std::process::id();
+        let req = format!(
+            r#"{{"protocol_version":1,"op":{{"type":"attach_process","instance":"run-01","pid":{pid}}}}}"#
+        );
+        assert!(matches!(
+            disp.handle(me, req.as_bytes()).outcome,
+            Outcome::Ok { ref operation, .. } if operation == "attach_process"
+        ));
+    }
+
+    #[test]
+    fn dispatcher_refuses_attaching_a_process_the_caller_does_not_own() {
+        let (disp, _root) = dispatcher();
+        let me = crate::auth::effective_uid();
+        let start = r#"{"protocol_version":1,"op":{"type":"start_sandbox",
+            "instance":"run-01","limits":{"memory_bytes":1073741824,"pids":8,
+            "cpu_percent":10}}}"#;
+        disp.handle(me, start.as_bytes());
+        // Claim to be a different uid than our own process is owned by: refused.
+        let pid = std::process::id();
+        let not_me = me.wrapping_add(1);
+        let req = format!(
+            r#"{{"protocol_version":1,"op":{{"type":"attach_process","instance":"run-01","pid":{pid}}}}}"#
+        );
+        assert!(matches!(
+            disp.handle(not_me, req.as_bytes()).outcome,
+            Outcome::Refused { ref operation, .. } if operation == "attach_process"
+        ));
+    }
+
+    #[test]
+    fn attach_with_pid_zero_is_invalid_argument() {
+        // pid 0 means "the writer" to cgroup.procs; it must never validate.
+        assert!(matches!(
+            outcome(
+                r#"{"protocol_version":1,"op":{"type":"attach_process","instance":"run-01","pid":0}}"#
+            ),
+            Outcome::Error {
+                code: ErrorCode::InvalidArgument,
+                ..
+            }
         ));
     }
 

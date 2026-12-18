@@ -259,6 +259,57 @@ before the release.
 - **Known residual (accepted)**: one flagged sample (`6096166d…`) still differs by a single cosmetic `Plain data section: [segment 2]` hint. There LIEF *empties* a past-EOF LOAD segment ("Failed to access segment content") instead of truncating it, with no rule that distinguishes it from the segments LIEF truncates. The verdict is identical (the YARA conviction stands) and the hint cannot move a verdict (§2.5), so this one LIEF-internal inconsistency is accepted rather than matched with a fragile per-sample heuristic. Tracked for the §7 merge gate as a single known, non-verdict-moving residual.
 - **Status**: **PATCHED** (fact parity restored except the one accepted residual above; branch `refactor/corebytes-2.0`)
 
+### 6.2 App boxes (Phase 3): cgroup placement and the host userns requirement
+
+- **Finding (design gap, caught in the lab, not a shipped vuln)**: End-to-end
+  validation of the Phase 3 app-box launcher on REMnux (Ubuntu 24.04, kernel
+  6.8, host-only, **no sample** — a trusted-app sandbox, not a detonation) showed
+  the launch failing in the child's `preexec_fn`. The original design had the
+  privileged helper *delegate* the box cgroup to the user (chown its membership
+  files) and the unprivileged child write its own pid to `cgroup.procs`. But
+  cgroup v2 forbids an unprivileged process from migrating a task **across the
+  hierarchy** — from the caller's `user.slice` into the box cgroup under
+  `corebytes.slice` — without write access to their common ancestor, the root
+  cgroup, which the box user does not have (kernel `cgroup-v2.rst`, "Delegation
+  Containment"). Delegation alone could never place the process; the app would
+  have run **outside** its resource cap (or, as observed, not at all — fail
+  closed). The helper + the limits + delegation were all correct and verified on
+  a real cgroupfs (dir and `cgroup.procs` owned by the box uid, `memory.max` /
+  `pids.max` / `cpu.max` root-owned so the owner can place tasks but never raise
+  caps); only the *who performs the migration* was wrong.
+- **Patch**: a new helper op **`attach_process(instance, pid)`** (invariant 11:
+  one more typed, bounded menu entry — an instance id and a non-zero pid, never a
+  path or command line). The root helper performs the cross-hierarchy move, but
+  only after confirming the pid belongs to the calling uid, read from the
+  kernel's `/proc/<pid>` owner (never the request) so a box user can never pull
+  another user's task into its capped cgroup. The launcher now spawns the box's
+  top process **gated** — it execs `/bin/sh`, which blocks on a one-shot FIFO
+  before it execs bubblewrap — asks the helper to attach that pid, then releases
+  the gate, so bubblewrap and every child it forks are capped from the first
+  instruction with no uncapped window. Coverage: Rust `attach_writes_pid_…`,
+  `dispatcher_attaches_a_caller_owned_process`,
+  `dispatcher_refuses_attaching_a_process_the_caller_does_not_own`,
+  `attach_with_pid_zero_is_invalid_argument`; Python
+  `test_attach_process_sends_pid_and_returns_ok` and the launcher's
+  attach-before-release ordering + fail-closed teardown tests. **Lab re-run: the
+  box launches, the helper logs `start_sandbox → attach_process → stop_sandbox`,
+  and the in-box report confirms confinement** (private `/home/<box>`, read-only
+  system, `/etc/shadow` denied, caps dropped) and the network stance (host-only
+  interface visible with network on, `lo`-only with network off).
+- **Host requirement (documented, fail-closed, not a CoreBytes defect)**: on a
+  kernel that caps-strips unprivileged user namespaces — Ubuntu 23.10+ with
+  `kernel.apparmor_restrict_unprivileged_userns=1` and no bubblewrap AppArmor
+  profile (REMnux's default) — bubblewrap cannot write a uid map (needs
+  CAP_SETUID) or bring up an isolated loopback (needs CAP_NET_ADMIN), so a box
+  **fails to start** rather than running unconfined. The full flow above was
+  confirmed by temporarily relaxing that host sysctl **and restoring it to `1`**;
+  the requirement is now documented (`docs/architecture.md`) and a userns
+  preflight that turns the cryptic bubblewrap error into a clear message is
+  tracked. The malware-detonation backend is unaffected (it shares the host
+  network namespace with `--share-net`).
+- **Status**: **PATCHED** (helper `attach` + gated launch; host requirement
+  documented; branch `refactor/corebytes-2.0`)
+
 ---
 
 **Verdict**: All findings are patched. Rebuild the standalone binary and re-run the PoCs before release.

@@ -93,6 +93,44 @@ def test_start_sandbox_ok_is_returned() -> None:
     assert outcome["operation"] == "start_sandbox"
 
 
+def test_attach_process_sends_pid_and_returns_ok() -> None:
+    path = _socket_path()
+    captured: dict = {}
+
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(str(path))
+    server.listen(1)
+
+    def run() -> None:
+        conn, _ = server.accept()
+        with conn:
+            chunks = []
+            while True:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            captured["request"] = json.loads(b"".join(chunks))
+            conn.sendall(
+                _response(
+                    {"kind": "ok", "operation": "attach_process", "instance": "run-01"}
+                )
+            )
+            conn.shutdown(socket.SHUT_WR)
+        server.close()
+
+    threading.Thread(target=run, daemon=True).start()
+
+    outcome = _client(path).attach_process("run-01", 4242)
+    assert outcome["operation"] == "attach_process"
+    # The request carried the exact op, instance and pid.
+    assert captured["request"]["op"] == {
+        "type": "attach_process",
+        "instance": "run-01",
+        "pid": 4242,
+    }
+
+
 def test_refused_raises_helper_error() -> None:
     path = _socket_path()
     _serve_once(

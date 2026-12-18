@@ -134,6 +134,13 @@ class PEFileAnalyzer:
         """
         raw = Path(self.file_path).read_bytes()
 
+        # Reset per-file state. ``self.sections`` (and ``self.packer_hints``) are
+        # filled additively below, so a reused analyser would otherwise leak a
+        # previous file's sections into this one (see the matching reset in
+        # ELFAnalyzer.parse).
+        self.sections = {}
+        self.packer_hints = []
+
         if self._engine is not None:
             # A genuine "not a PE" verdict (PEFormatError) propagates from both
             # backends; any other engine error falls back to pefile so parsing

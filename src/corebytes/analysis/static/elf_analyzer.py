@@ -103,6 +103,15 @@ class ELFAnalyzer:
         """
         raw = self.file_path.read_bytes()
 
+        # Reset per-file state. ``self.sections`` is filled additively by the
+        # parse paths below, so a reused analyser (the GUI, or a batch run over
+        # several files) would otherwise leak a previous file's sections into
+        # this one. imports/libraries are reassigned below, but clearing them
+        # here also means a parse that raises leaves no stale data behind.
+        self.sections = {}
+        self.imports = []
+        self.libraries = []
+
         if len(raw) < 4 or raw[:4] != b"\x7fELF":
             raise ValueError("Not a valid ELF file")
 

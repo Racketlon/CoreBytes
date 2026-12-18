@@ -1,0 +1,37 @@
+# CoreBytes app-box profile — Firefox (Linux).
+#
+# A browser is online by definition, so the network is on; but a boxed browser
+# keeps its whole profile (history, cookies, logins) inside the box home
+# (~/.corebytes/boxes/firefox) instead of the real ~/.mozilla, so a site or an
+# extension never touches the rest of your account. A Downloads folder to save
+# into is added per install, never hard-coded here.
+
+schema_version = 1
+name = "firefox"
+display_name = "Firefox"
+binary = "firefox"
+source = "official"
+
+[filesystem]
+read_only = ["/usr", "/etc/fonts", "/etc/ssl", "/etc/mime.types"]
+read_write = []
+
+[network]
+mode = "on"
+
+[devices]
+gpu = true
+audio = true
+input = false
+
+[dbus]
+names = ["org.freedesktop.Notifications"]
+
+[limits]
+memory_mb = 4096
+pids = 1024
+cpu_percent = 100
+
+[display]
+prefer_wayland = true
+allow_x11 = false

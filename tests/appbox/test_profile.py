@@ -67,11 +67,40 @@ def test_valid_profile_loads_and_resolves(tmp_path: Path) -> None:
     assert "~" not in str(profile.filesystem.read_write[0])
 
 
-@pytest.mark.parametrize("profile_file", ["spotify.toml", "obsidian.toml"])
+# Every shipped Linux profile, discovered so a new .toml is tested automatically.
+SHIPPED_PROFILES = sorted(p.name for p in PROFILES_DIR.glob("*.toml"))
+
+
+def test_profiles_dir_is_not_empty() -> None:
+    # Guards the glob above: if the folder moved, the parametrized tests would
+    # silently pass with zero cases. At minimum the two originals must be here.
+    assert {"spotify.toml", "obsidian.toml"} <= set(SHIPPED_PROFILES)
+
+
+@pytest.mark.parametrize("profile_file", SHIPPED_PROFILES)
 def test_shipped_official_profiles_load(profile_file: str) -> None:
     profile = load_profile(PROFILES_DIR / profile_file)
     assert profile.source == "official"
     assert profile.schema_version == 1
+
+
+@pytest.mark.parametrize("profile_file", SHIPPED_PROFILES)
+def test_shipped_profiles_build_a_confined_command(
+    profile_file: str, tmp_path: Path
+) -> None:
+    """Every shipped profile must produce a real bwrap command line.
+
+    This is the cheap, lab-free guard that a profile's declared grants all map
+    to buildable bwrap flags (no allowlist-without-proxy over-grant, no unknown
+    field slipping through) before anyone detonates it on a VM.
+    """
+    from corebytes.appbox import build_bwrap_command
+
+    profile = load_profile(PROFILES_DIR / profile_file)
+    command = build_bwrap_command(profile, root=tmp_path)
+    # bwrap is always the first token, and the app's binary is what gets exec'd.
+    assert command[0].endswith("bwrap")
+    assert profile.binary in command[-1] or profile.binary in command
 
 
 def test_schema_version_mismatch_fails_closed(tmp_path: Path) -> None:

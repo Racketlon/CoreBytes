@@ -1,0 +1,37 @@
+# CoreBytes app-box profile — Steam (Linux).
+#
+# A game platform that downloads and runs third-party code, so boxing it keeps
+# that code away from the real home: the library and every game live under the
+# box home (~/.corebytes/boxes/steam). It needs the network, the GPU, audio and
+# game controllers (input). Generous limits because games are heavy; still
+# capped by the helper's cgroup, never unbounded.
+
+schema_version = 1
+name = "steam"
+display_name = "Steam"
+binary = "steam"
+source = "official"
+
+[filesystem]
+read_only = ["/usr", "/etc/fonts", "/etc/ssl"]
+read_write = []
+
+[network]
+mode = "on"
+
+[devices]
+gpu = true
+audio = true
+input = true
+
+[dbus]
+names = ["org.freedesktop.Notifications"]
+
+[limits]
+memory_mb = 8192
+pids = 1024
+cpu_percent = 100
+
+[display]
+prefer_wayland = true
+allow_x11 = true

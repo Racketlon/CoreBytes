@@ -1,0 +1,37 @@
+# CoreBytes app-box profile — VLC media player (Linux).
+#
+# A media player that also streams, so it needs the network and audio but
+# nothing of the real home. Writable state stays in the box home
+# (~/.corebytes/boxes/vlc, bound in by the backend). A media folder to play from
+# is added per install (the GUI/CLI asks for it), never hard-coded here.
+
+schema_version = 1
+name = "vlc"
+display_name = "VLC"
+binary = "vlc"
+source = "official"
+
+[filesystem]
+read_only = ["/usr", "/etc/fonts", "/etc/ssl"]
+read_write = []
+
+[network]
+mode = "on"
+
+[devices]
+gpu = true
+audio = true
+input = false
+
+[dbus]
+# A player needs notifications and MPRIS media keys, nothing broader.
+names = ["org.freedesktop.Notifications", "org.mpris.MediaPlayer2.vlc"]
+
+[limits]
+memory_mb = 2048
+pids = 512
+cpu_percent = 100
+
+[display]
+prefer_wayland = true
+allow_x11 = false

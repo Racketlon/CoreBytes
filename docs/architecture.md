@@ -207,12 +207,22 @@ bring up an isolated network, so a box fails to start (fail-closed: the app is
 never run unconfined). Such a host needs the distro's bubblewrap AppArmor profile
 installed, the restriction relaxed, or (a later phase) the privileged helper to
 set the namespaces up. The malware-detonation backend sidesteps this today by
-sharing the host network namespace (`--share-net`).
+sharing the host network namespace (`--share-net`). An **advisory preflight**
+(`preflight.py`) detects this case and prints the real cause and the fix before
+the launch, instead of leaving the user with bubblewrap's raw "Permission
+denied"; it is advisory only — it never blocks a launch, because a setup it
+cannot detect (a setuid bwrap, a bwrap AppArmor profile) may still work, and the
+containment guarantee stays with bubblewrap and the helper.
+
+**Shipped profiles.** `profiles/linux/` carries a growing set of least-privilege
+official profiles (Spotify, Obsidian, VLC, Firefox, Discord, Steam, GIMP). Each
+grants only what the app needs — e.g. GIMP and Obsidian are network-off, the
+browser keeps its whole profile inside the box home — and a test builds a real
+bwrap command from every shipped profile so an over-grant is caught before any VM.
 
 Still to come: a Landlock layer, a network-allowlist proxy, D-Bus proxy wiring,
-a userns preflight that turns the cryptic bubblewrap failure above into a clear
-message, and the GUI tab (CLI parity, invariant 6). Real isolation is
-lab-validated before any merge (§7).
+and the GUI tab (CLI parity, invariant 6). Real isolation is lab-validated before
+any merge (§7).
 
 ## Crossing data structures
 

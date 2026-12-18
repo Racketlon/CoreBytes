@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Callable
 
 from corebytes.appbox.backend_linux import build_bwrap_command, helper_limits
+from corebytes.appbox.preflight import userns_restriction_hint
 from corebytes.appbox.profile import Profile, ProfileError, load_profile
 from corebytes.appbox.registry import BoxRegistry
 from corebytes.config.constants import OFFICIAL_PROFILES_DIR, USER_PROFILES_DIR
@@ -161,6 +162,13 @@ def run_cli(argv: list[str]) -> int:
         "args", nargs="*", help="arguments passed to the app (after --)"
     )
     parsed = parser.parse_args(argv)
+
+    # Advisory only: if the host restricts unprivileged user namespaces, the box
+    # will fail closed with a cryptic bwrap error. Surface the real cause up
+    # front; never block the launch (a setup we cannot detect may still work).
+    hint = userns_restriction_hint()
+    if hint is not None:
+        print(f"corebytes run: warning: {hint}", file=sys.stderr)
 
     try:
         profile = load_profile(resolve_profile_path(parsed.profile))

@@ -1,15 +1,19 @@
 """
 Settings tab: GUI defaults, AI model, API keys, and the shared user settings.
 
-The detection/timeout tunables and the custom-monitoring list shown here are the
-GUI view of the very same ``~/.corebytes/settings.json`` and ``~/.corebytes/
-monitor/`` that ``corebytes settings`` edits (CLAUDE.md invariant 6). The CLI and
-this tab are two front doors onto one store; neither can reach a confinement knob
-because both go through the curated allowlist in ``config.settings``.
+The detection/timeout tunables and the runtime-monitor list shown here are the
+GUI view of the very same ``~/.corebytes/settings.json`` and
+``~/.corebytes/monitors/`` that ``corebytes settings`` edits (CLAUDE.md invariant
+6). The CLI and this tab are two front doors onto one store; neither can reach a
+confinement knob because both go through the curated allowlist in
+``config.settings``. Toggling a monitor off here reduces detection sensitivity,
+never what the sandbox allows.
 """
 
+import sys
 from typing import TYPE_CHECKING
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -19,6 +23,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QListWidget,
+    QListWidgetItem,
     QPushButton,
     QSpinBox,
     QVBoxLayout,
@@ -28,7 +33,6 @@ from PySide6.QtWidgets import (
 from corebytes.config import configs, settings
 from corebytes.config.configs import GUI_THEMES
 from corebytes.config.env import Env
-from corebytes.monitoring import monitor_config
 
 if TYPE_CHECKING:
     from corebytes.gui.main import Window
@@ -75,7 +79,8 @@ class SettingsTab(QWidget):
 
         # Detection & timeout tunables - the GUI view of `corebytes settings`.
         layout.addWidget(self._build_tunables())
-        # The user's custom monitorings (~/.corebytes/monitor/), read-only here.
+        # Runtime monitors (built-ins + ~/.corebytes/monitors/ plugins), each
+        # with a global on/off checkbox.
         layout.addWidget(self._build_monitors())
 
         save = QPushButton("Save settings")
@@ -117,23 +122,52 @@ class SettingsTab(QWidget):
         return box
 
     def _build_monitors(self) -> QGroupBox:
-        """Build the read-only custom-monitoring list.
+        """Build the runtime-monitor list with a global on/off checkbox each.
 
         Returns:
-            QGroupBox: The "Custom monitorings" box with the list widget and a
-            short explanatory label.
+            QGroupBox: The "Runtime monitors" box with the checkable list widget
+            and a short explanatory label.
         """
-        box = QGroupBox("Custom monitorings")
+        box = QGroupBox("Runtime monitors")
         box_layout = QVBoxLayout(box)
         box_layout.addWidget(
             QLabel(
-                "Declarative rules from ~/.corebytes/monitor/ (data, never code). "
-                "They only add detection; they never relax the sandbox."
+                "Built-in monitors and your own plugins from "
+                "~/.corebytes/monitors/<Name>/. Tick to enable globally; a plugin "
+                "stops a run only if it declares stop(). Turning one off reduces "
+                "detection, never the sandbox's limits."
             )
         )
         self.monitors_list = QListWidget()
+        # Reentrancy guard: setCheckState during a refresh must not be mistaken
+        # for a user click and written back.
+        self._monitors_loading = False
+        self.monitors_list.itemChanged.connect(self._on_monitor_toggled)
         box_layout.addWidget(self.monitors_list)
         return box
+
+    def _on_monitor_toggled(self, item: QListWidgetItem) -> None:
+        """Persist a monitor's global on/off state when the user ticks it.
+
+        Args:
+            item (QListWidgetItem): The toggled row; its data holds the monitor
+                name, or None for a non-toggleable (error/info) row.
+
+        Returns:
+            None.
+        """
+        if self._monitors_loading:
+            return
+        name = item.data(Qt.ItemDataRole.UserRole)
+        if not name:
+            return
+        enabled = item.checkState() == Qt.CheckState.Checked
+        try:
+            settings.set_monitor(str(name), enabled)
+        except (settings.SettingsError, OSError):
+            # A write failure must not crash the tab; the next refresh re-reads
+            # the true stored state (fail closed, invariant 8).
+            self.refresh_monitors()
 
     def load_tunables(self) -> None:
         """Fill the tunable controls from the stored settings (or defaults).
@@ -172,26 +206,73 @@ class SettingsTab(QWidget):
                 errors.append(str(exc))
         return errors
 
-    def refresh_monitors(self) -> None:
-        """Repopulate the custom-monitoring list from ~/.corebytes/monitor/.
+    def _add_monitor_row(self, name: str, label: str, *, toggleable: bool) -> None:
+        """Add one monitor row to the list, checkable or informational.
 
-        Never raises: a broken monitor folder shows as an empty/annotated list,
-        never an exception during construction.
+        Args:
+            name (str): The monitor id to persist on toggle (ignored when the row
+                is not toggleable).
+            label (str): The text to show.
+            toggleable (bool): True for a real monitor the user may enable/disable;
+                False for an info/error line.
+
+        Returns:
+            None.
         """
-        self.monitors_list.clear()
-        try:
-            monitors = monitor_config.load_custom_monitors()
-            errors = monitor_config.load_errors()
-        except Exception:
-            return
-        if not monitors and not errors:
-            self.monitors_list.addItem("(no custom monitorings)")
-            return
-        for mon in monitors:
-            state = "on " if mon.enabled else "off"
-            self.monitors_list.addItem(
-                f"[{state}] {mon.name} ({mon.platform}, {','.join(mon.intents)})"
-                f" - {mon.reason}"
+        item = QListWidgetItem(label)
+        if toggleable:
+            item.setData(Qt.ItemDataRole.UserRole, name)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            checked = settings.monitor_enabled(name)
+            item.setCheckState(
+                Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
             )
-        for path, message in errors:
-            self.monitors_list.addItem(f"[INVALID] {path.name}: {message}")
+        else:
+            item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
+        self.monitors_list.addItem(item)
+
+    def refresh_monitors(self) -> None:
+        """Repopulate the runtime-monitor list (built-ins + plugins + errors).
+
+        Never raises: a broken monitor folder shows as an annotated, read-only
+        row, never an exception during construction. The reentrancy guard keeps
+        the programmatic check-state writes here from being saved back.
+        """
+        self._monitors_loading = True
+        try:
+            self.monitors_list.clear()
+            platform = {"linux": "linux", "win32": "windows", "darwin": "macos"}.get(
+                sys.platform
+            )
+            try:
+                from corebytes.monitoring.registry import detectors_for_platform
+
+                builtins = (
+                    [type(d).__name__ for d in detectors_for_platform(platform)]
+                    if platform
+                    else []
+                )
+            except Exception:
+                builtins = []
+            for name in builtins:
+                self._add_monitor_row(name, f"{name}  (built-in)", toggleable=True)
+            try:
+                from corebytes.monitoring.plugins import load_errors, load_plugins
+
+                plugins = load_plugins()
+                errors = load_errors()
+            except Exception:
+                plugins, errors = [], []
+            for mon in plugins:
+                authority = "can stop" if mon.stops else "annotate-only"
+                self._add_monitor_row(
+                    mon.name, f"{mon.name}  (plugin, {authority})", toggleable=True
+                )
+            for folder, message in errors:
+                self._add_monitor_row(
+                    folder, f"[INVALID] {folder}: {message}", toggleable=False
+                )
+            if not builtins and not plugins and not errors:
+                self._add_monitor_row("", "(no monitors found)", toggleable=False)
+        finally:
+            self._monitors_loading = False

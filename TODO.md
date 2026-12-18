@@ -377,17 +377,22 @@ Goal: let the user tune detection and choose which monitorings run, from one
       HA timeout, perf knobs), applied at config load, fail-closed on anything
       invalid; confinement knobs (human gate, seccomp, policy) are never settable
 - [x] `corebytes settings` CLI view (list/get/set/reset/reset-all/path)
-- [x] `~/.corebytes/monitor/` custom **declarative** monitorings
-      (`monitoring/monitor_config.py`): validated, bounded TOML rows (data, never
-      code — §9) appended *additively* to the signal tables (can only add
-      detection, never hide a verdict), with per-file `enabled`; fail-closed on a
-      bad file; `corebytes settings monitors` lists them and flags invalid ones
-- [ ] Enable/disable the *built-in* monitorings/stages (OSINT, dynamic, signals,
-      honeypot) from the monitor config — verdict-adjacent, needs careful design
+- [x] `~/.corebytes/monitors/<Name>/` user **Monitor plugins**
+      (`monitoring/plugins.py`): auto-load a `Monitor` subclass written by the
+      user (their own local code, run in-process, fail-closed on a bad folder).
+      The registry runs it alongside the built-ins; a plugin is annotate-only
+      (non-evidence `[sandbox] note:` hint) unless it declares a `stop()` method,
+      which opts it into the kill path + trusted evidence. Replaced the first-cut
+      declarative-TOML approach (redundant with policies/profiles).
+- [x] Per-instance + global monitor **selection** (`settings.monitors`): every
+      monitor (built-ins by class name, plugins by name) toggled on/off, default
+      enabled, resolved per-instance → global → default; `handler_for_platform`
+      filters by it. CLI `settings monitors` / `monitor-enable` / `monitor-disable
+      [--instance]`.
 - [x] GUI Settings tab mirrors the shared settings: a bounded control per
-      allowlisted tunable (reads/writes the same ~/.corebytes/settings.json the
-      CLI does) + a read-only custom-monitoring list (invariant 6). Still to add:
-      in-GUI enable/disable of monitorings (pairs with the built-in toggle above)
+      allowlisted tunable + a **checkable** runtime-monitor list (built-ins +
+      plugins, global enable/disable), reading/writing the same
+      ~/.corebytes/settings.json the CLI does (invariant 6).
 - [ ] Windows app-box backend (Sandboxie-Plus box + Job Object + WFP + a SYSTEM
       named-pipe helper; investigate AppContainer + mitigation policies) *needs
       go-ahead on scope*

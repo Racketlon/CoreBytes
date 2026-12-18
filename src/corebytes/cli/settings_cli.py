@@ -15,6 +15,9 @@ Usage::
     corebytes settings reset <id>
     corebytes settings reset-all
     corebytes settings path                # print the settings file location
+    corebytes settings monitors            # list runtime monitors + their state
+    corebytes settings monitor-enable <name>  [--instance <id>]
+    corebytes settings monitor-disable <name> [--instance <id>]
 
 Kept dependency-light (plain stdout, no rich) so the thin entry dispatcher can
 reach it without pulling in the analysis stack.
@@ -149,33 +152,109 @@ def _reset(setting_id: str) -> int:
     return 0
 
 
-def _monitors() -> int:
-    """List the user's custom monitorings and any that failed to load.
+def _host_platform() -> str | None:
+    """Map the running host to a monitoring platform folder name.
 
     Returns:
-        int: 0 if every file is valid, 1 if any custom monitor file is invalid
-        (so a script can tell the config is broken).
+        str | None: ``"linux"``, ``"windows"`` or ``"macos"``; None if the host
+        maps to no built-in monitoring platform.
     """
-    from corebytes.config.constants import MONITOR_DIR
-    from corebytes.monitoring import monitor_config
+    return {"linux": "linux", "win32": "windows", "darwin": "macos"}.get(sys.platform)
 
-    monitors = monitor_config.load_custom_monitors()
-    errors = monitor_config.load_errors()
 
-    print(f"custom monitor folder: {MONITOR_DIR}")
-    if not monitors and not errors:
-        print(
-            "  (no custom monitorings; drop a <name>.toml here - see "
-            "docs/monitoring to extend detection)"
+def _builtin_names() -> list[str]:
+    """The built-in monitor class names for the host platform, in run order.
+
+    Returns:
+        list[str]: Class names (e.g. ``["SignalMonitor", "HoneypotMonitor"]``);
+        empty if the host has no built-in monitoring platform.
+    """
+    platform = _host_platform()
+    if platform is None:
+        return []
+    try:
+        from corebytes.monitoring.registry import detectors_for_platform
+
+        return [type(d).__name__ for d in detectors_for_platform(platform)]
+    except Exception:  # fail closed: list no built-ins rather than crash
+        return []
+
+
+def _monitors(instance: str | None = None) -> int:
+    """List every runtime monitor and whether it is enabled for this host.
+
+    Shows the built-in monitors (user-toggleable but on by default) and the
+    user's own plugins from ``~/.corebytes/monitors/<Name>/``, each with its
+    effective enabled/disabled state, a plugin's stop authority, and any plugin
+    folder that failed to load.
+
+    Args:
+        instance (str | None): An instance id to resolve per-instance choices
+            for, or None for the global view.
+
+    Returns:
+        int: 0 if every plugin folder loaded, 1 if any failed (so a script can
+        tell a plugin is broken).
+    """
+    from corebytes.config.constants import MONITORS_DIR
+    from corebytes.monitoring.plugins import load_errors, load_plugins
+
+    def _state(name: str) -> str:
+        return (
+            "enabled " if settings_mod.monitor_enabled(name, instance) else "disabled"
         )
-    for mon in monitors:
-        state = "enabled " if mon.enabled else "disabled"
-        intents = ",".join(mon.intents)
-        print(f"  [{state}] {mon.name}  ({mon.platform}, {intents})")
-        print(f"            {mon.reason}")
-    for path, message in errors:
-        print(f"  [INVALID] {path.name}: {message}")
+
+    print("built-in monitors:")
+    builtins = _builtin_names()
+    if not builtins:
+        print("  (none for this host)")
+    for name in builtins:
+        print(f"  [{_state(name)}] {name}")
+
+    print(f"\nplugin monitors ({MONITORS_DIR}):")
+    plugins = load_plugins()
+    errors = load_errors()
+    if not plugins and not errors:
+        print(
+            "  (none; create ~/.corebytes/monitors/<Name>/ with a Python module\n"
+            "   defining a monitoring.base.Monitor subclass - see docs/monitoring)"
+        )
+    for mon in plugins:
+        authority = "can stop" if mon.stops else "annotate-only"
+        print(f"  [{_state(mon.name)}] {mon.name}  ({authority})")
+    for folder, message in errors:
+        print(f"  [INVALID] {folder}: {message}")
+    if instance is not None:
+        print(f"\n(resolved for instance '{instance}')")
+    print(
+        "\nToggle with 'corebytes settings monitor-enable|monitor-disable "
+        "<name> [--instance <id>]'."
+    )
     return 1 if errors else 0
+
+
+def _set_monitor(name: str, enabled: bool, instance: str | None) -> int:
+    """Enable or disable one monitor, globally or for one instance.
+
+    Args:
+        name (str): The monitor id (built-in class name or plugin name).
+        enabled (bool): Whether it should run.
+        instance (str | None): The instance scope, or None for global.
+
+    Returns:
+        int: 0 on success, 1 on an invalid name or a write error.
+    """
+    try:
+        settings_mod.set_monitor(name, enabled, instance)
+    except settings_mod.SettingsError as exc:
+        print(f"corebytes settings: {exc}", file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(f"corebytes settings: could not save: {exc}", file=sys.stderr)
+        return 1
+    scope = f" for instance '{instance}'" if instance else ""
+    print(f"{name} {'enabled' if enabled else 'disabled'}{scope}")
+    return 0
 
 
 def _reset_all() -> int:
@@ -207,9 +286,18 @@ def run_cli(argv: list[str]) -> int:
     sub.add_parser("list", help="list every setting and its value")
     sub.add_parser("path", help="print the settings file location")
     sub.add_parser("reset-all", help="reset every setting to its default")
-    sub.add_parser(
-        "monitors", help="list the user's custom monitorings and any config errors"
+    p_monitors = sub.add_parser(
+        "monitors", help="list runtime monitors (built-in + plugins) and their state"
     )
+    p_monitors.add_argument(
+        "--instance", default=None, help="resolve per-instance choices for this id"
+    )
+    p_mon_on = sub.add_parser("monitor-enable", help="enable one monitor")
+    p_mon_on.add_argument("name")
+    p_mon_on.add_argument("--instance", default=None, help="scope to one instance id")
+    p_mon_off = sub.add_parser("monitor-disable", help="disable one monitor")
+    p_mon_off.add_argument("name")
+    p_mon_off.add_argument("--instance", default=None, help="scope to one instance id")
     p_get = sub.add_parser("get", help="print one setting's value")
     p_get.add_argument("id")
     p_set = sub.add_parser("set", help="change one setting")
@@ -235,7 +323,11 @@ def run_cli(argv: list[str]) -> int:
     if command == "reset-all":
         return _reset_all()
     if command == "monitors":
-        return _monitors()
+        return _monitors(parsed.instance)
+    if command == "monitor-enable":
+        return _set_monitor(parsed.name, True, parsed.instance)
+    if command == "monitor-disable":
+        return _set_monitor(parsed.name, False, parsed.instance)
     # argparse covers the rest; defensive default.
     parser.print_help()
     return 1

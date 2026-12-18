@@ -118,15 +118,19 @@ SETTINGS_PATH = Path(
     )
 )
 
-# Extensible monitor configuration (Phase 4). A folder the user can drop custom,
-# declarative monitor definitions into (data, never code - CLAUDE.md §9), and
-# where the enabled/disabled state of monitorings is kept. Read at startup;
-# contents are validated and bounded like any untrusted input. Overridable for
-# tests.
-MONITOR_DIR = Path(
+# Extensible monitor plugins (Phase 4). A folder the user can drop their OWN
+# runtime Monitor plugins into: one subfolder per monitor,
+# ``~/.corebytes/monitors/<Name>/`` containing a Python module that defines a
+# ``monitoring.base.Monitor`` subclass. CoreBytes auto-loads each at analysis
+# start (see ``monitoring/plugins.py``). These are the user's own local code
+# (like a policy or profile they authored), run in-process - NOT downloaded data
+# and never a sample's bytes. Loading is fail-closed: a plugin that cannot import
+# or instantiate is skipped (the error is surfaced to the CLI/GUI), never
+# crashing analysis. Overridable for tests.
+MONITORS_DIR = Path(
     os.environ.get(
-        "CORE_BYTES_MONITOR_DIR",
-        Path.home() / ".corebytes" / "monitor",
+        "CORE_BYTES_MONITORS_DIR",
+        Path.home() / ".corebytes" / "monitors",
     )
 )
 

@@ -409,3 +409,200 @@ def apply_user_overrides(namespace: dict[str, Any]) -> dict[str, Any]:
         namespace[spec.config_key] = value
         applied[spec.id] = value
     return applied
+
+
+# ---------------------------------------------------------------------------
+# Per-instance and global runtime-monitor selection.
+#
+# Separate from the scalar REGISTRY above because it is a different shape: not a
+# single tunable value but a set of on/off choices keyed by monitor name, with a
+# global default and optional per-instance overrides. Stored under the top-level
+# ``"monitors"`` key of the same settings.json so the CLI and GUI stay one view
+# (invariant 6):
+#
+#     "monitors": {
+#         "global":    {"SnortMonitor": false},
+#         "instances": {"<instance-id>": {"SnortMonitor": true}}
+#     }
+#
+# Security posture:
+#   * This selects which *observers* run; it never touches confinement. Turning a
+#     monitor off reduces detection sensitivity (like lowering an entropy
+#     threshold), never what the sandbox allows (invariant 1).
+#   * Default is ENABLED. A monitor is off only when the user explicitly set it
+#     false, so a malformed or missing section can never silently hide a monitor -
+#     the direction that fails safe for detection is "on" (invariant 8).
+#   * A disabled monitor is reported as disabled by the CLI/GUI, never dropped
+#     silently, so the user always knows what was and was not watching.
+# ---------------------------------------------------------------------------
+
+_MONITORS_KEY = "monitors"
+_GLOBAL_KEY = "global"
+_INSTANCES_KEY = "instances"
+# A monitor name is a built-in class name ("SignalMonitor"), a plugin folder name
+# ("SnortMonitor"), or "folder:ClassName" when one folder defines several. Bound
+# and restrict so a crafted settings file cannot produce an unreadable key.
+_MONITOR_NAME_MAX_LEN = 96
+
+
+def _valid_monitor_name(name: str) -> bool:
+    """Whether a string is an acceptable monitor id for the selection map.
+
+    Args:
+        name (str): The candidate monitor name.
+
+    Returns:
+        bool: True if 1..96 ascii letters, digits, ``-``, ``_`` or ``:``.
+    """
+    if not name or len(name) > _MONITOR_NAME_MAX_LEN:
+        return False
+    return all(c.isascii() and (c.isalnum() or c in "-_:") for c in name)
+
+
+def _monitor_section() -> dict[str, Any]:
+    """Return the ``monitors`` mapping from settings, failing closed to empty.
+
+    Returns:
+        dict[str, Any]: The parsed ``monitors`` object, or ``{}`` when it is
+        absent or not a JSON object.
+    """
+    section = load_raw().get(_MONITORS_KEY)
+    return section if isinstance(section, dict) else {}
+
+
+def _scope_map(section: dict[str, Any], key: str) -> dict[str, Any]:
+    """Return a sub-mapping of the monitors section, failing closed to empty.
+
+    Args:
+        section (dict[str, Any]): The ``monitors`` section.
+        key (str): ``"global"`` or an entry under ``"instances"``.
+
+    Returns:
+        dict[str, Any]: The sub-mapping, or ``{}`` if missing or not an object.
+    """
+    value = section.get(key)
+    return value if isinstance(value, dict) else {}
+
+
+def monitor_enabled(name: str, instance: str | None = None) -> bool:
+    """Resolve whether a monitor is active, for a global or per-instance run.
+
+    Resolution order, first match wins: the per-instance override (when an
+    instance id is given and names this monitor), then the global override, then
+    the default of enabled. Only an explicit ``false`` disables a monitor.
+
+    Args:
+        name (str): The monitor id (built-in class name or plugin name).
+        instance (str | None): The instance id of this run, or None for a plain
+            one-shot detonation (which consults only the global scope).
+
+    Returns:
+        bool: True if the monitor should run for this run.
+    """
+    section = _monitor_section()
+    if instance is not None:
+        per_instance = _scope_map(section, _INSTANCES_KEY).get(instance)
+        if isinstance(per_instance, dict) and isinstance(per_instance.get(name), bool):
+            return per_instance[name]
+    global_map = _scope_map(section, _GLOBAL_KEY)
+    if isinstance(global_map.get(name), bool):
+        return global_map[name]
+    return True  # default: a present monitor runs unless explicitly disabled
+
+
+def set_monitor(name: str, enabled: bool, instance: str | None = None) -> None:
+    """Persist an on/off choice for a monitor, globally or for one instance.
+
+    Args:
+        name (str): The monitor id (validated).
+        enabled (bool): Whether the monitor should run.
+        instance (str | None): The instance id to scope the choice to, or None to
+            set the global default.
+
+    Returns:
+        None.
+
+    Raises:
+        SettingsError: The monitor name is not a valid id.
+        OSError: The settings file could not be written.
+    """
+    if not _valid_monitor_name(name):
+        raise SettingsError(f"invalid monitor name '{name}'")
+    data = load_raw()
+    section = data.get(_MONITORS_KEY)
+    if not isinstance(section, dict):
+        section = {}
+    if instance is None:
+        scope = section.get(_GLOBAL_KEY)
+        if not isinstance(scope, dict):
+            scope = {}
+        scope[name] = bool(enabled)
+        section[_GLOBAL_KEY] = scope
+    else:
+        instances = section.get(_INSTANCES_KEY)
+        if not isinstance(instances, dict):
+            instances = {}
+        scope = instances.get(instance)
+        if not isinstance(scope, dict):
+            scope = {}
+        scope[name] = bool(enabled)
+        instances[instance] = scope
+        section[_INSTANCES_KEY] = instances
+    data[_MONITORS_KEY] = section
+    save_raw(data)
+
+
+def reset_monitor(name: str, instance: str | None = None) -> None:
+    """Remove an on/off choice for a monitor, restoring the default (enabled).
+
+    Args:
+        name (str): The monitor id to clear.
+        instance (str | None): The instance scope to clear it from, or None for
+            the global scope.
+
+    Returns:
+        None.
+
+    Raises:
+        OSError: The settings file could not be written.
+    """
+    data = load_raw()
+    section = data.get(_MONITORS_KEY)
+    if not isinstance(section, dict):
+        return
+    scope_key = _GLOBAL_KEY if instance is None else instance
+    container = (
+        section
+        if instance is None
+        else (
+            section.get(_INSTANCES_KEY)
+            if isinstance(section.get(_INSTANCES_KEY), dict)
+            else {}
+        )
+    )
+    scope = container.get(scope_key)
+    if isinstance(scope, dict) and scope.pop(name, None) is not None:
+        save_raw(data)
+
+
+def monitor_overrides(instance: str | None = None) -> dict[str, bool]:
+    """Return the explicit on/off overrides in effect, for a listing.
+
+    Args:
+        instance (str | None): An instance id to merge over the global scope, or
+            None for just the global scope.
+
+    Returns:
+        dict[str, bool]: ``{name: enabled}`` of the explicit choices (per-instance
+        over global). Monitors with no explicit choice are absent (they default to
+        enabled).
+    """
+    section = _monitor_section()
+    merged: dict[str, bool] = {
+        k: v for k, v in _scope_map(section, _GLOBAL_KEY).items() if isinstance(v, bool)
+    }
+    if instance is not None:
+        for k, v in _scope_map(section, _INSTANCES_KEY).get(instance, {}).items():
+            if isinstance(v, bool):
+                merged[k] = v
+    return merged

@@ -84,19 +84,11 @@ def _table_for_platform(
         if len(row) > 2 and "always" not in row[2] and intent not in row[2]:
             continue
         rows.append((row[0], row[1]))
-    # Append the user's custom declarative monitors from ~/.corebytes/monitor/
-    # (Phase 4). They are additive: a custom row can only make the monitor flag
-    # more, never suppress a built-in finding. Loading is fail-closed - if the
-    # monitor config cannot be read, the built-in rows still run (invariant 8).
-    # Imported here (not at module top) so the monitoring core has no hard
-    # dependency on the optional config folder.
-    try:
-        from corebytes.monitoring.monitor_config import custom_signal_rows
-
-        rows.extend(custom_signal_rows(platform, intent))
-    except Exception:
-        # A broken custom-monitor layer must never take down the built-in monitor.
-        pass
+    # The built-in signal table is the only source of SignalMonitor rows. A user
+    # who wants to add their own runtime detection writes a Python Monitor plugin
+    # under ~/.corebytes/monitors/<Name>/ (see monitoring.plugins); the registry
+    # loads it as its own monitor, so the built-in table stays a fixed, trusted
+    # baseline that user code never edits.
     return rows
 
 

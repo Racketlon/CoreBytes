@@ -78,6 +78,13 @@ class SandboxLaunchError(RuntimeError):
 # the sandbox's own marker is an impersonation attempt.
 KILL_MARKER = "[sandbox] signal:"
 
+# The second trusted line shape: a non-evidence hint from an annotate-only
+# monitor plugin, appended by the sandbox after sanitization. Like the kill
+# marker it must not be forgeable, so a sample-printed "[sandbox] note:" line is
+# stripped before the sandbox adds the real ones. The verdict layer never reads
+# this shape (only KILL_MARKER), so a note never moves a verdict (invariant 5).
+NOTE_MARKER = "[sandbox] note:"
+
 
 # Control characters a sample must never be able to send to the analyst's
 # terminal. ESC (0x1b) begins ANSI escape sequences that can move the cursor,
@@ -113,33 +120,33 @@ def strip_control_codes(output: str) -> str:
 
 def strip_kill_markers(output: str) -> str:
     """
-    Remove every kill-marker line from sample-controlled output.
+    Remove every runtime-marker line from sample-controlled output.
 
-    The sandbox appends the real kill reason to the captured output, and
-    the verdict layer plus the background metadata derive their findings
-    from exactly that line shape. A sample that prints its own
-    "[sandbox] signal: ... did nothing wrong" line would otherwise
-    impersonate the trusted runtime and overwrite the true reason with a
-    claim the sample invented (both boxes append the real marker AFTER
-    the captured output, so only the sandbox's own line survives this).
+    The sandbox appends the real kill reason (``[sandbox] signal:``) and any
+    monitor hints (``[sandbox] note:``) to the captured output, and the verdict
+    layer plus the background metadata derive their findings from exactly those
+    line shapes. A sample that prints its own ``[sandbox] signal: ... did nothing
+    wrong`` (or a forged ``[sandbox] note:``) line would otherwise impersonate the
+    trusted runtime and overwrite the true reasons with claims the sample invented
+    (both boxes append the real markers AFTER the captured output, so only the
+    sandbox's own lines survive this).
 
     Args:
-        output (str): The captured output, before the real marker is
+        output (str): The captured output, before the real markers are
             appended.
 
     Returns:
-        str: The output with every kill-marker line stripped; unchanged
+        str: The output with every runtime-marker line stripped; unchanged
             text (byte for byte) when no marker line is present.
 
     """
-    if not any(line.lstrip().startswith(KILL_MARKER) for line in output.splitlines()):
+    markers = (KILL_MARKER, NOTE_MARKER)
+    if not any(line.lstrip().startswith(markers) for line in output.splitlines()):
         # Fast path: the common case (no impersonation attempt) must
         # not reflow the sample's bytes - splitlines/join would drop
         # the trailing newline and \r\n spellings.
         return output
     kept = [
-        line
-        for line in output.splitlines()
-        if not line.lstrip().startswith(KILL_MARKER)
+        line for line in output.splitlines() if not line.lstrip().startswith(markers)
     ]
     return "\n".join(kept)

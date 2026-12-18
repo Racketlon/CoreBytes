@@ -128,44 +128,75 @@ verdict by reading exactly those markers. No verdict-side mapping table
 exists anymore — a fresh detector reason is user-visible verbatim — so
 keep reasons in plain user language, never signal or regex jargon.
 
-## Custom monitorings (`~/.corebytes/monitor/`, Phase 4)
+## Monitor plugins (`~/.corebytes/monitors/<Name>/`, Phase 4)
 
-Users can extend what the runtime signal monitor flags without touching the
-code, by dropping declarative monitor files into `~/.corebytes/monitor/`. Each
-file is **data, never code** (CLAUDE.md §9): a regex over the sample's recorded
-event stream plus the plain-language reason to show — the same shape as a
-built-in row in `configs.<OS>_SANDBOX_SYSCALLS`. `monitoring/monitor_config.py`
-loads, validates and appends them; CoreBytes never imports or runs anything from
-the folder.
+A runtime monitor is a `Monitor` subclass (`monitoring/base.py`): it takes a
+text tail and returns a finding or `None`, holding no process handle and no kill
+authority. That is exactly what lets a new detector — a Snort traffic reader, an
+ETW tail — join without touching the sandbox. Users extend detection by writing
+their own such class and dropping it into `~/.corebytes/monitors/<Name>/`;
+`monitoring/plugins.py` auto-loads it at analysis start and the registry runs it
+alongside the built-in Signal and Honeypot monitors.
 
-A monitor file (`~/.corebytes/monitor/<name>.toml`):
+A plugin is one folder per monitor, containing a Python module (`__init__.py`,
+`monitor.py`, or a single `.py` file) that defines a `Monitor` subclass with a
+zero-argument constructor:
 
-```toml
-name = "watch-evil-host"        # lowercase ascii / digits / - / _
-platform = "linux"              # linux | windows
-intents = ["detonate"]          # subset of always | detonate | app | browser
-pattern = 'connect\(.+1\.2\.3\.4'   # regex over the recorded syscall/event line
-reason = "connected to the known-bad host 1.2.3.4"
-enabled = true                  # set false to keep the rule but switch it off
+```python
+# ~/.corebytes/monitors/SnortMonitor/monitor.py
+from corebytes.monitoring.base import Monitor, MonitorFinding
+
+
+class SnortMonitor(Monitor):
+    # Optional: restrict to platforms; absent means every platform.
+    platforms = ("linux",)
+
+    def scan(self, tail: str) -> MonitorFinding | None:
+        # Inspect the trusted trace/alert stream and report in plain language.
+        if "ET MALWARE" in tail:
+            return MonitorFinding(reason="Snort flagged malware traffic",
+                                  matched="ET MALWARE")
+        return None
+
+    # Declaring stop() opts this monitor into STOP authority (see below).
+    def stop(self) -> bool:
+        return True
 ```
 
-Guarantees that make this safe to expose:
+**Trust model.** A plugin is the user's *own* local code — the same trust level
+as a policy or profile they wrote — and is imported and run in-process. It is
+never loaded from an analysed file, a sample's bytes, or the network (official,
+*shared* packs will be signed before they are trusted this way; CLAUDE.md §9).
+It is loaded from a dedicated module id without touching `sys.path`, so it cannot
+shadow a stdlib or CoreBytes module.
 
-- **Additive only.** Custom rows are *appended* to the built-in table, so they
-  can make the monitor flag *more*, never suppress a built-in finding or make a
-  malicious sample look clean. A disabled rule simply removes the user's own
-  added signal.
-- **The user's own config, not a sample.** The files are read at analysis start
-  (like a policy or profile), and a row still only matches the *recorded* event
-  stream — a trusted tracer marker — so it watches what the sample executed, not
-  what it printed (invariant 3).
-- **Validated, bounded, fail-closed.** Every field is checked and the regex must
-  compile; an invalid or unparseable file is skipped and never breaks analysis
-  (invariant 8). `corebytes settings monitors` lists the active monitorings and
-  shows exactly which files are invalid and why.
-- **Never a confinement knob.** A custom monitor adds an *observation*; it cannot
-  change the sandbox policy, the seccomp set, or any limit — those are not
-  expressible here (invariant 1).
+**Stop vs. annotate authority.** By default a plugin is *annotate-only*: its
+finding is shown to the analyst as a non-evidence `[sandbox] note:` hint and
+**never** stops the run or moves the verdict (invariant 5). A plugin that should
+be allowed to *stop* a detonation must say so explicitly by defining a `stop()`
+method on its class; only then do its findings join the kill path and count as
+trusted runtime evidence, exactly like a built-in. The `[sandbox] note:` lines
+are appended by the sandbox after the sample-controlled output is sanitized, so a
+sample can neither forge one nor turn one into evidence.
 
-List them with `corebytes settings monitors`; the GUI Settings tab shows the
-same (invariant 6).
+**Selection — global and per-instance.** Each monitor (built-ins included, by
+class name) can be turned on or off. The default is enabled, so a missing or
+malformed settings file never silently hides a monitor; only an explicit choice
+disables one, and a disabled monitor is always reported as disabled, never
+dropped silently. Turning a monitor off reduces detection sensitivity, never what
+the sandbox allows (invariant 1).
+
+```bash
+corebytes settings monitors                       # list built-ins + plugins + state
+corebytes settings monitor-disable SnortMonitor   # off globally
+corebytes settings monitor-enable  SnortMonitor --instance box-7   # on for one instance
+```
+
+Resolution is per-instance override → global choice → default (enabled). The GUI
+Settings tab shows the same checkable list (invariant 6).
+
+**Fail-closed loading.** A plugin folder that cannot import, defines no `Monitor`
+subclass, or whose monitor cannot be constructed is skipped — the built-ins and
+every other valid plugin still run (invariant 8). `corebytes settings monitors`
+reports which folders failed and why; a plugin can never crash the analysis it is
+meant to observe.

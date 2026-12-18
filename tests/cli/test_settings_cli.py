@@ -67,23 +67,52 @@ def test_path_prints_the_file_location(
     assert str(_tmp_settings) in capsys.readouterr().out
 
 
-def test_monitors_lists_custom_and_reports_errors(
+def _make_plugins_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Create a plugins root with one good annotate-only plugin and one broken
+    folder, and point both the loader and the CLI at it.
+    """
+    from corebytes.config import constants
+    from corebytes.monitoring import plugins
+
+    root = tmp_path / "monitors"
+    good = root / "goodmon"
+    good.mkdir(parents=True)
+    (good / "monitor.py").write_text(
+        "from corebytes.monitoring.base import Monitor, MonitorFinding\n\n\n"
+        "class GoodMon(Monitor):\n"
+        "    def scan(self, tail):\n"
+        "        if 'connect' in tail:\n"
+        "            return MonitorFinding(reason='connected out', matched='connect')\n"
+        "        return None\n"
+    )
+    bad = root / "badmon"
+    bad.mkdir()
+    (bad / "monitor.py").write_text("x = 1  # no Monitor subclass here\n")
+    monkeypatch.setattr(plugins, "MONITORS_DIR", root)
+    monkeypatch.setattr(constants, "MONITORS_DIR", root)
+    return root
+
+
+def test_monitors_lists_plugins_and_reports_errors(
     capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from corebytes.monitoring import monitor_config as mc
+    _make_plugins_dir(tmp_path, monkeypatch)
 
-    mon_dir = tmp_path / "monitor"
-    mon_dir.mkdir()
-    (mon_dir / "good.toml").write_text(
-        'name = "watch-x"\nplatform = "linux"\nintents = ["detonate"]\n'
-        'pattern = "connect"\nreason = "connected out"\nenabled = true\n'
-    )
-    (mon_dir / "bad.toml").write_text('name = "nope"\nplatform = "bsd"\n')
-    monkeypatch.setattr(mc, "MONITOR_DIR", mon_dir)
-
-    # A broken file makes the command report non-zero so a script sees it.
+    # A broken folder makes the command report non-zero so a script sees it.
     assert settings_cli.run_cli(["monitors"]) == 1
     out = capsys.readouterr().out
-    assert "watch-x" in out
-    assert "enabled" in out
-    assert "INVALID" in out and "bad.toml" in out
+    assert "goodmon" in out
+    # No stop() on the plugin => it is annotate-only.
+    assert "annotate-only" in out
+    assert "INVALID" in out and "badmon" in out
+
+
+def test_monitor_disable_then_enable_persists(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _make_plugins_dir(tmp_path, monkeypatch)
+
+    assert settings_cli.run_cli(["monitor-disable", "goodmon"]) == 0
+    assert s.monitor_enabled("goodmon") is False
+    assert settings_cli.run_cli(["monitor-enable", "goodmon"]) == 0
+    assert s.monitor_enabled("goodmon") is True

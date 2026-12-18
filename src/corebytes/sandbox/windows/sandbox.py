@@ -495,6 +495,17 @@ class WindowsSandbox:
                     "\n[sandbox] signal: sample still running at the policy "
                     "timeout; verdict is inconclusive\n"
                 )
+            # Annotate-only plugin monitors observe the same trusted Sysmon trace
+            # but never stop the run; their findings become non-evidence
+            # "[sandbox] note:" hints, appended AFTER the sample-controlled bytes
+            # were sanitized (so a sample cannot forge one) and ignored by the
+            # verdict layer, exactly as on Linux (invariant 5). No-op without an
+            # annotating monitor.
+            notes = getattr(self.monitor, "notes", None)
+            if callable(notes):
+                note_tail = _safe_decode(b"".join(trace_chunks))
+                for note in notes(note_tail):
+                    raw_output += f"\n[sandbox] note: {note.reason}\n"
             output_chunks.append(raw_output.encode("utf-8", errors="replace"))
 
             if launch_failed:

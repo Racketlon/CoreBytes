@@ -537,6 +537,24 @@ class LinuxSandbox:
                 except OSError:
                     pass
 
+        # Annotate-only plugin monitors (user plugins without stop authority)
+        # observe the same trusted trace but never stop the run. Their findings
+        # are appended as non-evidence "[sandbox] note:" hints AFTER every
+        # sample-controlled byte was sanitized (strip_kill_markers above removed
+        # any marker a sample printed), so a sample can neither forge a note nor,
+        # because the verdict layer reads only "[sandbox] signal:", turn one into
+        # evidence (invariant 5). notes() is a no-op when no annotating monitor
+        # is configured.
+        notes = getattr(self.monitor, "notes", None)
+        if callable(notes):
+            note_tail = (
+                b"".join(trace_chunks).decode("utf-8", errors="replace")
+                if trace_chunks
+                else ""
+            )
+            for note in notes(note_tail):
+                output += f"\n[sandbox] note: {note.reason}\n"
+
         duration = time.monotonic() - start
 
         if (

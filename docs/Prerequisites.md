@@ -4,23 +4,29 @@ Install these once and CoreBytes runs end to end on a Linux machine.
 Everything is free/open source and runs **fully local** - no malware cloud, no
 telemetry, no sample ever leaves the machine.
 
-## 1. Python 3.14 (source builds)
+## 1. Python 3.13 (source builds)
 
 The shipped Linux release bundles its own Python, so end users do not need
-this. A source checkout targets Python 3.14 (`pyproject.toml` requires
-`>=3.11`); install it from the
-[official Python website](https://www.python.org/downloads/) or from your
-distribution:
+this. A source checkout pins Python 3.13 in `.python-version` (`pyproject.toml`
+allows `>=3.11`); install it from the
+[official Python website](https://www.python.org/downloads/), from your
+distribution, or let uv fetch it with `uv python install 3.13`:
 
 ```bash
-python3.14 --version     # 3.14.x
+python3.13 --version     # 3.13.x
 ```
 
 Debian/Ubuntu example:
 
 ```bash
-sudo apt install python3.14 python3.14-venv
+sudo apt install python3.13 python3.13-venv
 ```
+
+Why 3.13 and not 3.14? The static engine depends on `yara-python`, whose newest
+release (4.5.4) only publishes wheels up to CPython 3.13. On 3.14 uv falls back
+to building it from source, which fails against OpenSSL 3.x/4.x headers (the
+bundled authenticode parser uses OpenSSL structs that are opaque there). The
+pin keeps `uv sync` on the prebuilt manylinux wheel.
 
 ## 2. uv (package manager)
 
@@ -87,16 +93,20 @@ other stage runs untouched.
 ```bash
 git clone https://github.com/Racketlon/CoreBytes.git
 cd CoreBytes
-uv venv
-uv pip install -e ".[analysis]"     # sandbox engine, analysers + CLI deps
-uv pip install pytest               # only if you want to run the test suite
+uv sync                               # pinned Python + default groups
+uv pip install pytest                 # only if you want to run the test suite
 ```
+
+`uv sync` installs the CLI, analysers and dev tools from the lockfile, so pytest
+is already there; the explicit line stays for setups that make the venv by hand.
 
 Then the CLI is just:
 
 ```bash
-corebytes --help
+uv run corebytes --help
 ```
+
+(or `corebytes --help` after `source .venv/bin/activate`).
 
 ## 7. The native engine (CoreBytes 2.0, optional)
 

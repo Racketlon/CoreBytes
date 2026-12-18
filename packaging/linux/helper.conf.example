@@ -1,0 +1,8 @@
+# CoreBytes helper configuration (installed to /etc/corebytes/helper.conf).
+#
+# The uid(s) permitted to issue privileged operations over the helper socket.
+# This is the SO_PEERCRED allowlist: the helper refuses every other caller,
+# whatever the socket's filesystem permissions are. Comma-separate several.
+#
+# The installer sets this to the desktop user's uid. Example:
+COREBYTES_ALLOW_UID=1000

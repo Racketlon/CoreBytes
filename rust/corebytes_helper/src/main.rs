@@ -120,6 +120,13 @@ mod serve {
             }
         };
 
+        // Refuse to run privileged from a binary a non-root user could swap out
+        // (fail closed before we bind or touch any state).
+        if let Err(msg) = server::ensure_trusted_binary() {
+            eprintln!("corebytes-helper --serve: untrusted binary: {msg}");
+            return ExitCode::from(2);
+        }
+
         let listener = match server::bind(&config.socket) {
             Ok(listener) => listener,
             Err(err) => {

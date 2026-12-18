@@ -15,7 +15,7 @@
 
 use std::io::{Read, Write};
 use std::net::Shutdown;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -30,6 +30,61 @@ const SOCKET_MODE: u32 = 0o660;
 
 /// How often the idle loop wakes to re-check for a connection.
 const ACCEPT_POLL: Duration = Duration::from_millis(100);
+
+/// Refuse to run privileged from a binary a non-root user could tamper with.
+///
+/// If the helper holds root (effective uid 0), a non-root-owned or
+/// group/world-writable executable - or install directory - would let an
+/// unprivileged attacker swap in their own code and have it run as root. This
+/// guard checks the running binary and its directory and fails closed
+/// (CLAUDE.md invariant 8) before the socket is ever bound. When the helper is
+/// not running as root there is no privilege to steal, so the check is skipped
+/// (this is what lets it run from a dev build under a normal user).
+///
+/// # Returns
+/// `Ok(())` if not running as root, or if the binary and its directory are
+/// root-owned and not writable by group or other.
+///
+/// # Errors
+/// A message naming the first untrusted path, or a failure to resolve the
+/// running binary's path.
+pub fn ensure_trusted_binary() -> Result<(), String> {
+    // Only meaningful when we actually hold root.
+    if crate::auth::effective_uid() != 0 {
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|err| format!("cannot resolve own path: {err}"))?;
+    check_root_owned(&exe)?;
+    if let Some(parent) = exe.parent() {
+        check_root_owned(parent)?;
+    }
+    Ok(())
+}
+
+/// Require `path` to be owned by root and not writable by group or other.
+///
+/// # Arguments
+/// * `path` - the file or directory to check.
+///
+/// # Returns
+/// `Ok(())` if root-owned and not group/world-writable.
+///
+/// # Errors
+/// A message if the metadata cannot be read, the owner is not root, or the
+/// path is writable by group or other.
+fn check_root_owned(path: &Path) -> Result<(), String> {
+    let meta =
+        std::fs::metadata(path).map_err(|err| format!("cannot stat {}: {err}", path.display()))?;
+    if meta.uid() != 0 {
+        return Err(format!("{} is not owned by root", path.display()));
+    }
+    // 0o022 = group-write | other-write. Either would let a non-root user edit
+    // the binary that then runs as root.
+    if meta.mode() & 0o022 != 0 {
+        return Err(format!("{} is writable by group or other", path.display()));
+    }
+    Ok(())
+}
 
 /// Bind the listening socket, replacing any stale socket file.
 ///
@@ -226,6 +281,22 @@ mod tests {
         let (sock, _cgroot) = one_shot(true);
         let resp = round_trip(&sock, br#"{"protocol_version":1,"op":{"type":"version"}}"#);
         assert!(resp.contains("\"kind\":\"version\""), "got {resp}");
+    }
+
+    #[test]
+    fn guard_skips_when_not_root() {
+        // The test process is not root, so the guard must pass regardless of
+        // where the test binary lives (this is what allows dev runs).
+        assert!(ensure_trusted_binary().is_ok());
+    }
+
+    #[test]
+    fn check_root_owned_rejects_a_user_owned_path() {
+        // A file we just created is owned by us, not root, so it is untrusted.
+        let dir = tempdir();
+        let file = dir.join("exe");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(check_root_owned(&file).is_err());
     }
 
     #[test]

@@ -55,3 +55,16 @@ pub fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
     }
     Ok(cred.uid)
 }
+
+/// Return the effective uid of this process.
+///
+/// Used by the trusted-binary guard to decide whether the helper actually holds
+/// root (and therefore whether a tampered binary would be dangerous).
+///
+/// # Returns
+/// The effective uid; `0` means the process is running as root.
+pub fn effective_uid() -> u32 {
+    // SAFETY: geteuid takes no arguments, dereferences nothing and cannot fail;
+    // it simply returns the caller's effective uid.
+    unsafe { libc::geteuid() }
+}

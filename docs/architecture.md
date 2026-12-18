@@ -121,6 +121,30 @@ caller check (`SO_PEERCRED` / polkit), and wiring `cli/entry.py`'s helper stub
 are a later, separately signed-off increment; only the refusing arms of the
 dispatcher change when it lands.
 
+## The daemon (Phase 2, Python)
+
+`corebytes daemon` is the **unprivileged** per-user background service
+(`corebytes/daemon/`). It polls the configured folders (default `~/Downloads`)
+for new files and runs a **static-only triage** on each, then surfaces the
+result as a desktop notification — the human still runs the full analysis and
+the sandbox detonation from the GUI or CLI. It reuses the shared services rather
+than reimplementing anything (invariant 6): the same `Engine` static stage and
+the same `cli.verdict.required_verdict` rule, called with no OSINT or dynamic
+input, so **only a trusted static scanner can flag a file** (invariant 5) and
+the daemon **never detonates (invariant 2) and never touches the network
+(invariant 10)**.
+
+The pieces: `watcher.py` (a dependency-free polling watcher that skips symlinks
+and in-progress downloads), `triage.py` (hash → cache/​size check → static stage
+→ verdict; fails closed to *needs attention*, never "clean"), `seen.py` (a small
+persistent digest set, kept separate from the analysis cache so the daemon never
+writes a partial entry into the pipeline's schema), `notify.py` (best-effort
+`notify-send`, logged otherwise) and `service.py` (the run loop, baselining the
+folders at start and shutting down cleanly on SIGTERM/SIGINT). A static-clean
+triage is reported as "no red flags", never "safe": it is a hint, not proof, so
+the notification always points back at the sandbox. The systemd user unit that
+starts the daemon, and richer scheduling, are later steps.
+
 ## Crossing data structures
 
 | Structure | Where you meet it | Note |

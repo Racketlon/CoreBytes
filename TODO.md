@@ -223,8 +223,16 @@ Goal: one executable, several modes; only a small Rust helper runs as root.
       stubs** (refuse, exit non-zero — no privileged op yet). The helper branch
       reaches its refusal before any heavy import (invariant 11). Next: give
       each stub a real implementation (below).
-- [ ] `corebytes daemon` (Python): Downloads watcher, scheduled scans, app-box
-      manager, later sync. Started by a systemd **user** unit / Windows login
+- [~] `corebytes daemon` (Python): Downloads watcher, scheduled scans, app-box
+      manager, later sync. Started by a systemd **user** unit / Windows login.
+      Landed: `corebytes/daemon/` — a polling folder watcher (`watcher.py`),
+      static-only triage reusing the shared `Engine` + `cli.verdict` rule
+      (`triage.py`; no detonation, no network — invariants 2, 10), a persistent
+      seen-set decoupled from the analysis cache (`seen.py`), best-effort
+      desktop notification (`notify.py`) and the run loop with clean SIGTERM/
+      SIGINT shutdown (`service.py`). `cli/entry.py`'s daemon stub now launches
+      it. Tests in `tests/daemon/`. **Next:** richer scheduled scans, the
+      systemd user unit (install step), app-box manager (Phase 3), sync (P5).
 - [~] `corebytes helper` (Rust, `corebytes_helper`): fixed list of typed
       operations only (CLAUDE.md invariant 11); dispatched at the very top of
       the entry point before PySide6 or other heavy imports.

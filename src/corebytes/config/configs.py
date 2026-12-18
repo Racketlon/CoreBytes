@@ -444,6 +444,36 @@ IOC_CMD_PATTERNS_WINDOWS = [
 # Analysis cache defaults.
 CACHE_DEFAULT_PATH = Path.home() / ".corebytes" / "analysis-cache.json"
 
+# --- Daemon (per-user background service) ------------------------------------
+# The daemon (``corebytes daemon``) watches these folders for new downloads and
+# runs a *static-only* triage on each, then notifies the user. It never
+# detonates (invariant 2) and never reaches the network (invariant 10): the
+# human still runs the full analysis / detonation from the GUI or CLI. The
+# daemon only reads the watched folders and never writes into them.
+DAEMON_WATCH_FOLDERS: tuple[Path, ...] = (Path.home() / "Downloads",)
+# How often (seconds) the daemon polls the watched folders. Polling keeps the
+# daemon dependency-free and cross-platform; a new or changed file is picked up
+# within this interval. Clamped to a sane floor at load time.
+DAEMON_POLL_INTERVAL_SECONDS: float = 5.0
+# Filename suffixes that mark an in-progress download; the daemon skips a file
+# with one of these until the browser renames the finished file, so a partial
+# download is never triaged.
+DAEMON_SKIP_SUFFIXES: tuple[str, ...] = (
+    ".part",
+    ".crdownload",
+    ".download",
+    ".tmp",
+)
+# Largest file (bytes) the daemon triages inline. Above this it notes the file
+# and leaves it for an explicit, user-driven analysis, bounding the work a huge
+# dropped file can cause in a background service.
+DAEMON_MAX_TRIAGE_BYTES: int = 256 * 1024 * 1024
+# Where the daemon records the digests it has already triaged, so a restart does
+# not re-notify about files already seen. This is the daemon's own small state;
+# it is deliberately separate from the analysis cache so the daemon never writes
+# a partial entry into the shared cache schema.
+DAEMON_SEEN_PATH: Path = Path.home() / ".corebytes" / "daemon" / "seen.json"
+
 # Sandbox monitor
 # Behaviour signals the runtime monitor stops a sample for. Entries pair a
 # regex with the plain-language finding the user sees; the verdict module

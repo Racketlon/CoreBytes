@@ -44,9 +44,9 @@ class TestWorkerPrecedence:
 
 
 class TestFailClosedStubs:
-    """daemon/helper/run are not implemented and must refuse non-zero."""
+    """helper/run are not implemented and must refuse non-zero."""
 
-    @pytest.mark.parametrize("mode", ["helper", "daemon", "run"])
+    @pytest.mark.parametrize("mode", ["helper", "run"])
     def test_stub_mode_exits_nonzero(self, monkeypatch, capsys, mode):
         """
         An unimplemented mode refuses with the fail-closed exit status.
@@ -78,6 +78,33 @@ class TestFailClosedStubs:
             entry.main()
 
         assert exc.value.code == entry._EXIT_UNIMPLEMENTED
+
+
+class TestDaemonMode:
+    """``corebytes daemon`` launches the unprivileged triage service."""
+
+    def test_daemon_dispatches_to_the_service(self, monkeypatch):
+        """
+        daemon mode hands the post-keyword argv to ``corebytes.daemon.run`` and
+        exits with its return code (the service is stubbed so the test does not
+        start the real watch loop).
+        """
+        monkeypatch.delenv(WORKER_ENV, raising=False)
+        monkeypatch.setattr(sys, "argv", ["corebytes", "daemon", "--foo"])
+
+        calls: dict[str, list[str]] = {}
+
+        def fake_run(argv: list[str]) -> int:
+            calls["argv"] = argv
+            return 0
+
+        monkeypatch.setattr("corebytes.daemon.run", fake_run)
+
+        with pytest.raises(SystemExit) as exc:
+            entry.main()
+
+        assert exc.value.code == 0
+        assert calls["argv"] == ["--foo"]
 
 
 class TestGuiMode:

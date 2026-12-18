@@ -94,20 +94,23 @@ def _run_helper(argv: list[str]) -> int:
 
 def _run_daemon(argv: list[str]) -> int:
     """
-    Dispatch the per-user daemon mode (fail-closed stub).
+    Launch the per-user daemon: the unprivileged downloads-triage service.
+
+    The daemon watches the configured folders for new downloads and runs a
+    static-only triage on each, notifying the user. It never detonates and never
+    reaches the network (CLAUDE.md invariants 2, 10). The import is lazy so the
+    default CLI and the helper path never pay for the engine import.
 
     Args:
-        argv (list[str]): Arguments after the ``daemon`` keyword (ignored while
-            the mode is a stub).
+        argv (list[str]): Arguments after the ``daemon`` keyword (unused for
+            now; accepted for a stable signature).
 
     Returns:
-        int: A non-zero exit status (the mode is unimplemented).
+        int: The daemon's exit status (0 on a clean shutdown).
     """
-    return _refuse_unimplemented(
-        "daemon",
-        "The per-user background service (Downloads watcher, scheduled scans, "
-        "app-box manager) is planned for a later phase.",
-    )
+    from corebytes.daemon import run as run_daemon
+
+    return run_daemon(argv)
 
 
 def _run_app_box(argv: list[str]) -> int:

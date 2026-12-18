@@ -58,3 +58,8 @@ benchmarks/results/
 
 # Old-glibc (manylinux) release build output
 dist-manylinux/
+
+# Lab-only automated-testing tooling (gate-less detonation runner and friends).
+# NEVER distributed: a gate bypass must not enter the shipped product or history
+# (CLAUDE.md invariant 2 + §8.5). Local lab use inside an isolated VM only.
+lab/

@@ -29,7 +29,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from corebytes.config.constants import SANDBOX_LAUNCH_FAILURE_PATTERNS
+from corebytes.config.constants import (
+    SANDBOX_LAUNCH_FAILURE_PATTERNS,
+    SANDBOX_SAMPLE_NOEXEC_CODES,
+)
 
 from corebytes.config.configs import SANDBOX_CONFIG_FOLDER, SANDBOX_TRACE_SYSCALLS
 from corebytes.monitoring import MonitorHandler, handler_for_platform
@@ -496,6 +499,20 @@ class LinuxSandbox:
                 output += (
                     "\n[sandbox] signal: sample still running at the policy "
                     "timeout; verdict is inconclusive\n"
+                )
+            elif code in SANDBOX_SAMPLE_NOEXEC_CODES and not stopped and not trace_lost:
+                # The backend started, but the SAMPLE itself never ran: its exec
+                # was refused (126, found but not executable - the common case
+                # for a freshly downloaded sample that was never made
+                # executable) or the program was not found (127). There is no
+                # behavioural evidence because the sample never executed, so the
+                # run is inconclusive, never clean - a detonation that could not
+                # run the file must not read like one that ran and did nothing
+                # (the verdict then rests on static and reputation evidence,
+                # invariant 8, exactly like the timeout and lost-tracer cases).
+                output += (
+                    "\n[sandbox] signal: the sandbox could not run the sample "
+                    f"(exit {code}, not executable); verdict is inconclusive\n"
                 )
             # Drain the trace stream the same way: after the process dies
             # the tracer stops writing, so the reader reaches EOF quickly.

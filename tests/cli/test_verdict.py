@@ -828,6 +828,25 @@ def test_timeout_marker_is_inconclusive_not_a_finding():
     assert sandbox_evidence(text) == []
 
 
+def test_noexec_sample_is_inconclusive_not_clean():
+    """
+    A detonation that could not run the sample (exit 126 not-executable / 127
+    not-found) produced no behaviour, so it is inconclusive, never clean, and
+    the marker is never itself a malicious finding.
+
+    Lab-driven: a freshly extracted real sample that was never made executable
+    detonated to exit 126, which previously read like an uneventful clean run.
+    """
+    for code in (126, 127):
+        text = (
+            "[sandbox] signal: the sandbox could not run the sample "
+            f"(exit {code}, not executable); verdict is inconclusive\n"
+        )
+        assert sandbox_inconclusive(text), code
+        # It is a run-state marker, not something the sample did.
+        assert sandbox_evidence(text) == [], code
+
+
 def test_sample_printed_inconclusive_phrase_is_not_trusted():
     """
     Finding #10: a sample that prints "monitoring lost" in its own output

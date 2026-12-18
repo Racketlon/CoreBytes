@@ -186,6 +186,17 @@ SANDBOX_LAUNCH_FAILURE_PATTERNS = (
     "New namespace failed",
 )
 
+# Exit codes that mean the SAMPLE itself never ran, even though the sandbox
+# backend started cleanly: 126 is "found but not executable / permission denied"
+# - the common case for a freshly downloaded sample that was never made
+# executable - and 127 is "command not found". A detonation that ends on one of
+# these produced NO behavioural evidence (the sample never executed), so it must
+# read as inconclusive, never clean (see sandbox.run, which appends the trusted
+# inconclusive marker the verdict layer reads). These are fixed POSIX shell/exec
+# conventions, so they live here next to the backend launch-failure patterns
+# rather than in the tunable config.
+SANDBOX_SAMPLE_NOEXEC_CODES = (126, 127)
+
 # The Sysmon event channel is a provider path, not a setting: the name
 # follows from how sysmon64.exe registers its manifest, exactly like the
 # seccomp action encodings follow from the kernel ABI. It exists only

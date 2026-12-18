@@ -340,10 +340,21 @@ sandboxes. Separate from the malware analysis box: online, persistent, quiet.
 - [x] Document as unsupported: games with kernel anti-cheat (Easy Anti-Cheat,
       BattlEye, Vanguard, …), which refuse to run in sandboxes — in
       `docs/architecture.md`; CoreBytes will not weaken a box to satisfy one
-- [ ] Windows backend: Sandboxie-Plus boxes per profile; investigate
+- [~] Windows backend: Sandboxie-Plus boxes per profile; investigate
       AppContainer + restricted tokens + Job Objects as a native option.
       Check Sandboxie-Plus licence terms before relying on certificate-gated
-      features. Document what each backend does *not* guarantee
+      features. Document what each backend does *not* guarantee.
+      Landed (code-pure, OS-independent tests): `appbox/backend_windows.py` — the
+      translation layer turning a profile into a **persistent Sandboxie box**
+      (no AutoDelete, `DropAdminRights`, `NetworkAccess` wall when network-off,
+      `OpenFilePath`/`ReadFilePath` grants), the `Start.exe` launch command, and
+      `job_object_limits()` (the twin of Linux `helper_limits`). Box names get a
+      distinct `corebytesapp_` prefix (`constants.APP_BOX_PREFIX`). Fails closed
+      on `allowlist`. Argv/settings pinned by `tests/appbox/test_backend_windows.py`.
+      **Next (lab-bound, FlareVM):** the privileged **Windows helper service**
+      (named pipe + caller-SID check; assigns the Job Object — the twin of the
+      Linux `SO_PEERCRED` helper) and the launcher dispatch (`handler.py` if/elif)
+      that writes the box section + starts the app; then validate real isolation.
 - [ ] Sandboxed jobs: `corebytes jobs add|list|pause|remove`; on Linux, generate
       a `.service` + `.timer` pair in `~/.config/systemd/user/` whose
       `ExecStart` runs `corebytes run --profile <name> -- <cmd>`, with systemd

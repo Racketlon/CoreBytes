@@ -230,9 +230,24 @@ driver wants *more* privilege than the host, which is the opposite of what an ap
 box is for. These titles are documented as unsupported rather than given an
 "easier", unconfined path (CLAUDE.md §9).
 
-Still to come: a Landlock layer, a network-allowlist proxy, D-Bus proxy wiring,
-and the GUI tab (CLI parity, invariant 6). Real isolation is lab-validated before
-any merge (§7).
+**Windows app boxes (in progress).** The cross-platform plan keeps one shape:
+shared Python (profile, registry, launcher contract, fail-closed rules), an
+OS-specific backend and an OS-specific privileged helper. `backend_windows.py`
+is the first brick — a pure translation layer that turns a profile into a
+**persistent Sandboxie-Plus box** (no AutoDelete; `DropAdminRights`; a
+`NetworkAccess` wall when the profile is network-off; `OpenFilePath`/`ReadFilePath`
+grants for the paths the profile declares) plus the **Job Object** limits
+(`job_object_limits`, the twin of the Linux `helper_limits`). The mapping is
+deliberately one-to-one with Linux: Sandboxie box ↔ bubblewrap namespaces, Job
+Object ↔ cgroup, WFP wall ↔ isolated netns, `DropAdminRights` ↔ cap-drop. Still
+to build (lab-bound, FlareVM): the privileged **Windows helper service** (a named
+pipe with a caller-SID check — the twin of the Linux `SO_PEERCRED` helper) that
+assigns the Job Object, and the launcher dispatch that writes the box section and
+starts the app. Like every backend it is lab-validated before any merge (§7).
+
+Still to come on Linux: a Landlock layer, a network-allowlist proxy, D-Bus proxy
+wiring, and the GUI tab (CLI parity, invariant 6). Real isolation is lab-validated
+before any merge (§7).
 
 ## Crossing data structures
 

@@ -318,6 +318,11 @@ TRACE_PREFIX = f"[{TRACE_TOOL}] "
 BOX_PREFIX = "corebytes_"
 BOX_NAME_MAX = 32
 
+# App boxes (Phase 3/4, Windows) get a distinct Sandboxie box-name prefix so a
+# persistent app box can never collide with a disposable detonation box of the
+# same underlying name. Same section-name charset rule as BOX_PREFIX above.
+APP_BOX_PREFIX = "corebytesapp_"
+
 # Private dispatch variable for the detached worker, used only by the
 # frozen POSIX build: _spawn_background starts a second copy of corebytes
 # with this variable set. It is not a CLI argument - arguments.py stays

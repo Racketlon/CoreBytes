@@ -44,9 +44,9 @@ class TestWorkerPrecedence:
 
 
 class TestFailClosedStubs:
-    """helper/run are not implemented and must refuse non-zero."""
+    """helper is not implemented and must refuse non-zero."""
 
-    @pytest.mark.parametrize("mode", ["helper", "run"])
+    @pytest.mark.parametrize("mode", ["helper"])
     def test_stub_mode_exits_nonzero(self, monkeypatch, capsys, mode):
         """
         An unimplemented mode refuses with the fail-closed exit status.
@@ -105,6 +105,32 @@ class TestDaemonMode:
 
         assert exc.value.code == 0
         assert calls["argv"] == ["--foo"]
+
+
+class TestRunMode:
+    """``corebytes run`` dispatches to the app-box launcher."""
+
+    def test_run_dispatches_to_the_launcher(self, monkeypatch):
+        """
+        run mode hands the post-keyword argv to the launcher's run_cli and
+        exits with its return code (the launcher is stubbed so no app starts).
+        """
+        monkeypatch.delenv(WORKER_ENV, raising=False)
+        monkeypatch.setattr(sys, "argv", ["corebytes", "run", "--profile", "demo"])
+
+        calls: dict[str, list[str]] = {}
+
+        def fake_run_cli(argv: list[str]) -> int:
+            calls["argv"] = argv
+            return 0
+
+        monkeypatch.setattr("corebytes.appbox.launcher.run_cli", fake_run_cli)
+
+        with pytest.raises(SystemExit) as exc:
+            entry.main()
+
+        assert exc.value.code == 0
+        assert calls["argv"] == ["--profile", "demo"]
 
 
 class TestGuiMode:

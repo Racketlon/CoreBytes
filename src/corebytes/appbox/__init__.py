@@ -16,6 +16,7 @@ from corebytes.appbox.backend_linux import (
     build_bwrap_command,
     helper_limits,
 )
+from corebytes.appbox.launcher import LaunchError, launch, resolve_profile_path
 from corebytes.appbox.profile import (
     Profile,
     ProfileError,
@@ -32,4 +33,7 @@ __all__ = [
     "AppBoxError",
     "build_bwrap_command",
     "helper_limits",
+    "launch",
+    "LaunchError",
+    "resolve_profile_path",
 ]

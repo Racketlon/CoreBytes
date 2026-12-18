@@ -82,6 +82,29 @@ BOXES_DIR = Path(
 # closed), never guessed at. Bumped only on an incompatible format change.
 PROFILE_SCHEMA_VERSION = 1
 
+# The delegated cgroup v2 base the helper manages app-box instances under. Must
+# equal the Rust helper's DEFAULT_CGROUP_ROOT and the systemd unit's
+# --cgroup-root; the launcher writes a box's bwrap pid into
+# <HELPER_CGROUP_ROOT>/<name>/cgroup.procs (which the helper delegated).
+HELPER_CGROUP_ROOT = "/sys/fs/cgroup/corebytes.slice"
+
+# Where app-box profiles are looked up, user profiles first. User profiles live
+# under ~/.corebytes/profiles/<os>/; the official ones ship with CoreBytes. The
+# official location is overridable (the installer copies them to a system path);
+# the fallback resolves the repo's profiles/ when running from a source tree.
+USER_PROFILES_DIR = Path(
+    os.environ.get(
+        "CORE_BYTES_USER_PROFILES_DIR",
+        Path.home() / ".corebytes" / "profiles",
+    )
+)
+OFFICIAL_PROFILES_DIR = Path(
+    os.environ.get(
+        "CORE_BYTES_PROFILES_DIR",
+        Path(__file__).resolve().parents[3] / "profiles",
+    )
+)
+
 # Unicorn emulator memory layout (fixed structural addresses).
 # These are implementation defaults; changing them requires ensuring shellcode
 # offsets still behave as expected.

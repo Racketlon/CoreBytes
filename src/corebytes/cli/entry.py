@@ -115,19 +115,22 @@ def _run_daemon(argv: list[str]) -> int:
 
 def _run_app_box(argv: list[str]) -> int:
     """
-    Dispatch the app-box launch mode (fail-closed stub).
+    Launch an app box: ``corebytes run --profile <name> [-- <args>]``.
+
+    Resolves and validates the profile, has the privileged helper create and
+    delegate the box's cgroup, then launches the app under bubblewrap inside
+    that cgroup. Every failure is fail-closed (the app never runs unconfined).
+    The import is lazy so the default CLI and the helper path never pay for it.
 
     Args:
-        argv (list[str]): Arguments after the ``run`` keyword (ignored while
-            the mode is a stub).
+        argv (list[str]): Arguments after the ``run`` keyword.
 
     Returns:
-        int: A non-zero exit status (the mode is unimplemented).
+        int: The box process's exit status, or non-zero on a launch failure.
     """
-    return _refuse_unimplemented(
-        "run",
-        "App boxes (persistent profiled sandboxes) are planned for a later " "phase.",
-    )
+    from corebytes.appbox.launcher import run_cli
+
+    return run_cli(argv)
 
 
 def _run_gui(argv: list[str]) -> int:

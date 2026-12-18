@@ -315,6 +315,47 @@ before the release.
 - **Status**: **PATCHED** (helper `attach` + gated launch; host requirement
   documented; branch `refactor/corebytes-2.0`)
 
+### 6.3 Windows detonation bring-up (FlareVM hardening loop)
+
+Both found while bringing up the Phase 4 Windows detonation validation on
+FlareVM (Sandboxie-Plus + Sysmon, VM on an isolated internal network, **custom
+benign C# payload only**, no real sample, no network) — the run aborted *before*
+the sandbox stage twice, each time for a different robustness defect, not a
+confinement one.
+
+- **Vulnerability (analysis availability / trust boundary)**: a down or
+  unreachable local model aborted the whole analysis. `run_ai_assessment` called
+  `ai.chat` unguarded, so when Ollama was not running (as on a fresh FlareVM) the
+  `ConnectionError` propagated out of the pipeline and killed the run **at the AI
+  stage, which precedes the sandbox** — losing the detonation and the
+  authoritative, rule-computed verdict. The AI only *phrases* a verdict the rules
+  already decided (invariant 4); it must never be able to *gate* or abort the
+  security analysis. An attacker who could make the model unreachable (or a user
+  who simply never installed it) would get no sandbox run at all.
+- **Patch**: `run_ai_assessment` wraps the model call; any failure degrades to a
+  visible "AI explanation unavailable" notice and the pipeline continues. The
+  required verdict and the sandbox findings still reach the user through
+  `apply_required_verdict`, so the authoritative verdict is unaffected by the
+  explainer's absence (invariant 4, and fail-safe-for-the-analysis under
+  invariant 8). The broad catch is deliberate and scoped to the non-deciding
+  explainer. Regression tests `test_unreachable_ai_does_not_abort_and_notes_it`
+  and `test_unreachable_ai_still_shows_required_verdict`.
+- **Status**: **PATCHED** (cross-platform; branch `refactor/corebytes-2.0`)
+
+- **Vulnerability (Windows output robustness)**: CoreBytes crashed rendering its
+  own banner on a legacy Windows console. With output redirected
+  (`corebytes file.exe > log.txt`) or on a cp1252 code page, rich's legacy
+  Windows renderer raised `UnicodeEncodeError` on the banner's box-drawing
+  characters and aborted the run before any analysis — a denial of the whole
+  pipeline from a pure display-layer defect.
+- **Patch**: the executable reconfigures stdout/stderr to UTF-8 with
+  `errors="replace"` on Windows, immediately after the sandbox-worker re-exec
+  check (the worker pipes raw trace bytes and is deliberately left untouched), so
+  a cp1252 console or redirect yields at worst a substituted glyph instead of a
+  crash. Best-effort and fail-safe: a no-op off Windows and whenever a stream
+  refuses reconfiguration. Regression tests `TestForceUtf8Stdio`.
+- **Status**: **PATCHED** (branch `refactor/corebytes-2.0`)
+
 ---
 
 **Verdict**: All findings are patched. Rebuild the standalone binary and re-run the PoCs before release.

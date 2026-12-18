@@ -187,6 +187,38 @@ def _run_gui(argv: list[str]) -> int:
     return 0
 
 
+def _force_utf8_stdio() -> None:
+    """
+    Make stdout/stderr UTF-8 on Windows so Unicode output never crashes a run.
+
+    CoreBytes prints Unicode (the banner's box-drawing, panel borders) through
+    rich. On Windows a legacy console - or, more commonly, redirected output
+    (``corebytes file.exe > log.txt``) - defaults to a code page like cp1252,
+    where rich's legacy renderer raises ``UnicodeEncodeError`` and aborts the
+    whole analysis before the sandbox even runs. Reconfiguring the streams to
+    UTF-8 with ``errors="replace"`` turns a hard crash into, at worst, a few
+    substituted glyphs, so the analysis always completes. Guarded and best-effort:
+    it is skipped on non-Windows and whenever the streams cannot be reconfigured
+    (e.g. a captured test buffer), and never raises.
+
+    Returns:
+        None.
+    """
+    if sys.platform != "win32":
+        return
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
+            # A stream that refuses reconfiguration (already detached, or not a
+            # real text stream) is left as-is: output robustness is best-effort,
+            # never a reason to fail the run.
+            continue
+
+
 def main() -> None:
     """
     Resolve the executable's mode and hand over to it.
@@ -210,6 +242,11 @@ def main() -> None:
         from corebytes.sandbox.background import run_worker
 
         sys.exit(run_worker(sys.argv[1:]))
+
+    # The worker above pipes raw trace bytes and must keep its stdio untouched;
+    # every other path is user-facing text, so make Windows stdio UTF-8 now so a
+    # cp1252 console/redirect cannot crash the banner or any panel mid-analysis.
+    _force_utf8_stdio()
 
     # 2. Explicit mode keyword as the first argument.
     mode = sys.argv[1] if len(sys.argv) > 1 else None

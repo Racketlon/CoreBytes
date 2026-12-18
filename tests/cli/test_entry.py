@@ -43,6 +43,50 @@ class TestWorkerPrecedence:
         assert seen == [["gui", "--file", "x"]]
 
 
+class _FakeStream:
+    """A stdio stand-in that records a reconfigure(encoding=...) call."""
+
+    def __init__(self) -> None:
+        self.reconfigured: dict | None = None
+
+    def reconfigure(self, **kwargs) -> None:
+        self.reconfigured = kwargs
+
+
+class TestForceUtf8Stdio:
+    """
+    _force_utf8_stdio makes Windows stdio UTF-8 so a cp1252 console/redirect
+    cannot crash the banner mid-analysis, and is a no-op everywhere else.
+    """
+
+    def test_reconfigures_on_windows(self, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "win32")
+        out, err = _FakeStream(), _FakeStream()
+        monkeypatch.setattr(sys, "stdout", out)
+        monkeypatch.setattr(sys, "stderr", err)
+        entry._force_utf8_stdio()
+        assert out.reconfigured == {"encoding": "utf-8", "errors": "replace"}
+        assert err.reconfigured == {"encoding": "utf-8", "errors": "replace"}
+
+    def test_noop_off_windows(self, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "linux")
+        out = _FakeStream()
+        monkeypatch.setattr(sys, "stdout", out)
+        entry._force_utf8_stdio()
+        assert out.reconfigured is None
+
+    def test_never_raises_when_stream_refuses(self, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "win32")
+
+        class Stubborn:
+            def reconfigure(self, **kwargs):
+                raise ValueError("cannot reconfigure a detached stream")
+
+        monkeypatch.setattr(sys, "stdout", Stubborn())
+        monkeypatch.setattr(sys, "stderr", Stubborn())
+        entry._force_utf8_stdio()  # must not raise
+
+
 class TestFailClosedStubs:
     """helper is not implemented and must refuse non-zero."""
 

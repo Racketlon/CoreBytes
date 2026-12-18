@@ -172,46 +172,67 @@ pub fn serve_connection(
     is_allowed: &dyn Fn(u32) -> bool,
 ) -> std::io::Result<()> {
     // 1. Authenticate by kernel-reported credentials, never by the message.
-    let uid = match crate::auth::peer_uid(&stream) {
-        Ok(uid) => uid,
-        // If the kernel will not vouch for the peer, refuse (fail closed).
-        Err(_) => return refuse(&mut stream, "peer credentials unavailable"),
+    let uid = crate::auth::peer_uid(&stream).ok();
+
+    // 2. Produce the response. An authorised caller's request is parsed and
+    //    dispatched; everyone else gets a refusal and the request is drained
+    //    (bounded, discarded, never parsed) so the caller reads the refusal
+    //    instead of a connection reset.
+    let response = match uid {
+        Some(uid) if is_allowed(uid) => {
+            // The client half-closes its write end, so we read to EOF but never
+            // past the cap (one extra byte lets handle() reject an over-long
+            // message instead of us silently truncating it).
+            let mut buf = Vec::new();
+            (&stream)
+                .take(MAX_REQUEST_BYTES as u64 + 1)
+                .read_to_end(&mut buf)?;
+            dispatcher.handle(&buf)
+        }
+        _ => {
+            let mut discard = Vec::new();
+            let _ = (&stream)
+                .take(MAX_REQUEST_BYTES as u64 + 1)
+                .read_to_end(&mut discard);
+            HelperResponse::new(Outcome::Refused {
+                operation: "authenticate".to_string(),
+                reason: "caller not permitted".to_string(),
+            })
+        }
     };
-    if !is_allowed(uid) {
-        // The request is never parsed or dispatched for an unauthorised caller.
-        return refuse(&mut stream, "caller not permitted");
-    }
 
-    // 2. Read one request, hard-bounded. The client half-closes its write end,
-    //    so we read to EOF but never past the cap (one extra byte lets handle()
-    //    reject an over-long message instead of us silently truncating it).
-    let mut buf = Vec::new();
-    (&stream)
-        .take(MAX_REQUEST_BYTES as u64 + 1)
-        .read_to_end(&mut buf)?;
-
-    // 3. Dispatch (shared size/parse/validate front door) and answer.
-    let response = dispatcher.handle(&buf);
+    // 3. Log every served request (invariant 11: the privileged helper records
+    //    what it was asked to do) and answer.
+    log_served(uid, &response);
     write_response(&mut stream, &response)
 }
 
-/// Write a connection refusal and close the write half.
+/// Record one served request on stderr (journalled by the service manager).
 ///
-/// The pending request is drained first - bounded, discarded and **never
-/// parsed or dispatched** - so the caller's send completes and it reads our
-/// refusal instead of a connection reset. Draining raw bytes we throw away is
-/// not "processing" the request; the authorization decision has already been
-/// made against the kernel-reported uid, not against anything read here.
-fn refuse(stream: &mut UnixStream, reason: &str) -> std::io::Result<()> {
-    let mut discard = Vec::new();
-    let _ = (&*stream)
-        .take(MAX_REQUEST_BYTES as u64 + 1)
-        .read_to_end(&mut discard);
-    let response = HelperResponse::new(Outcome::Refused {
-        operation: "authenticate".to_string(),
-        reason: reason.to_string(),
-    });
-    write_response(stream, &response)
+/// # Arguments
+/// * `uid` - the authenticated caller uid, or `None` if unknown.
+/// * `response` - the outcome being returned.
+fn log_served(uid: Option<u32>, response: &HelperResponse) {
+    let who = uid.map_or_else(|| "unknown".to_string(), |uid| uid.to_string());
+    eprintln!(
+        "corebytes-helper: uid={who} {}",
+        describe(&response.outcome)
+    );
+}
+
+/// A one-line, input-free summary of an outcome for the command log.
+fn describe(outcome: &Outcome) -> String {
+    match outcome {
+        Outcome::Ok {
+            operation,
+            instance,
+        } => format!("ok {operation} instance={instance}"),
+        Outcome::Refused { operation, .. } => format!("refused {operation}"),
+        Outcome::Error { code, .. } => format!("error {code:?}"),
+        Outcome::Status { instances } => format!("status ({} instances)", instances.len()),
+        Outcome::Version { .. } => "version".to_string(),
+        Outcome::Pong => "ping".to_string(),
+    }
 }
 
 /// Serialize and send one response, then shut the write half.

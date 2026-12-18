@@ -42,6 +42,17 @@ MIB = 1024 * 1024
 # consumers and never run there).
 RUNTIME_DIR = f"/run/user/{os.getuid()}" if hasattr(os, "getuid") else None
 
+# --- Privileged helper IPC (must stay in step with the Rust side) ---
+# The wire-protocol version the Python client speaks to the Rust helper. It
+# MUST equal corebytes_schema::helper::HELPER_PROTOCOL_VERSION; a mismatch is a
+# parse error and the client fails closed (invariant 9), never "run anyway".
+HELPER_PROTOCOL_VERSION = 1
+
+# The Unix socket the root helper (corebytes-helper --serve) listens on. A
+# fixed, structural OS path matching the systemd unit in packaging/linux/;
+# the helper's own DEFAULT_CGROUP_ROOT lives on the Rust side.
+HELPER_SOCKET_PATH = "/run/corebytes/helper.sock"
+
 # Where CoreBytes keeps everything that is neither a config file nor a
 # cache: per-app sandbox home folders (persistent home_mode) and the
 # honeypot seed folder. Everything CoreBytes owns lives under ~/.corebytes

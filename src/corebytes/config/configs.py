@@ -474,6 +474,13 @@ DAEMON_MAX_TRIAGE_BYTES: int = 256 * 1024 * 1024
 # a partial entry into the shared cache schema.
 DAEMON_SEEN_PATH: Path = Path.home() / ".corebytes" / "daemon" / "seen.json"
 
+# Privileged helper client
+# How long the Python client waits on the helper socket (connect and each read)
+# before giving up and failing closed. The helper answers a single short message
+# per connection, so this only needs to cover a momentarily busy helper, not any
+# real work. Fixed path/version live in constants.py (they are ABI, not tunable).
+HELPER_TIMEOUT_SECONDS: float = 5.0
+
 # Sandbox monitor
 # Behaviour signals the runtime monitor stops a sample for. Entries pair a
 # regex with the plain-language finding the user sees; the verdict module

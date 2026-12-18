@@ -126,7 +126,9 @@ the dispatch readable.
 
 ## 4. Dev environment
 
-Toolchain is **uv** (Python pinned to 3.14 in `.python-version`, floor 3.11).
+Toolchain is **uv** (Python pinned to 3.13 in `.python-version`, floor 3.11 —
+3.14 is avoided because `yara-python` has no 3.14 wheel and its sdist fails
+against OpenSSL 3.x/4.x).
 
 ```bash
 uv venv

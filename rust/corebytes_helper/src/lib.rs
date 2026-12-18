@@ -266,13 +266,15 @@ impl Dispatcher {
     /// found it (fail closed).
     ///
     /// # Arguments
+    /// * `owner_uid` - the authenticated caller's uid, delegated the cgroup
+    ///   membership on `start_sandbox` so it can place its own box processes.
     /// * `raw` - the bytes of one JSON request message.
     ///
     /// # Returns
     /// The [`HelperResponse`] to serialize back to the caller.
-    pub fn handle(&self, raw: &[u8]) -> HelperResponse {
+    pub fn handle(&self, owner_uid: u32, raw: &[u8]) -> HelperResponse {
         HelperResponse::new(match parse_and_validate(raw) {
-            Ok(op) => self.dispatch(op),
+            Ok(op) => self.dispatch(owner_uid, op),
             Err((code, message)) => Outcome::Error { code, message },
         })
     }
@@ -280,11 +282,12 @@ impl Dispatcher {
     /// Execute one validated operation.
     ///
     /// # Arguments
+    /// * `owner_uid` - the caller's uid (delegation target for a new cgroup).
     /// * `op` - a validated, in-menu operation.
     ///
     /// # Returns
     /// The [`Outcome`].
-    fn dispatch(&self, op: HelperOp) -> Outcome {
+    fn dispatch(&self, owner_uid: u32, op: HelperOp) -> Outcome {
         match op {
             HelperOp::Version => version_outcome(),
             HelperOp::Ping => Outcome::Pong,
@@ -294,7 +297,7 @@ impl Dispatcher {
             HelperOp::StartSandbox { instance, limits } => self.finish(
                 "start_sandbox",
                 &instance,
-                self.manager.start(&instance, &limits),
+                self.manager.start(&instance, &limits, Some(owner_uid)),
             ),
             HelperOp::StopSandbox { instance } => {
                 self.finish("stop_sandbox", &instance, self.manager.stop(&instance))
@@ -538,12 +541,15 @@ mod tests {
             "instance":"run-01","limits":{"memory_bytes":1073741824,"pids":128,
             "cpu_percent":25}}}"#;
         assert!(matches!(
-            disp.handle(start.as_bytes()).outcome,
+            disp.handle(crate::auth::effective_uid(), start.as_bytes()).outcome,
             Outcome::Ok { ref operation, .. } if operation == "start_sandbox"
         ));
         // status now lists the instance.
         match disp
-            .handle(br#"{"protocol_version":1,"op":{"type":"status"}}"#)
+            .handle(
+                crate::auth::effective_uid(),
+                br#"{"protocol_version":1,"op":{"type":"status"}}"#,
+            )
             .outcome
         {
             Outcome::Status { instances } => {
@@ -554,7 +560,7 @@ mod tests {
         }
         let stop = br#"{"protocol_version":1,"op":{"type":"stop_sandbox","instance":"run-01"}}"#;
         assert!(matches!(
-            disp.handle(stop).outcome,
+            disp.handle(crate::auth::effective_uid(), stop).outcome,
             Outcome::Ok { ref operation, .. } if operation == "stop_sandbox"
         ));
     }
@@ -564,7 +570,7 @@ mod tests {
         let (disp, _root) = dispatcher();
         let stop = br#"{"protocol_version":1,"op":{"type":"stop_sandbox","instance":"ghost"}}"#;
         assert!(matches!(
-            disp.handle(stop).outcome,
+            disp.handle(crate::auth::effective_uid(), stop).outcome,
             Outcome::Error {
                 code: ErrorCode::NotFound,
                 ..
@@ -580,7 +586,7 @@ mod tests {
             "instance":"../escape","limits":{"memory_bytes":1073741824,"pids":1,
             "cpu_percent":1}}}"#;
         assert!(matches!(
-            disp.handle(bad).outcome,
+            disp.handle(crate::auth::effective_uid(), bad).outcome,
             Outcome::Error {
                 code: ErrorCode::InvalidArgument,
                 ..

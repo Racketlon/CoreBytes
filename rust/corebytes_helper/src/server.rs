@@ -187,7 +187,8 @@ pub fn serve_connection(
             (&stream)
                 .take(MAX_REQUEST_BYTES as u64 + 1)
                 .read_to_end(&mut buf)?;
-            dispatcher.handle(&buf)
+            // The authenticated uid is the delegation target for a new cgroup.
+            dispatcher.handle(uid, &buf)
         }
         _ => {
             let mut discard = Vec::new();

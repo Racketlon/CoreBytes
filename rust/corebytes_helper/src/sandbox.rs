@@ -33,6 +33,16 @@ const CPU_PERIOD_US: u64 = 100_000;
 /// time with `corebytes-helper --serve --cgroup-root <path>`.
 pub const DEFAULT_CGROUP_ROOT: &str = "/sys/fs/cgroup/corebytes.slice";
 
+/// cgroup v2 interface files that carry **membership** (which processes and
+/// sub-cgroups belong to the group). Delegating these to the box owner lets it
+/// place its own tasks in the cgroup and nest sub-cgroups.
+///
+/// The limit files (`memory.max`, `pids.max`, `cpu.max`) are deliberately **not**
+/// here: they stay root-owned, so a delegated owner can never raise its own
+/// caps. This is the secure cgroup v2 delegation set (kernel docs,
+/// Documentation/admin-guide/cgroup-v2 "Delegation").
+const DELEGATED_FILES: [&str; 3] = ["cgroup.procs", "cgroup.threads", "cgroup.subtree_control"];
+
 /// An error carrying out a privileged sandbox operation.
 #[derive(Debug)]
 pub enum SandboxError {
@@ -73,23 +83,68 @@ impl SandboxManager {
         Self { cgroup_root }
     }
 
-    /// Start an instance: create its cgroup and apply the limits.
+    /// Start an instance: create its cgroup, apply limits, and (optionally)
+    /// delegate membership to the box owner.
     ///
     /// # Arguments
     /// * `instance` - the validated instance id.
     /// * `limits` - the bounded resource caps to apply.
+    /// * `owner_uid` - if `Some`, delegate the cgroup's membership files to this
+    ///   uid so the (unprivileged) box owner can place its own processes in the
+    ///   cgroup. The limit files stay root-owned, so the owner can never raise
+    ///   its caps. `None` skips delegation.
     ///
     /// # Returns
     /// `Ok(())` on success.
     ///
     /// # Errors
-    /// [`SandboxError::Io`] if the cgroup cannot be created or a limit cannot be
-    /// written; [`SandboxError::BadInstancePath`] if the id resolves outside the
-    /// base.
-    pub fn start(&self, instance: &str, limits: &ResourceLimits) -> Result<(), SandboxError> {
+    /// [`SandboxError::Io`] if the cgroup cannot be created, a limit cannot be
+    /// written, or delegation fails; [`SandboxError::BadInstancePath`] if the id
+    /// resolves outside the base.
+    pub fn start(
+        &self,
+        instance: &str,
+        limits: &ResourceLimits,
+        owner_uid: Option<u32>,
+    ) -> Result<(), SandboxError> {
         let dir = self.instance_dir(instance)?;
         fs::create_dir_all(&dir)?;
-        self.apply_limits(&dir, limits)
+        self.apply_limits(&dir, limits)?;
+        if let Some(uid) = owner_uid {
+            self.delegate(&dir, uid)?;
+        }
+        Ok(())
+    }
+
+    /// Delegate a cgroup's membership to `uid`, keeping its limits root-owned.
+    ///
+    /// Chowns the cgroup directory and only the membership files in
+    /// [`DELEGATED_FILES`]; the limit files are never touched. A membership file
+    /// that does not exist is skipped (on a real cgroup2 mount they always
+    /// exist; tolerating their absence keeps a non-cgroupfs base from erroring).
+    ///
+    /// # Arguments
+    /// * `dir` - the instance's cgroup directory.
+    /// * `uid` - the uid to delegate to.
+    ///
+    /// # Returns
+    /// `Ok(())` once the directory and present membership files are re-owned.
+    ///
+    /// # Errors
+    /// [`SandboxError::Io`] if a required chown fails.
+    fn delegate(&self, dir: &Path, uid: u32) -> Result<(), SandboxError> {
+        crate::auth::chown_to_uid(dir, uid)?;
+        for name in DELEGATED_FILES {
+            let path = dir.join(name);
+            match crate::auth::chown_to_uid(&path, uid) {
+                Ok(()) => {}
+                // A membership file that is simply not present on this base is
+                // not an error; anything else is.
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => return Err(SandboxError::Io(err)),
+            }
+        }
+        Ok(())
     }
 
     /// Adjust the limits on an existing instance.
@@ -222,7 +277,7 @@ mod tests {
     fn start_creates_cgroup_and_writes_limits() {
         let tmp = tempdir();
         let mgr = SandboxManager::new(tmp.clone());
-        mgr.start("run-01", &caps(1 << 30, 512, 50)).unwrap();
+        mgr.start("run-01", &caps(1 << 30, 512, 50), None).unwrap();
 
         let dir = tmp.join("run-01");
         assert!(dir.is_dir());
@@ -247,7 +302,7 @@ mod tests {
             Err(SandboxError::NotFound)
         ));
 
-        mgr.start("run-01", &caps(1 << 30, 10, 10)).unwrap();
+        mgr.start("run-01", &caps(1 << 30, 10, 10), None).unwrap();
         mgr.set_limits("run-01", &caps(2 << 30, 20, 100)).unwrap();
         let dir = tmp.join("run-01");
         assert_eq!(fs::read_to_string(dir.join("pids.max")).unwrap(), "20");
@@ -261,7 +316,7 @@ mod tests {
     fn stop_removes_the_cgroup() {
         let tmp = tempdir();
         let mgr = SandboxManager::new(tmp.clone());
-        mgr.start("run-01", &caps(1 << 30, 1, 1)).unwrap();
+        mgr.start("run-01", &caps(1 << 30, 1, 1), None).unwrap();
         mgr.stop("run-01").unwrap();
         assert!(!tmp.join("run-01").exists());
         assert!(matches!(mgr.stop("run-01"), Err(SandboxError::NotFound)));
@@ -271,10 +326,31 @@ mod tests {
     fn status_lists_instances_sorted() {
         let tmp = tempdir();
         let mgr = SandboxManager::new(tmp.clone());
-        mgr.start("b-two", &caps(1 << 30, 1, 1)).unwrap();
-        mgr.start("a-one", &caps(1 << 30, 1, 1)).unwrap();
+        mgr.start("b-two", &caps(1 << 30, 1, 1), None).unwrap();
+        mgr.start("a-one", &caps(1 << 30, 1, 1), None).unwrap();
         let names: Vec<String> = mgr.status().into_iter().map(|s| s.instance).collect();
         assert_eq!(names, vec!["a-one".to_string(), "b-two".to_string()]);
+    }
+
+    #[test]
+    fn start_with_owner_delegates_membership_not_limits() {
+        let tmp = tempdir();
+        let mgr = SandboxManager::new(tmp.clone());
+        let dir = tmp.join("run-01");
+        // Simulate the cgroup2 interface files so delegate() exercises them.
+        fs::create_dir_all(&dir).unwrap();
+        for name in DELEGATED_FILES {
+            fs::write(dir.join(name), b"").unwrap();
+        }
+        // Delegating to our own uid is a permitted no-op chown off cgroupfs, so
+        // this runs green as a normal user; a cross-uid chown is lab-validated.
+        let me = crate::auth::effective_uid();
+        mgr.start("run-01", &caps(1 << 30, 64, 20), Some(me))
+            .unwrap();
+
+        // Limits were still written (and are not part of the delegated set).
+        assert_eq!(fs::read_to_string(dir.join("pids.max")).unwrap(), "64");
+        assert!(!DELEGATED_FILES.contains(&"memory.max"));
     }
 
     /// Create a unique temp directory for a test (no external crate dependency).

@@ -13,9 +13,12 @@
 // The one audited exception to the crate-wide deny(unsafe_code).
 #![allow(unsafe_code)]
 
+use std::ffi::CString;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 
 /// Return the uid of the process connected on `stream`, via `SO_PEERCRED`.
 ///
@@ -67,4 +70,35 @@ pub fn effective_uid() -> u32 {
     // SAFETY: geteuid takes no arguments, dereferences nothing and cannot fail;
     // it simply returns the caller's effective uid.
     unsafe { libc::geteuid() }
+}
+
+/// Change the owning uid of `path`, leaving its group unchanged.
+///
+/// Used to *delegate* a sandbox cgroup's membership files to the box owner so
+/// they can place their own processes in it. Only specific files are ever
+/// passed here (never a limit file), so delegation never lets the owner raise
+/// its own caps.
+///
+/// # Arguments
+/// * `path` - the file or directory to re-own.
+/// * `uid` - the new owning uid.
+///
+/// # Returns
+/// `Ok(())` on success.
+///
+/// # Errors
+/// [`io::Error`] if the path has an interior NUL or `chown` fails (e.g. not
+/// permitted, or the path is gone).
+pub fn chown_to_uid(path: &Path, uid: u32) -> io::Result<()> {
+    let c_path = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))?;
+    // SAFETY: chown reads the NUL-terminated string we own for the duration of
+    // the call and writes nothing back through it. The group argument u32::MAX
+    // is (gid_t)-1, which chown defines as "leave the group unchanged". The
+    // return value is checked before we treat the call as successful.
+    let rc = unsafe { libc::chown(c_path.as_ptr(), uid as libc::uid_t, u32::MAX as libc::gid_t) };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }

@@ -371,7 +371,10 @@ Goal: let the user tune detection and choose which monitorings run, from one
       bad file; `corebytes settings monitors` lists them and flags invalid ones
 - [ ] Enable/disable the *built-in* monitorings/stages (OSINT, dynamic, signals,
       honeypot) from the monitor config — verdict-adjacent, needs careful design
-- [ ] GUI Settings tab: mirror the CLI settings + monitor toggles (invariant 6)
+- [x] GUI Settings tab mirrors the shared settings: a bounded control per
+      allowlisted tunable (reads/writes the same ~/.corebytes/settings.json the
+      CLI does) + a read-only custom-monitoring list (invariant 6). Still to add:
+      in-GUI enable/disable of monitorings (pairs with the built-in toggle above)
 - [ ] Windows app-box backend (Sandboxie-Plus box + Job Object + WFP + a SYSTEM
       named-pipe helper; investigate AppContainer + mitigation policies) *needs
       go-ahead on scope*

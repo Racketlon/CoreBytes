@@ -127,3 +127,45 @@ stream, and `cli/verdict.py` builds the "sandbox stopped this file"
 verdict by reading exactly those markers. No verdict-side mapping table
 exists anymore — a fresh detector reason is user-visible verbatim — so
 keep reasons in plain user language, never signal or regex jargon.
+
+## Custom monitorings (`~/.corebytes/monitor/`, Phase 4)
+
+Users can extend what the runtime signal monitor flags without touching the
+code, by dropping declarative monitor files into `~/.corebytes/monitor/`. Each
+file is **data, never code** (CLAUDE.md §9): a regex over the sample's recorded
+event stream plus the plain-language reason to show — the same shape as a
+built-in row in `configs.<OS>_SANDBOX_SYSCALLS`. `monitoring/monitor_config.py`
+loads, validates and appends them; CoreBytes never imports or runs anything from
+the folder.
+
+A monitor file (`~/.corebytes/monitor/<name>.toml`):
+
+```toml
+name = "watch-evil-host"        # lowercase ascii / digits / - / _
+platform = "linux"              # linux | windows
+intents = ["detonate"]          # subset of always | detonate | app | browser
+pattern = 'connect\(.+1\.2\.3\.4'   # regex over the recorded syscall/event line
+reason = "connected to the known-bad host 1.2.3.4"
+enabled = true                  # set false to keep the rule but switch it off
+```
+
+Guarantees that make this safe to expose:
+
+- **Additive only.** Custom rows are *appended* to the built-in table, so they
+  can make the monitor flag *more*, never suppress a built-in finding or make a
+  malicious sample look clean. A disabled rule simply removes the user's own
+  added signal.
+- **The user's own config, not a sample.** The files are read at analysis start
+  (like a policy or profile), and a row still only matches the *recorded* event
+  stream — a trusted tracer marker — so it watches what the sample executed, not
+  what it printed (invariant 3).
+- **Validated, bounded, fail-closed.** Every field is checked and the regex must
+  compile; an invalid or unparseable file is skipped and never breaks analysis
+  (invariant 8). `corebytes settings monitors` lists the active monitorings and
+  shows exactly which files are invalid and why.
+- **Never a confinement knob.** A custom monitor adds an *observation*; it cannot
+  change the sandbox policy, the seccomp set, or any limit — those are not
+  expressible here (invariant 1).
+
+List them with `corebytes settings monitors`; the GUI Settings tab shows the
+same (invariant 6).

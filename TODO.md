@@ -364,9 +364,13 @@ Goal: let the user tune detection and choose which monitorings run, from one
       HA timeout, perf knobs), applied at config load, fail-closed on anything
       invalid; confinement knobs (human gate, seccomp, policy) are never settable
 - [x] `corebytes settings` CLI view (list/get/set/reset/reset-all/path)
-- [ ] `~/.corebytes/monitor/` extensible monitor config: enable/disable built-in
-      monitorings, and add custom **declarative** detectors (data, never code —
-      §9), merged into the signal tables and validated/bounded like any input
+- [x] `~/.corebytes/monitor/` custom **declarative** monitorings
+      (`monitoring/monitor_config.py`): validated, bounded TOML rows (data, never
+      code — §9) appended *additively* to the signal tables (can only add
+      detection, never hide a verdict), with per-file `enabled`; fail-closed on a
+      bad file; `corebytes settings monitors` lists them and flags invalid ones
+- [ ] Enable/disable the *built-in* monitorings/stages (OSINT, dynamic, signals,
+      honeypot) from the monitor config — verdict-adjacent, needs careful design
 - [ ] GUI Settings tab: mirror the CLI settings + monitor toggles (invariant 6)
 - [ ] Windows app-box backend (Sandboxie-Plus box + Job Object + WFP + a SYSTEM
       named-pipe helper; investigate AppContainer + mitigation policies) *needs

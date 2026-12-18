@@ -149,6 +149,35 @@ def _reset(setting_id: str) -> int:
     return 0
 
 
+def _monitors() -> int:
+    """List the user's custom monitorings and any that failed to load.
+
+    Returns:
+        int: 0 if every file is valid, 1 if any custom monitor file is invalid
+        (so a script can tell the config is broken).
+    """
+    from corebytes.config.constants import MONITOR_DIR
+    from corebytes.monitoring import monitor_config
+
+    monitors = monitor_config.load_custom_monitors()
+    errors = monitor_config.load_errors()
+
+    print(f"custom monitor folder: {MONITOR_DIR}")
+    if not monitors and not errors:
+        print(
+            "  (no custom monitorings; drop a <name>.toml here - see "
+            "docs/monitoring to extend detection)"
+        )
+    for mon in monitors:
+        state = "enabled " if mon.enabled else "disabled"
+        intents = ",".join(mon.intents)
+        print(f"  [{state}] {mon.name}  ({mon.platform}, {intents})")
+        print(f"            {mon.reason}")
+    for path, message in errors:
+        print(f"  [INVALID] {path.name}: {message}")
+    return 1 if errors else 0
+
+
 def _reset_all() -> int:
     """Clear every known override.
 
@@ -178,6 +207,9 @@ def run_cli(argv: list[str]) -> int:
     sub.add_parser("list", help="list every setting and its value")
     sub.add_parser("path", help="print the settings file location")
     sub.add_parser("reset-all", help="reset every setting to its default")
+    sub.add_parser(
+        "monitors", help="list the user's custom monitorings and any config errors"
+    )
     p_get = sub.add_parser("get", help="print one setting's value")
     p_get.add_argument("id")
     p_set = sub.add_parser("set", help="change one setting")
@@ -202,6 +234,8 @@ def run_cli(argv: list[str]) -> int:
         return _reset(parsed.id)
     if command == "reset-all":
         return _reset_all()
+    if command == "monitors":
+        return _monitors()
     # argparse covers the rest; defensive default.
     parser.print_help()
     return 1

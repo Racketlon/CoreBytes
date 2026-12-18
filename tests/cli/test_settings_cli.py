@@ -65,3 +65,25 @@ def test_path_prints_the_file_location(
 ) -> None:
     assert settings_cli.run_cli(["path"]) == 0
     assert str(_tmp_settings) in capsys.readouterr().out
+
+
+def test_monitors_lists_custom_and_reports_errors(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from corebytes.monitoring import monitor_config as mc
+
+    mon_dir = tmp_path / "monitor"
+    mon_dir.mkdir()
+    (mon_dir / "good.toml").write_text(
+        'name = "watch-x"\nplatform = "linux"\nintents = ["detonate"]\n'
+        'pattern = "connect"\nreason = "connected out"\nenabled = true\n'
+    )
+    (mon_dir / "bad.toml").write_text('name = "nope"\nplatform = "bsd"\n')
+    monkeypatch.setattr(mc, "MONITOR_DIR", mon_dir)
+
+    # A broken file makes the command report non-zero so a script sees it.
+    assert settings_cli.run_cli(["monitors"]) == 1
+    out = capsys.readouterr().out
+    assert "watch-x" in out
+    assert "enabled" in out
+    assert "INVALID" in out and "bad.toml" in out

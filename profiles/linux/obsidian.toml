@@ -13,8 +13,11 @@ binary = "obsidian"
 source = "official"
 
 [filesystem]
+# The box's own writable home is added by the backend (bound in at
+# /home/obsidian). A real vault folder is added per install, not here. read_write
+# lists only extra paths; empty by default so nothing of the real home leaks in.
 read_only = ["/usr", "/etc/fonts"]
-read_write = ["~/.corebytes/boxes/obsidian"]
+read_write = []
 
 [network]
 # Off by default: community plugins are untrusted code. Sync/plugin updates are

@@ -12,11 +12,12 @@ binary = "spotify"
 source = "official"
 
 [filesystem]
-# Read-only system paths the app needs to start. The box home is added by the
-# backend; it is not listed here so a profile can never point writes at the
-# real home.
+# Read-only system paths the app needs to start. The box's own writable home is
+# added by the backend (bound in at /home/spotify); it is deliberately NOT
+# listed here, so a profile can never point writes at the real home folder.
+# read_write lists only *extra* paths a box needs (none for Spotify).
 read_only = ["/usr", "/etc/fonts", "/etc/ssl"]
-read_write = ["~/.corebytes/boxes/spotify"]
+read_write = []
 
 [network]
 mode = "on"

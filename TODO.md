@@ -306,9 +306,20 @@ sandboxes. Separate from the malware analysis box: online, persistent, quiet.
       and a corrupt file reads as unverified (§9, fail closed). Tests
       `tests/appbox/test_registry.py` (8). **Next:** surface both in the GUI/CLI.
 - [ ] Signed official profiles; user profiles allowed but marked as such
-- [ ] Linux backend: bubblewrap + seccomp + **Landlock** + cgroups v2,
+- [~] Linux backend: bubblewrap + seccomp + **Landlock** + cgroups v2,
       `xdg-dbus-proxy` for D-Bus, `xdg-desktop-portal` for file pickers,
-      persistent home under `~/.corebytes/boxes/<profile>/`
+      persistent home under `~/.corebytes/boxes/<profile>/`.
+      Landed: `appbox/backend_linux.py` — `build_bwrap_command(profile)` turns a
+      resolved profile into a locked-down bwrap argv (unshare-all, cap-drop ALL,
+      ro system view, a private `/home/<name>` over a /home tmpfs so no real home
+      leaks, network only when `mode="on"`, devices/display only when declared,
+      optional seccomp + dbus-proxy socket). cgroup limits go through the helper
+      (`helper_limits()` → `HelperClient.start_sandbox`), never bwrap.
+      **Fails closed** on `mode="allowlist"` (filtering proxy not built yet).
+      Argv pinned by `tests/appbox/test_backend_linux.py` (10). **Next:**
+      Landlock layer, the net-allowlist proxy, dbus-proxy wiring, the launch
+      orchestrator (bwrap-in-cgroup via the helper) + `corebytes run --profile`,
+      and lab-validating real isolation.
 - [ ] Prefer Wayland; show a warning when a profile needs X11 (X11 lets apps
       read other windows and keystrokes)
 - [ ] Apps already installed as Flatpak: read and tighten their Flatpak

@@ -11,6 +11,11 @@ Landlock + cgroups on Linux) is a later increment; this package deliberately
 stops at producing a validated :class:`~corebytes.appbox.profile.Profile`.
 """
 
+from corebytes.appbox.backend_linux import (
+    AppBoxError,
+    build_bwrap_command,
+    helper_limits,
+)
 from corebytes.appbox.profile import (
     Profile,
     ProfileError,
@@ -24,4 +29,7 @@ __all__ = [
     "load_profile",
     "BoxRegistry",
     "BoxStatus",
+    "AppBoxError",
+    "build_bwrap_command",
+    "helper_limits",
 ]

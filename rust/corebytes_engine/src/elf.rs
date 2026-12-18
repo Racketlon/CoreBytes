@@ -39,17 +39,42 @@ pub enum ElfError {
     BigEndian,
 }
 
-/// Read `size` bytes from `offset`, clamped to the file (mirror LIEF content).
+/// Read a *section*'s bytes the way LIEF exposes `Section::content`.
 ///
-/// LIEF returns a section's bytes as `file[sh_offset .. sh_offset+sh_size]`
-/// clamped to the file's length (empty when the offset is past the end), with
-/// no special case for `SHT_NOBITS`. This reproduces that exactly so the bytes
-/// - and therefore the entropy Python computes from them - match.
-fn clamped(data: &[u8], offset: u64, size: u64) -> Vec<u8> {
-    let start = offset as usize;
-    if start >= data.len() {
+/// LIEF returns `file[sh_offset .. sh_offset+sh_size]` only when that whole
+/// range lies within the file; if the declared size would run past the end it
+/// returns an *empty* span rather than a partial slice (an all-or-nothing read),
+/// and it does not special-case `SHT_NOBITS`. Mirror that exactly so the bytes -
+/// and the entropy Python computes from them - match, including on malformed
+/// headers: a `.bss`/`.tbss` (NOBITS) section whose `sh_size` extends past EOF
+/// yields empty on both sides instead of a truncated tail. This differs from
+/// [`segment_bytes`], because LIEF treats the two kinds of content differently
+/// (CLAUDE.md §3.2 fact parity).
+fn section_bytes(data: &[u8], offset: u64, size: u64) -> Vec<u8> {
+    // Checked arithmetic: a crafted header can set offset/size near u64::MAX.
+    let end = match offset.checked_add(size) {
+        Some(end) if end <= data.len() as u64 => end,
+        // Overflow, or the range runs past EOF -> LIEF returns nothing.
+        _ => return Vec::new(),
+    };
+    data[offset as usize..end as usize].to_vec()
+}
+
+/// Read a *segment*'s bytes the way LIEF exposes `Segment::content`.
+///
+/// Unlike a section, LIEF *truncates* a segment to the stream: if `p_offset` is
+/// within the file but `p_offset + p_filesz` runs past the end, it logs "content
+/// will be truncated with the stream size" and returns the partial tail
+/// `file[p_offset .. EOF]`; only an offset at or past EOF yields empty. A real
+/// stripped payload whose final `PT_LOAD` declares more file bytes than exist
+/// hits this, so the LOAD-segment fallback must truncate (not empty) to match
+/// LIEF (CLAUDE.md §3.2 fact parity).
+fn segment_bytes(data: &[u8], offset: u64, size: u64) -> Vec<u8> {
+    if offset >= data.len() as u64 {
         return Vec::new();
     }
+    let start = offset as usize;
+    // saturating: a crafted p_filesz near u64::MAX just clamps to EOF.
     let end = start.saturating_add(size as usize).min(data.len());
     data[start..end].to_vec()
 }
@@ -82,7 +107,7 @@ fn sections_and_segments(
         .iter()
         .map(|sh| Section {
             name: shstrtab.get_at(sh.sh_name).unwrap_or("").to_string(),
-            data: clamped(data, sh.sh_offset, sh.sh_size),
+            data: section_bytes(data, sh.sh_offset, sh.sh_size),
             virtual_address: sh.sh_addr,
             raw_offset: sh.sh_offset,
             is_executable: sh.sh_flags & u64::from(SHF_EXECINSTR) != 0,
@@ -97,7 +122,7 @@ fn sections_and_segments(
         .filter(|(_, ph)| ph.p_type == PT_LOAD)
         .map(|(idx, ph)| Section {
             name: format!("[segment {idx}]"),
-            data: clamped(data, ph.p_offset, ph.p_filesz),
+            data: segment_bytes(data, ph.p_offset, ph.p_filesz),
             virtual_address: ph.p_vaddr,
             raw_offset: ph.p_offset,
             is_executable: ph.p_flags & PF_X != 0,
@@ -250,13 +275,28 @@ mod tests {
     }
 
     #[test]
-    fn clamped_reads_are_bounded() {
+    fn section_bytes_are_all_or_nothing() {
         let data = b"ABCDEFGH";
-        assert_eq!(clamped(data, 0, 4), b"ABCD");
-        assert_eq!(clamped(data, 4, 100), b"EFGH"); // size past EOF -> truncated
-        assert_eq!(clamped(data, 8, 4), b""); // offset at EOF -> empty
-        assert_eq!(clamped(data, 99, 4), b""); // offset past EOF -> empty
-        assert_eq!(clamped(data, 0, 0), b""); // zero size -> empty
+        assert_eq!(section_bytes(data, 0, 4), b"ABCD"); // within -> full slice
+        assert_eq!(section_bytes(data, 4, 4), b"EFGH"); // exactly to EOF -> full
+                                                        // Like LIEF Section::content: a range past EOF yields empty, not a tail.
+        assert_eq!(section_bytes(data, 4, 100), b""); // size past EOF -> empty
+        assert_eq!(section_bytes(data, 8, 4), b""); // offset at EOF -> empty
+        assert_eq!(section_bytes(data, 99, 4), b""); // offset past EOF -> empty
+        assert_eq!(section_bytes(data, u64::MAX, 4), b""); // overflow -> empty
+        assert_eq!(section_bytes(data, 0, 0), b""); // zero size -> empty
+    }
+
+    #[test]
+    fn segment_bytes_truncate_to_eof() {
+        let data = b"ABCDEFGH";
+        assert_eq!(segment_bytes(data, 0, 4), b"ABCD"); // within -> full slice
+                                                        // Like LIEF Segment::content: a size past EOF truncates to the tail.
+        assert_eq!(segment_bytes(data, 4, 100), b"EFGH"); // size past EOF -> tail
+        assert_eq!(segment_bytes(data, 8, 4), b""); // offset at EOF -> empty
+        assert_eq!(segment_bytes(data, 99, 4), b""); // offset past EOF -> empty
+        assert_eq!(segment_bytes(data, u64::MAX, 4), b""); // huge offset -> empty
+        assert_eq!(segment_bytes(data, 0, 0), b""); // zero size -> empty
     }
 
     #[test]

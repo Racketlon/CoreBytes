@@ -385,6 +385,131 @@ def _malformed_section_elf() -> bytes:
     return ehdr + phdr + code
 
 
+def _nobits_past_eof_elf() -> bytes:
+    """
+    Build a well-formed ELF64 with a `.bss` (NOBITS) section sized past EOF.
+
+    The section *table* is fully valid, so goblin's strict `Elf::parse`
+    succeeds; the catch is the `.bss` header: it is `SHT_NOBITS` with a
+    `sh_offset` inside the file but a `sh_size` that runs far past the end -
+    exactly the shape seen on live MalwareBazaar ELF samples, where a BSS
+    section declares a large memory size with no file content. LIEF returns an
+    *empty* `content` for such a section (an all-or-nothing read), so the native
+    `clamped` reader must do the same: a truncated tail here would add a spurious
+    "plain data section: .bss" finding that LIEF never produces (CLAUDE.md §3.2
+    fact parity). The section data itself is never past the entry - this
+    exercises the content read, not the header parse.
+
+    Returns:
+        bytes: A parseable ELF64 whose `.bss` content must resolve to empty.
+    """
+    base = 0x400000
+    text = bytes(range(16))
+    shstr = b"\x00.text\x00.bss\x00.shstrtab\x00"
+
+    def noff(token: bytes) -> int:
+        return shstr.index(token)
+
+    ph_off = 64
+    phentsize, phnum = 56, 1
+    text_off = ph_off + phentsize * phnum
+    shstr_off = text_off + len(text)
+    shoff = shstr_off + len(shstr)
+    total = shoff + 64 * 4  # four section headers (null, .text, .bss, .shstrtab)
+
+    phdr = struct.pack(  # one PT_LOAD R+X segment covering the file
+        "<IIQQQQQQ", 1, 5, 0, base, base, total, total, 0x1000
+    )
+
+    def shdr(name, typ, flags, addr, offset, size, align=1):
+        return struct.pack(
+            "<IIQQQQIIQQ", name, typ, flags, addr, offset, size, 0, 0, align, 0
+        )
+
+    shdrs = b"".join(
+        [
+            shdr(0, 0, 0, 0, 0, 0),
+            shdr(noff(b".text"), 1, 0x6, base + text_off, text_off, len(text), 16),
+            # .bss: SHT_NOBITS (8), offset inside the file but size far past EOF.
+            shdr(noff(b".bss"), 8, 0x3, base + total, text_off, total + 0x10000, 16),
+            shdr(noff(b".shstrtab"), 3, 0, 0, shstr_off, len(shstr)),
+        ]
+    )
+    ehdr = (
+        b"\x7fELF"
+        + bytes([2, 1, 1, 0])
+        + b"\x00" * 8
+        + struct.pack(
+            "<HHIQQQIHHHHHH",
+            2,  # ET_EXEC
+            0x3E,  # x86-64
+            1,
+            base + text_off,
+            ph_off,
+            shoff,
+            0,
+            64,
+            phentsize,
+            phnum,
+            64,
+            4,  # e_shnum
+            3,  # e_shstrndx
+        )
+    )
+    return ehdr + phdr + text + shstr + shdrs
+
+
+def _segment_past_eof_elf() -> bytes:
+    """
+    Build a stripped ELF64 whose `PT_LOAD` declares more file bytes than exist.
+
+    Like `_stripped_elf` (no section headers, so the analyser falls back to LOAD
+    segments), but the single `PT_LOAD` sets `p_filesz`/`p_memsz` past the end of
+    the file - the shape a real stripped payload produces when its last segment
+    over-declares its file size. LIEF *truncates* such a segment to the stream
+    ("content will be truncated with the stream size") and returns the partial
+    tail, so the native segment reader must truncate too, not empty it. This is
+    the deliberate contrast to `elf_nobits_past_eof`, where a *section* past EOF
+    resolves to empty: it locks the section-vs-segment split in the content
+    reader (CLAUDE.md §3.2 fact parity).
+
+    Returns:
+        bytes: A section-less ELF64 whose LOAD segment over-runs the file.
+    """
+    base = 0x400000
+    code = bytes(range(32))
+    ph_off = 64
+    phentsize, phnum = 56, 1
+    code_off = ph_off + phentsize * phnum
+    total = code_off + len(code)
+    # p_filesz / p_memsz run 0x1000 past EOF: LIEF truncates the content to EOF.
+    phdr = struct.pack(
+        "<IIQQQQQQ", 1, 5, 0, base, base, total + 0x1000, total + 0x1000, 0x1000
+    )
+    ehdr = (
+        b"\x7fELF"
+        + bytes([2, 1, 1, 0])
+        + b"\x00" * 8
+        + struct.pack(
+            "<HHIQQQIHHHHHH",
+            2,  # ET_EXEC
+            0x3E,  # x86-64
+            1,
+            base + code_off,
+            ph_off,
+            0,  # e_shoff = 0 (no sections)
+            0,
+            64,
+            phentsize,
+            phnum,
+            0,
+            0,
+            0,
+        )
+    )
+    return ehdr + phdr + code
+
+
 def _pe_image(
     sections: list[tuple[bytes, int, int, int, int]],
     body: bytes,
@@ -688,6 +813,8 @@ def byte_samples() -> dict[str, bytes]:
         "elf_dynamic": _dynamic_elf(),
         "elf_stripped": _stripped_elf(),
         "elf_malformed_sections": _malformed_section_elf(),
+        "elf_nobits_past_eof": _nobits_past_eof_elf(),
+        "elf_segment_past_eof": _segment_past_eof_elf(),
         "pe_no_sections": _pe_no_sections(),
         "pe_sections": _pe_sections(),
         "pe_clamped_section": _pe_clamped_section(),
@@ -707,7 +834,12 @@ def elf_samples() -> dict[str, bytes]:
     ``elf_dynamic`` exercises sections/symbols/libraries; ``elf_stripped``
     exercises the LOAD-segment fallback; ``elf_malformed_sections`` exercises the
     tolerant parse tier (goblin's strict parse rejects it, LIEF and the tolerant
-    tier fall back to the segment).
+    tier fall back to the segment); ``elf_nobits_past_eof`` has a valid section
+    table but a ``.bss`` whose declared size runs past EOF, so the section
+    content read must resolve to empty on both sides; ``elf_segment_past_eof`` is
+    its deliberate opposite - a LOAD segment that over-runs the file, which LIEF
+    (and so the native reader) *truncates* to EOF rather than empties. Together
+    they pin the section-vs-segment split in the content reader.
 
     Returns:
         dict[str, bytes]: ELF sample names mapped to their bytes.
@@ -720,6 +852,8 @@ def elf_samples() -> dict[str, bytes]:
             "elf_dynamic",
             "elf_stripped",
             "elf_malformed_sections",
+            "elf_nobits_past_eof",
+            "elf_segment_past_eof",
         )
     }
 

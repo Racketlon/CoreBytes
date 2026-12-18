@@ -356,6 +356,48 @@ confinement one.
   refuses reconfiguration. Regression tests `TestForceUtf8Stdio`.
 - **Status**: **PATCHED** (branch `refactor/corebytes-2.0`)
 
+### 6.4 Windows detonation: short-lived DNS phone-home evaded the monitor
+
+- **Vulnerability (detection gap, measured in the lab)**: a sample that resolved
+  a remote host name and then exited quickly escaped the Windows phone-home
+  detector most of the time. End-to-end validation on FlareVM (Sandboxie-Plus +
+  Sysmon, VM on an isolated internal network, **custom benign C# payload** that
+  calls `Dns.GetHostEntry("sync.corebytes-lab.internal")` then exits, no real
+  sample, no network) showed the box containing the call correctly (Sysmon event
+  22 logged with blocked status `9701`, exactly as `windows/policy.py` expects)
+  **yet CoreBytes reported the run clean**. Root cause: the Windows DNS client
+  flushes its query events to the `Microsoft-Windows-Sysmon/Operational` channel
+  with a lag of a second or more, and CoreBytes reads the channel by polling
+  `wevtutil`, not a synchronous pipe like the Linux strace box. When the sample
+  exited, the post-exit catch-up (`_settle_trace`) bailed after two consecutive
+  **empty** poll rounds (~0.8 s of silence) — but that silence was not "the run
+  is judged", it was the gap *before* the laggy DNS event surfaced. The trusted
+  evidence existed and matched the `sysmon_dns_query` signal row; the tail simply
+  stopped reading before it arrived. Measured catch rate on the short payload:
+  **1 in 6**. A payload kept alive 15 s (so the event surfaced mid-run, caught by
+  the main loop rather than the settle) was caught **4/4**, isolating the cause
+  as the end-of-run window, not the rule, the focus filter or the box. A sample
+  that phones home and exits is the common case, so this was a real evasion of a
+  high-signal detector (invariant 8: the sandbox must fail *toward* detection).
+- **Patch**: the detonate settle now polls a full, bounded grace window
+  (`SYSMON_SETTLE_GRACE_SECONDS`, tunable, default 6 s) and **never bails on a
+  quiet stream** — because some evidence is latency-bound, not order-bound, a
+  silent gap is not proof the run is judged. It still returns the instant a
+  finding fires, and only runs when the sample exited on its own with no finding
+  yet, so a caught sample pays nothing and only a clean quick-exit detonation
+  waits the grace. Non-detonate runs (app boxes) keep the short, responsive
+  quiet-bail (`SYSMON_SETTLE_QUICK_SECONDS`), as they are not judged on a late
+  phone-home. Both constants live in `configs.py` (tunable, invariant 7). Nothing
+  about confinement, policy resolution or the verdict rules changed; the fix only
+  widens the observation window so the trusted Sysmon stream is read to
+  completion. Regression tests `TestSettleGraceCatchesLaggyPhoneHome`
+  (a tail whose event surfaces only after several empty polls is caught on the
+  full grace and, by contrast, missed under the quiet-bail grace). **Lab re-run
+  on the same short payload: 1/6 → 6/6 caught**, each kill firing at ~6.5 s when
+  the DNS event finally surfaced. The custom payload stayed in the lab and
+  nothing offensive entered the repo (§8).
+- **Status**: **PATCHED** (branch `refactor/corebytes-2.0`)
+
 ---
 
 **Verdict**: All findings are patched. Rebuild the standalone binary and re-run the PoCs before release.

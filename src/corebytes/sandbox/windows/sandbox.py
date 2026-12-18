@@ -27,6 +27,8 @@ from corebytes.config.configs import (
     SANDBOX_CONFIG_FOLDER,
     SANDBOXIE_LAUNCH_WINDOW_SECONDS,
     SANDBOXIE_POLL_SECONDS,
+    SYSMON_SETTLE_GRACE_SECONDS,
+    SYSMON_SETTLE_QUICK_SECONDS,
 )
 from corebytes.config.constants import SANDBOXIE_KILL_EXIT_CODE
 from corebytes.monitoring import MonitorHandler, handler_for_platform
@@ -449,9 +451,18 @@ class WindowsSandbox:
 
             # The bounded catch-up keeps the trace complete (the Linux
             # box flushes its pipe after exit the same way); the final
-            # tick sweeps whatever the catch-up left queued.
+            # tick sweeps whatever the catch-up left queued. A detonation
+            # waits the full grace (not a quiet-bail): a phone-home's
+            # Sysmon DNS event can land a second or more after the sample
+            # already exited, so "the stream went quiet" is not proof the
+            # run is judged - only the grace expiring is.
+            settle_grace = (
+                SYSMON_SETTLE_GRACE_SECONDS
+                if policy.intent == "detonate"
+                else SYSMON_SETTLE_QUICK_SECONDS
+            )
             signal_reason = signal_reason or self._settle_trace(
-                tail, trace_chunks, trace_consumer
+                tail, trace_chunks, trace_consumer, settle_grace
             )
             if signal_reason is None:
                 signal_reason = self._drain_trace(
@@ -607,22 +618,34 @@ class WindowsSandbox:
         tail: SysmonTrace,
         trace_chunks: list[bytes],
         trace_consumer: Callable[[str], None] | None,
+        grace: float = SYSMON_SETTLE_GRACE_SECONDS,
     ) -> str | None:
         """
         Catch up on events that were still in flight when the run ended.
 
-        The boxed program dies in under a second, faster than the
-        wevtutil poller's cadence: /wait returning does not mean the
-        channel drained. A short bounded wait polls until two
-        consecutive empty cycles (the same graceful tail a Linux pipe
-        reader gets from its flush) and scans whatever arrives, so
-        short-lived malicious work is judged too.
+        The boxed program dies in under a second, faster than the wevtutil
+        poller's cadence: /wait returning does not mean the channel drained.
+
+        A detonation (the long grace) polls the WHOLE grace window and never
+        bails on a quiet stream. Some evidence is latency-bound, not
+        order-bound: the Windows DNS client flushes a query event (Sysmon
+        event 22) to the channel a second or more after the call, so a sample
+        that phones home and exits leaves a gap of silence before its event
+        surfaces. A quiet-bail here mistook that gap for "the run is judged"
+        and let short-lived phone-homes through (lab: caught ~1 in 6; see
+        SYSMON_SETTLE_GRACE_SECONDS). Waiting the full grace closes that gap
+        and still returns the instant a finding fires. A short, non-detonate
+        grace keeps the old quiet-bail responsiveness, since those runs are
+        not judged on a late phone-home.
 
         Args:
             tail (SysmonTrace): The running trace tail.
             trace_chunks (list[bytes]): Accumulated trace bytes.
             trace_consumer (Callable[[str], None] | None): The
                 downstream trace receiver, or None.
+            grace (float): How long to keep polling after the box emptied.
+                The detonate default waits the full window; a caller that
+                passes the short quick grace keeps the quiet-bail.
 
         Returns:
             str | None: The finding reason, or None.
@@ -630,9 +653,15 @@ class WindowsSandbox:
         """
         if tail is None:
             return None
-        deadline = time.monotonic() + 2.0
+        # Only the short, non-detonate grace is allowed to bail early on a
+        # quiet stream; a detonation must wait the whole window so a laggy
+        # phone-home event is never missed (fail toward detection).
+        quiet_bail = grace <= SYSMON_SETTLE_QUICK_SECONDS
+        deadline = time.monotonic() + grace
         empty_rounds = 0
-        while empty_rounds < 2 and time.monotonic() < deadline:
+        while time.monotonic() < deadline:
+            if quiet_bail and empty_rounds >= 2:
+                break
             grew = len(b"".join(trace_chunks))
             time.sleep(tail.poll_seconds)
             reason = self._drain_trace(tail, trace_chunks, trace_consumer)

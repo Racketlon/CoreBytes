@@ -1019,6 +1019,27 @@ SANDBOXIE_POLL_SECONDS = 0.5
 # chatter on the analysis VM.
 SYSMON_POLL_SECONDS = 0.4
 
+# How long the detonate settle keeps polling the Sysmon channel after the
+# sample's box has emptied, in seconds. The Windows DNS client flushes its
+# query events (Sysmon event 22) to the Operational channel with a lag of a
+# second or more, so a sample that resolves a phone-home host name and then
+# exits is already gone before its event surfaces. The settle therefore must
+# NOT treat a quiet stream as "done" on a detonate run: it polls the full grace
+# so a late event is still scanned. Measured in the lab (FlareVM, isolated,
+# custom benign DNS payload): a short-lived phone-home surfaced up to ~2 s after
+# the process exited and was caught only ~1 in 6 runs with the old quiet-bail
+# settle; a run kept alive 15 s was caught 4/4. 6 s gives margin over the
+# observed lag without stretching a clean detonate run unduly (it still returns
+# the instant a finding fires, and only applies when the sample exited on its
+# own with no finding yet). Raise it on a slow analysis VM where DNS events lag
+# further. Non-detonate runs keep the short, responsive settle.
+SYSMON_SETTLE_GRACE_SECONDS = 6.0
+
+# The short settle for non-detonate runs (app boxes): a brief quiet-bail catch-up
+# is enough because they are not judged on a late phone-home the way a detonation
+# is, and responsiveness matters more there.
+SYSMON_SETTLE_QUICK_SECONDS = 2.0
+
 # Sysmon must be installed with installers/assets/sysmon-corebytes.xml.
 # A stock `sysmon -i` without config does not record DNS queries (22)
 # or file deletes (23/26), which the signal tables judge on. The

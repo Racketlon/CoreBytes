@@ -25,6 +25,10 @@ use corebytes_schema::helper::{
     HELPER_PROTOCOL_VERSION,
 };
 
+pub mod sandbox;
+
+use crate::sandbox::{SandboxError, SandboxManager};
+
 /// The helper crate version, reported by [`HelperOp::Version`].
 pub const HELPER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -183,10 +187,7 @@ fn validate_limits(caps: &ResourceLimits) -> Result<(), (ErrorCode, String)> {
 /// The [`Outcome`] for the operation.
 fn dispatch(op: &HelperOp) -> Outcome {
     match op {
-        HelperOp::Version => Outcome::Version {
-            helper_version: HELPER_VERSION.to_string(),
-            protocol_version: HELPER_PROTOCOL_VERSION,
-        },
+        HelperOp::Version => version_outcome(),
         HelperOp::Ping => Outcome::Pong,
         HelperOp::Status => Outcome::Status {
             instances: Vec::new(),
@@ -194,6 +195,18 @@ fn dispatch(op: &HelperOp) -> Outcome {
         HelperOp::StartSandbox { .. } => refused("start_sandbox"),
         HelperOp::StopSandbox { .. } => refused("stop_sandbox"),
         HelperOp::SetLimits { .. } => refused("set_limits"),
+    }
+}
+
+/// Build the [`Outcome::Version`] answer (shared by the refusing and the
+/// privileged dispatchers).
+///
+/// # Returns
+/// The version outcome stamped with the crate and protocol versions.
+fn version_outcome() -> Outcome {
+    Outcome::Version {
+        helper_version: HELPER_VERSION.to_string(),
+        protocol_version: HELPER_PROTOCOL_VERSION,
     }
 }
 
@@ -208,6 +221,112 @@ fn refused(operation: &str) -> Outcome {
     Outcome::Refused {
         operation: operation.to_string(),
         reason: "privileged execution is not enabled in this build".to_string(),
+    }
+}
+
+/// A dispatcher that actually carries out state-changing operations.
+///
+/// Where the free [`handle`] function *refuses* every state-changing op, a
+/// `Dispatcher` executes it against a [`SandboxManager`]. Only the privileged
+/// socket server (run as root) builds one; the unprivileged stdin binary and
+/// the fuzzer keep calling [`handle`], so the code path that can change the
+/// system is explicit and small (CLAUDE.md invariant 11). It shares the exact
+/// same front door - [`parse_and_validate`] - so the validation an attacker
+/// must get past is identical whether or not execution is enabled.
+pub struct Dispatcher {
+    manager: SandboxManager,
+}
+
+impl Dispatcher {
+    /// Build a dispatcher over a sandbox manager.
+    ///
+    /// # Arguments
+    /// * `manager` - the cgroup v2 manager the operations act through.
+    ///
+    /// # Returns
+    /// A [`Dispatcher`].
+    pub fn new(manager: SandboxManager) -> Self {
+        Self { manager }
+    }
+
+    /// Handle one raw request, executing state-changing operations.
+    ///
+    /// Size-bound, parse, validate (all shared with [`handle`]), then real
+    /// dispatch. Never panics; a validation failure or an operation error maps
+    /// to a typed [`Outcome::Error`] and the system is left as the operation
+    /// found it (fail closed).
+    ///
+    /// # Arguments
+    /// * `raw` - the bytes of one JSON request message.
+    ///
+    /// # Returns
+    /// The [`HelperResponse`] to serialize back to the caller.
+    pub fn handle(&self, raw: &[u8]) -> HelperResponse {
+        HelperResponse::new(match parse_and_validate(raw) {
+            Ok(op) => self.dispatch(op),
+            Err((code, message)) => Outcome::Error { code, message },
+        })
+    }
+
+    /// Execute one validated operation.
+    ///
+    /// # Arguments
+    /// * `op` - a validated, in-menu operation.
+    ///
+    /// # Returns
+    /// The [`Outcome`].
+    fn dispatch(&self, op: HelperOp) -> Outcome {
+        match op {
+            HelperOp::Version => version_outcome(),
+            HelperOp::Ping => Outcome::Pong,
+            HelperOp::Status => Outcome::Status {
+                instances: self.manager.status(),
+            },
+            HelperOp::StartSandbox { instance, limits } => self.finish(
+                "start_sandbox",
+                &instance,
+                self.manager.start(&instance, &limits),
+            ),
+            HelperOp::StopSandbox { instance } => {
+                self.finish("stop_sandbox", &instance, self.manager.stop(&instance))
+            }
+            HelperOp::SetLimits { instance, limits } => self.finish(
+                "set_limits",
+                &instance,
+                self.manager.set_limits(&instance, &limits),
+            ),
+        }
+    }
+
+    /// Map a sandbox operation's result to an [`Outcome`].
+    ///
+    /// # Arguments
+    /// * `operation` - the operation tag.
+    /// * `instance` - the instance it acted on.
+    /// * `result` - what the [`SandboxManager`] returned.
+    ///
+    /// # Returns
+    /// [`Outcome::Ok`] on success, else a typed [`Outcome::Error`]. The error
+    /// message never echoes caller input beyond the fixed operation tag.
+    fn finish(&self, operation: &str, instance: &str, result: Result<(), SandboxError>) -> Outcome {
+        match result {
+            Ok(()) => Outcome::Ok {
+                operation: operation.to_string(),
+                instance: instance.to_string(),
+            },
+            Err(SandboxError::NotFound) => Outcome::Error {
+                code: ErrorCode::NotFound,
+                message: format!("no managed instance for {operation}"),
+            },
+            Err(SandboxError::BadInstancePath) => Outcome::Error {
+                code: ErrorCode::InvalidArgument,
+                message: format!("instance path rejected for {operation}"),
+            },
+            Err(SandboxError::Io(_)) => Outcome::Error {
+                code: ErrorCode::OperationFailed,
+                message: format!("{operation} could not be completed"),
+            },
+        }
     }
 }
 
@@ -387,5 +506,76 @@ mod tests {
                 .collect();
             let _ = handle(&bytes);
         }
+    }
+
+    /// A dispatcher over a fresh temp cgroup root.
+    fn dispatcher() -> (Dispatcher, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "corebytes-helper-disp-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        (Dispatcher::new(SandboxManager::new(root.clone())), root)
+    }
+
+    #[test]
+    fn dispatcher_executes_the_sandbox_lifecycle() {
+        let (disp, _root) = dispatcher();
+        let start = r#"{"protocol_version":1,"op":{"type":"start_sandbox",
+            "instance":"run-01","limits":{"memory_bytes":1073741824,"pids":128,
+            "cpu_percent":25}}}"#;
+        assert!(matches!(
+            disp.handle(start.as_bytes()).outcome,
+            Outcome::Ok { ref operation, .. } if operation == "start_sandbox"
+        ));
+        // status now lists the instance.
+        match disp
+            .handle(br#"{"protocol_version":1,"op":{"type":"status"}}"#)
+            .outcome
+        {
+            Outcome::Status { instances } => {
+                assert_eq!(instances.len(), 1);
+                assert_eq!(instances[0].instance, "run-01");
+            }
+            other => panic!("expected status, got {other:?}"),
+        }
+        let stop = br#"{"protocol_version":1,"op":{"type":"stop_sandbox","instance":"run-01"}}"#;
+        assert!(matches!(
+            disp.handle(stop).outcome,
+            Outcome::Ok { ref operation, .. } if operation == "stop_sandbox"
+        ));
+    }
+
+    #[test]
+    fn dispatcher_reports_not_found_for_unknown_instance() {
+        let (disp, _root) = dispatcher();
+        let stop = br#"{"protocol_version":1,"op":{"type":"stop_sandbox","instance":"ghost"}}"#;
+        assert!(matches!(
+            disp.handle(stop).outcome,
+            Outcome::Error {
+                code: ErrorCode::NotFound,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn dispatcher_still_rejects_bad_input_before_executing() {
+        let (disp, _root) = dispatcher();
+        // A bad instance id must be refused at validation, never reach the ops.
+        let bad = br#"{"protocol_version":1,"op":{"type":"start_sandbox",
+            "instance":"../escape","limits":{"memory_bytes":1073741824,"pids":1,
+            "cpu_percent":1}}}"#;
+        assert!(matches!(
+            disp.handle(bad).outcome,
+            Outcome::Error {
+                code: ErrorCode::InvalidArgument,
+                ..
+            }
+        ));
     }
 }

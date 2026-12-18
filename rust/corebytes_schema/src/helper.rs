@@ -172,6 +172,13 @@ pub enum Outcome {
         /// manages no privileged state yet).
         instances: Vec<InstanceStatus>,
     },
+    /// A state-changing operation completed successfully.
+    Ok {
+        /// The operation tag that succeeded (e.g. `start_sandbox`).
+        operation: String,
+        /// The instance it acted on.
+        instance: String,
+    },
     /// A well-formed, in-menu, valid state-changing request that this build
     /// declines to execute because privileged dispatch is not enabled.
     Refused {
@@ -211,4 +218,11 @@ pub enum ErrorCode {
     /// A field was present but out of range or malformed (bad instance id,
     /// a limit outside [`limits`]).
     InvalidArgument,
+    /// The operation named an instance the helper does not manage (e.g.
+    /// `stop_sandbox` / `set_limits` on an unknown instance).
+    NotFound,
+    /// A valid operation failed while being carried out (e.g. a cgroup write
+    /// error). The helper did not complete it; the caller should treat the
+    /// sandbox state as unknown and fail closed.
+    OperationFailed,
 }

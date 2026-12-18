@@ -163,6 +163,37 @@ triage is reported as "no red flags", never "safe": it is a hint, not proof, so
 the notification always points back at the sandbox. The systemd user unit that
 starts the daemon, and richer scheduling, are later steps.
 
+## App boxes (Phase 3, Python + the helper)
+
+An app box runs an everyday app (Spotify, Obsidian) in a persistent,
+profile-defined sandbox. The package `corebytes/appbox/` owns the Python side:
+
+- **Profiles are data** (`profile.py`). A TOML profile declares the binary,
+  path bindings, network stance, devices, D-Bus names, limits and display
+  policy; `load_profile` validates and resolves all of it and **fails closed**
+  on anything it cannot make safe (an unknown key, a bad name, a relative or
+  `..` path, an out-of-range limit). It never launches anything.
+- **Two states, never conflated** (`registry.py`). A box tracks *launched* and
+  *isolation-tested* as independent facts (§9); a launch never implies the box
+  was verified to confine.
+- **The backend is the confinement** (`backend_linux.py`). `build_bwrap_command`
+  turns a profile into a locked-down bubblewrap argv — `--unshare-all`,
+  `--cap-drop ALL`, a read-only system view, a private `/home/<name>` over a
+  `/home` tmpfs so no real home leaks, and network/devices/display only when the
+  profile asks. It is argv-pinned by tests, mirroring the malware backend.
+- **The launcher ties it together** (`launcher.py`, `corebytes run --profile`).
+  It builds the argv first (fail-closed before any state), asks the helper to
+  create the cgroup and **delegate** its membership to the user, spawns
+  bubblewrap, and — in the child, before the app execs — joins the delegated
+  cgroup so the app is capped from its first instruction. Resource caps are the
+  helper's cgroup v2 limits, never bubblewrap's. If the helper is unreachable or
+  refuses, the app is **not** run (invariants 8, 9); if the spawn fails the
+  cgroup is torn down.
+
+Still to come: a Landlock layer, a network-allowlist proxy, D-Bus proxy wiring,
+and the GUI tab (CLI parity, invariant 6). Real isolation is lab-validated
+before any merge (§7).
+
 ## Crossing data structures
 
 | Structure | Where you meet it | Note |

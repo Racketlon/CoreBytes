@@ -316,10 +316,18 @@ sandboxes. Separate from the malware analysis box: online, persistent, quiet.
       optional seccomp + dbus-proxy socket). cgroup limits go through the helper
       (`helper_limits()` → `HelperClient.start_sandbox`), never bwrap.
       **Fails closed** on `mode="allowlist"` (filtering proxy not built yet).
-      Argv pinned by `tests/appbox/test_backend_linux.py` (10). **Next:**
-      Landlock layer, the net-allowlist proxy, dbus-proxy wiring, the launch
-      orchestrator (bwrap-in-cgroup via the helper) + `corebytes run --profile`,
-      and lab-validating real isolation.
+      Argv pinned by `tests/appbox/test_backend_linux.py` (10).
+      **Cgroup placement landed:** the helper now *delegates* a new cgroup's
+      membership files (`cgroup.procs`/`threads`/`subtree_control`) to the
+      authenticated caller uid on `start_sandbox` while the limit files stay
+      root-owned (secure delegation — the owner places tasks but cannot raise
+      caps). **Launcher landed** (`appbox/launcher.py`): build argv → helper
+      creates+delegates the cgroup → spawn bwrap joining the cgroup in a child
+      `preexec_fn` before exec → record the launch; fail-closed on every path
+      (helper down/refuses → no launch; spawn fails → cgroup torn down).
+      `corebytes run --profile <name>` is wired (`cli/entry.py`). **Next:**
+      Landlock layer, the net-allowlist proxy, dbus-proxy wiring, and
+      lab-validating real isolation with an installed app.
 - [ ] Prefer Wayland; show a warning when a profile needs X11 (X11 lets apps
       read other windows and keystrokes)
 - [ ] Apps already installed as Flatpak: read and tighten their Flatpak

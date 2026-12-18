@@ -1,0 +1,1 @@
+{"protocol_version":1,"op":{"type":"start_sandbox","instance":"run-01","limits":{"memory_bytes":1073741824,"pids":512,"cpu_percent":50}}}

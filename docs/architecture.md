@@ -94,6 +94,33 @@ speed win / no mature Rust option). Parser-byte parsing is verified against the
 Python reference in `tests/parity/` and timed in `benchmarks/`; the Rust work
 lives on the `refactor/corebytes-2.0` branch.
 
+## The privileged helper (Phase 2, Rust)
+
+The helper is the only component that will ever run as root. Invariant 11 makes
+it **a fixed menu, not a shell**: it accepts only the typed operations defined in
+`corebytes_schema::helper` and never builds a command line from caller or sample
+input. The menu is versioned independently of the fact schema
+(`HELPER_PROTOCOL_VERSION`); the wire format is one JSON object per message over
+a local socket / named pipe. The read-only operations are `version`, `ping` and
+`status`; the state-changing ones are `start_sandbox`, `stop_sandbox` and
+`set_limits` (each taking a validated instance id and bounded cgroup limits).
+
+`corebytes_helper::handle` is the unprivileged front door and the single thing
+the fuzzer (`corebytes_helper/fuzz`) exercises: it **size-bounds**, **parses**
+(`serde` with `deny_unknown_fields` and a closed operation-tag set — an unknown
+field or op is a parse error), **validates** (an allowlist instance id that can
+hold no path separator or metacharacter, and resource limits clamped to a hard
+range), then **dispatches**. It never panics on any input and always returns a
+well-formed response.
+
+In this build dispatch is **fail-closed**: read-only ops are answered and every
+state-changing op is *refused* — nothing is executed and nothing runs as root
+(invariants 2, 8). The `corebytes-helper` binary runs this same pipeline over
+stdin/stdout. The real privileged dispatch (cgroup/mount), the socket with its
+caller check (`SO_PEERCRED` / polkit), and wiring `cli/entry.py`'s helper stub
+are a later, separately signed-off increment; only the refusing arms of the
+dispatcher change when it lands.
+
 ## Crossing data structures
 
 | Structure | Where you meet it | Note |

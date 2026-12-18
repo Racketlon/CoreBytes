@@ -1,0 +1,1 @@
+{"protocol_version":1,"op":{"type":"set_limits","instance":"run-01","limits":{"memory_bytes":2147483648,"pids":256,"cpu_percent":25}}}

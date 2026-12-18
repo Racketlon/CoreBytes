@@ -10,6 +10,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod helper;
+
 /// The version of the fact schema this build speaks.
 ///
 /// Bump this whenever any fact type in this crate changes shape. The Python

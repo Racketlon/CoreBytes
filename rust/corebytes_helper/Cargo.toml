@@ -1,0 +1,26 @@
+# The privileged helper (CLAUDE.md invariant 11): a fixed menu of typed
+# operations, run as root in the final design. This build ships the unprivileged
+# foundation only - the IPC protocol parser, argument validation and a
+# fail-closed dispatcher that refuses every state-changing op. No code here runs
+# as root or executes anything yet; that lands in a later, signed-off increment.
+[package]
+name = "corebytes_helper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "corebytes_helper"
+path = "src/lib.rs"
+
+[[bin]]
+name = "corebytes-helper"
+path = "src/main.rs"
+
+[dependencies]
+# The shared, versioned request/response menu.
+corebytes_schema = { workspace = true }
+serde = { workspace = true }
+# JSON is the one-object-per-message wire format for the local socket / pipe.
+serde_json = { workspace = true }

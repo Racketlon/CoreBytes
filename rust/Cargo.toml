@@ -5,7 +5,7 @@
 # (CLAUDE.md invariants 9 and §3.2). One Cargo.lock for the whole workspace.
 [workspace]
 resolver = "2"
-members = ["corebytes_schema", "corebytes_engine"]
+members = ["corebytes_schema", "corebytes_engine", "corebytes_helper"]
 
 [workspace.package]
 version = "0.1.0"
@@ -15,6 +15,9 @@ repository = "https://github.com/Racketlon/CoreBytes"
 
 [workspace.dependencies]
 serde = { version = "1.0.230", features = ["derive"] }
+# JSON wire format for the privileged-helper IPC (corebytes_helper). A
+# well-known, audited crate; added for Phase 2's one-object-per-message protocol.
+serde_json = { version = "1.0.145" }
 corebytes_schema = { path = "corebytes_schema" }
 
 # Smaller, faster release artifacts for the bundled extension module.

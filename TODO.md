@@ -225,15 +225,26 @@ Goal: one executable, several modes; only a small Rust helper runs as root.
       each stub a real implementation (below).
 - [ ] `corebytes daemon` (Python): Downloads watcher, scheduled scans, app-box
       manager, later sync. Started by a systemd **user** unit / Windows login
-- [ ] `corebytes helper` (Rust, `corebytes_helper`): fixed list of typed
+- [~] `corebytes helper` (Rust, `corebytes_helper`): fixed list of typed
       operations only (CLAUDE.md invariant 11); dispatched at the very top of
-      the entry point before PySide6 or other heavy imports
+      the entry point before PySide6 or other heavy imports.
+      Landed: the `corebytes_helper` crate + the versioned IPC menu in
+      `corebytes_schema::helper` (`version`/`ping`/`status` read-only,
+      `start_sandbox`/`stop_sandbox`/`set_limits`). `handle()` is the
+      unprivileged front door: size-bound → parse (`deny_unknown_fields`,
+      closed tag set) → validate (instance-id allowlist, bounded cgroup limits)
+      → dispatch. Read-only ops are answered; every state-changing op is
+      **refused** (no root, no execution) — fail closed (invariants 2, 8).
+      A `corebytes-helper` stdin/stdout bin runs the same pipeline.
+      **Next (needs go-ahead):** real privileged dispatch (cgroup/mount), the
+      local socket + caller check, and wiring `cli/entry.py`'s helper stub.
 - [ ] Linux: socket-activated `corebytes-helper.socket`, caller check with
       `SO_PEERCRED` + polkit rule; exits when idle; logs every command
 - [ ] Windows: helper as a Windows service, named pipe with caller check
 - [ ] The helper only runs from the root-owned install folder, never from a
       user-writable path
-- [ ] Fuzz the helper's IPC parser
+- [x] Fuzz the helper's IPC parser — `corebytes_helper/fuzz` (`request` target
+      over `handle`), synthetic JSON seeds, run in the CI fuzz job per push
 - [ ] Move `--background`, `--ps`, `--kill` handling to talk to the daemon,
       keeping the same CLI flags and GUI behaviour
 - [ ] Installers add the units, polkit rule and Windows service *needs go-ahead*

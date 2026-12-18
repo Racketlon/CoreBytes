@@ -302,6 +302,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "corebytes_helper"
+version = "0.1.0"
+dependencies = [
+ "corebytes_schema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "corebytes_schema"
 version = "0.1.0"
 dependencies = [

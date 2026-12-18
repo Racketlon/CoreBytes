@@ -143,6 +143,17 @@ jobs:
             echo "::endgroup::"
           done
 
+      # The privileged helper's IPC parser is fuzzed too (invariant 11, §5): a
+      # crash in the code that reads bytes off the root socket is a security bug.
+      - name: Fuzz the helper IPC parser briefly
+        working-directory: rust/corebytes_helper
+        run: |
+          echo "::group::fuzz request"
+          mkdir -p fuzz/corpus/request
+          cargo +nightly fuzz run request fuzz/corpus/request fuzz/seeds/request \
+            -- -max_total_time=30 -timeout=10
+          echo "::endgroup::"
+
   engine-windows:
     name: Native engine build + import (Windows)
     runs-on: windows-latest

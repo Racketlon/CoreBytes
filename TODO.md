@@ -352,7 +352,27 @@ sandboxes. Separate from the malware analysis box: online, persistent, quiet.
       overrides; applying one goes through the helper and needs confirmation
 - [ ] GUI tab "App boxes & jobs" with CLI parity (CLAUDE.md invariant 6)
 
-## Phase 4 — Kernel-level tracers
+## Phase 4 — Settings, extensible monitors, and kernel-level tracers
+
+### Settings & extensible monitors (cross-platform, shared Python)
+
+Goal: let the user tune detection and choose which monitorings run, from one
+`~/.corebytes` config, via CLI and GUI — without ever exposing a confinement knob.
+
+- [x] `~/.corebytes/settings.json` override layer (`config/settings.py`): a
+      curated, bounded **allowlist** over `configs.py` tunables (entropy level,
+      HA timeout, perf knobs), applied at config load, fail-closed on anything
+      invalid; confinement knobs (human gate, seccomp, policy) are never settable
+- [x] `corebytes settings` CLI view (list/get/set/reset/reset-all/path)
+- [ ] `~/.corebytes/monitor/` extensible monitor config: enable/disable built-in
+      monitorings, and add custom **declarative** detectors (data, never code —
+      §9), merged into the signal tables and validated/bounded like any input
+- [ ] GUI Settings tab: mirror the CLI settings + monitor toggles (invariant 6)
+- [ ] Windows app-box backend (Sandboxie-Plus box + Job Object + WFP + a SYSTEM
+      named-pipe helper; investigate AppContainer + mitigation policies) *needs
+      go-ahead on scope*
+
+### Kernel-level tracers
 
 Goal: richer, harder-to-evade evidence than strace and Sysmon.
 

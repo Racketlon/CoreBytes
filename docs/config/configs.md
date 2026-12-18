@@ -5,6 +5,22 @@
 collects the values that are *not* tuning (fixed ABI, kernel codes), and
 `env.py` loads the API keys.
 
+## User overrides: `config/settings.py` + `~/.corebytes/settings.json`
+
+A subset of `configs.py` is **user-tunable at runtime** through
+`config/settings.py` (Phase 4). It owns a curated *allowlist* of settings — the
+entropy level, the Hybrid Analysis timeout, a few perf knobs — each with an id,
+the `configs.py` global it maps to, and hard bounds. At the end of its own load
+`configs.py` calls `apply_user_overrides(globals())`, which reads
+`~/.corebytes/settings.json`, validates each entry against the allowlist, and
+rebinds only the allowed globals before any consumer imports them. Anything
+missing, unknown or out of range is skipped and the shipped default stands (fail
+closed), and the function never raises, so a bad settings file can never break
+config loading. Only allowlisted ids are touchable, so **no setting can reach a
+confinement knob** (the human gate, seccomp lists, policy resolution, sandbox
+paths are deliberately absent). The CLI (`corebytes settings`) and the GUI
+Settings tab are two views over this one file (invariant 6).
+
 ## Tuning table
 
 | Constant | Value | Used for |

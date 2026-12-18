@@ -1294,3 +1294,16 @@ GUI_HOME_INTRO = (
     "Analyse a file first. Detonation is a separate, confirmed step. "
     "Nothing here runs a sample without your approval."
 )
+
+# --- User overrides (Phase 4) ------------------------------------------------
+# Apply the user's ~/.corebytes/settings.json on top of the shipped defaults
+# above. This import is deliberately at the end of the module (not the top): it
+# must run only after every tunable global is defined, and it rebinds a curated,
+# bounded allowlist of them in place. Only values named in config/settings.py's
+# REGISTRY can change here - never a confinement knob - and an invalid or unknown
+# entry is ignored so the shipped default stands (fail closed, invariant 8).
+from corebytes.config.settings import (  # noqa: E402  (must follow the globals)
+    apply_user_overrides as _apply_user_overrides,
+)
+
+_apply_user_overrides(globals())

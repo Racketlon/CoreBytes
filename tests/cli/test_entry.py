@@ -133,6 +133,34 @@ class TestRunMode:
         assert calls["argv"] == ["--profile", "demo"]
 
 
+class TestSettingsMode:
+    """``corebytes settings`` dispatches to the settings CLI view."""
+
+    def test_settings_dispatches_to_the_settings_cli(self, monkeypatch):
+        """
+        settings mode hands the post-keyword argv to the settings CLI's run_cli
+        and exits with its return code.
+        """
+        monkeypatch.delenv(WORKER_ENV, raising=False)
+        monkeypatch.setattr(
+            sys, "argv", ["corebytes", "settings", "set", "entropy_threshold", "6"]
+        )
+
+        calls: dict[str, list[str]] = {}
+
+        def fake_run_cli(argv: list[str]) -> int:
+            calls["argv"] = argv
+            return 0
+
+        monkeypatch.setattr("corebytes.cli.settings_cli.run_cli", fake_run_cli)
+
+        with pytest.raises(SystemExit) as exc:
+            entry.main()
+
+        assert exc.value.code == 0
+        assert calls["argv"] == ["set", "entropy_threshold", "6"]
+
+
 class TestGuiMode:
     """``corebytes gui`` launches the real desktop shell, lazily."""
 

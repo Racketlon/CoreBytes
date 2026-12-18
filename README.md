@@ -177,16 +177,36 @@ bare-word first argument:
 ```bash
 uv run corebytes sample.elf       # (default) the analysis CLI — no keyword needed
 uv run corebytes gui              # the PySide6 desktop shell (same as corebytes-gui)
-uv run corebytes daemon           # per-user background service      (not yet built)
-uv run corebytes helper           # privileged root helper           (not yet built)
-uv run corebytes run --profile X  # launch an app box                (not yet built)
+uv run corebytes daemon           # per-user downloads-triage background service
+uv run corebytes run --profile X  # launch an app box (Linux; needs the helper)
+uv run corebytes settings ...     # view/change the user-tunable settings
+uv run corebytes helper           # privileged root helper (separate binary; stubbed here)
 ```
 
-`daemon`, `helper` and `run` are **fail-closed stubs** today: they refuse and
-exit non-zero rather than do anything. Anything that is not one of these
+`helper` here is a **fail-closed stub** — the privileged helper is a separate,
+root-only binary (`corebytes-helper`). Anything that is not one of these
 keywords — a file path, a flag such as `--version`, or no argument at all — is
 the classic analysis CLI, so existing commands are unchanged. (A file literally
 named after a mode must be given with a path, e.g. `./gui`.)
+
+### Settings (`corebytes settings`)
+
+User-tunable values live in `~/.corebytes/settings.json`, a **curated allowlist**
+of detection and timeout knobs — the entropy level, the Hybrid Analysis timeout,
+a few perf settings. They override the shipped defaults in `config/configs.py`;
+every value is bounded and no setting can reach a confinement knob (the human
+gate, seccomp, policy). The GUI Settings tab is the other view of the same file.
+
+```bash
+uv run corebytes settings                      # list every setting and its value
+uv run corebytes settings set entropy_threshold 6.5
+uv run corebytes settings get ha_timeout_seconds
+uv run corebytes settings reset entropy_threshold
+uv run corebytes settings reset-all
+```
+
+An out-of-range or unknown setting is refused; a corrupt settings file falls back
+to the shipped defaults (fail closed).
 
 CoreBytes options work before or after the file path; anything after a `--`
 separator is passed to the sample itself. A file the host cannot natively

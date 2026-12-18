@@ -105,6 +105,31 @@ OFFICIAL_PROFILES_DIR = Path(
     )
 )
 
+# User settings (Phase 4). A single JSON file under ~/.corebytes holds the
+# user's overrides for the tunable values in configs.py (entropy level, Hybrid
+# Analysis timeout, which monitorings are on, ...). It is *user* configuration,
+# read at startup and never from a sample; only the curated allowlist in
+# config/settings.py may be overridden, and never a confinement knob. Overridable
+# for tests so a run never touches the real user's settings.
+SETTINGS_PATH = Path(
+    os.environ.get(
+        "CORE_BYTES_SETTINGS_PATH",
+        Path.home() / ".corebytes" / "settings.json",
+    )
+)
+
+# Extensible monitor configuration (Phase 4). A folder the user can drop custom,
+# declarative monitor definitions into (data, never code - CLAUDE.md §9), and
+# where the enabled/disabled state of monitorings is kept. Read at startup;
+# contents are validated and bounded like any untrusted input. Overridable for
+# tests.
+MONITOR_DIR = Path(
+    os.environ.get(
+        "CORE_BYTES_MONITOR_DIR",
+        Path.home() / ".corebytes" / "monitor",
+    )
+)
+
 # Unicorn emulator memory layout (fixed structural addresses).
 # These are implementation defaults; changing them requires ensuring shellcode
 # offsets still behave as expected.

@@ -8,7 +8,8 @@ CoreBytes 2.0 is one executable with several modes (TODO.md Phase 2):
     corebytes gui                the PySide6 desktop shell
     corebytes daemon             the per-user background service (not yet built)
     corebytes helper             the privileged root helper (not yet built)
-    corebytes run --profile <n>  launch an app box (not yet built)
+    corebytes run --profile <n>  launch an app box
+    corebytes settings ...       view and change the user-tunable settings
 
 This module is the single entry point the `corebytes` console script and the
 frozen binary resolve to. It is deliberately thin and does its own argument
@@ -22,10 +23,11 @@ peeking *before* importing anything heavy, for two reasons:
     parsing, exactly as it did when the console script pointed straight at
     ``cli.main``.
 
-The daemon, helper and app-box modes are **fail-closed stubs** in this build:
-they are not implemented, so they refuse and exit non-zero rather than do
-anything (CLAUDE.md invariants 2 and 8). No mode here runs a sample, grants a
-capability or acts as root.
+The ``daemon``, ``run`` (app box) and ``settings`` modes are real and delegate
+to their own modules. The ``helper`` mode here is a **fail-closed stub**: the
+privileged helper is a separate, root-only binary (``corebytes-helper``), so this
+unprivileged entry point refuses it and exits non-zero (CLAUDE.md invariants 2,
+8, 11). No mode reached here runs a sample, grants a capability or acts as root.
 """
 
 import os
@@ -38,7 +40,7 @@ from corebytes.config.constants import WORKER_ENV
 # analysis CLI, so every existing ``corebytes <file> [flags]`` invocation keeps
 # working unchanged. (A file literally named after a mode must be given with a
 # leading path, e.g. ``./gui``; this ambiguity is documented in the README.)
-_MODES = frozenset({"gui", "daemon", "helper", "run"})
+_MODES = frozenset({"gui", "daemon", "helper", "run", "settings"})
 
 # Exit status for a mode that this build does not implement yet. Non-zero so a
 # caller (a script, a systemd unit, a test) can never mistake "refused because
@@ -133,6 +135,27 @@ def _run_app_box(argv: list[str]) -> int:
     return run_cli(argv)
 
 
+def _run_settings(argv: list[str]) -> int:
+    """
+    View and change the user-tunable settings (``corebytes settings ...``).
+
+    A thin, dependency-light view over ``config.settings``: it lists, reads,
+    changes or resets the curated allowlist of tunables (entropy level, Hybrid
+    Analysis timeout, ...). It can only touch settings in that allowlist, so it
+    can never reach a confinement knob. The import is lazy so the other modes do
+    not pay for it.
+
+    Args:
+        argv (list[str]): Arguments after the ``settings`` keyword.
+
+    Returns:
+        int: A process exit status (0 on success, non-zero on error).
+    """
+    from corebytes.cli.settings_cli import run_cli
+
+    return run_cli(argv)
+
+
 def _run_gui(argv: list[str]) -> int:
     """
     Launch the PySide6 desktop shell.
@@ -200,6 +223,8 @@ def main() -> None:
             sys.exit(_run_gui(rest))
         if mode == "run":
             sys.exit(_run_app_box(rest))
+        if mode == "settings":
+            sys.exit(_run_settings(rest))
 
     # 3. Default: the classic analysis CLI, unchanged. Imported here so the
     #    mode branches above never trigger its (moderately heavy) imports.

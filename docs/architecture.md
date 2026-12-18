@@ -219,6 +219,16 @@ official profiles (Spotify, Obsidian, VLC, Firefox, Discord, Steam, GIMP). Each
 grants only what the app needs — e.g. GIMP and Obsidian are network-off, the
 browser keeps its whole profile inside the box home — and a test builds a real
 bwrap command from every shipped profile so an over-grant is caught before any VM.
+A profile that opts into X11 (`display.allow_x11`) draws a launch-time warning,
+because an X11 client in the box can read other windows' pixels and keystrokes;
+Wayland is preferred and the warning never blocks the launch.
+
+**Not supported: kernel-level anti-cheat.** Games that ship a kernel anti-cheat
+driver (Easy Anti-Cheat, BattlEye, Vanguard, …) deliberately refuse to run
+inside a sandbox, and CoreBytes will not weaken the box to satisfy one — such a
+driver wants *more* privilege than the host, which is the opposite of what an app
+box is for. These titles are documented as unsupported rather than given an
+"easier", unconfined path (CLAUDE.md §9).
 
 Still to come: a Landlock layer, a network-allowlist proxy, D-Bus proxy wiring,
 and the GUI tab (CLI parity, invariant 6). Real isolation is lab-validated before

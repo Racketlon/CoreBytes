@@ -172,6 +172,22 @@ def run_cli(argv: list[str]) -> int:
 
     try:
         profile = load_profile(resolve_profile_path(parsed.profile))
+    except (LaunchError, ProfileError) as exc:
+        print(f"corebytes run: {exc}", file=sys.stderr)
+        return 1
+
+    # Wayland confines a window to itself; X11 lets any client in the box read
+    # every other window's pixels and keystrokes, so an X11 grant weakens the
+    # box. Warn (never block - some apps are X11-only); the profile opted in.
+    if profile.display.allow_x11:
+        print(
+            f"corebytes run: warning: profile '{profile.name}' allows X11; an app "
+            "on X11 can read other windows and keystrokes. Prefer a Wayland "
+            "build where possible.",
+            file=sys.stderr,
+        )
+
+    try:
         process = launch(profile, parsed.args)
     except (LaunchError, ProfileError) as exc:
         print(f"corebytes run: {exc}", file=sys.stderr)

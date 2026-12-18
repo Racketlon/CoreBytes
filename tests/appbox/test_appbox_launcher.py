@@ -215,3 +215,37 @@ def test_resolve_profile_path_finds_official_and_rejects_unknown() -> None:
     assert resolve_profile_path("spotify").name == "spotify.toml"
     with pytest.raises(LaunchError):
         resolve_profile_path("does-not-exist")
+
+
+def test_run_cli_warns_on_x11_but_still_launches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from corebytes.appbox import launcher
+
+    profile_file = tmp_path / "p.toml"
+    profile_file.write_text(
+        _TEMPLATE.format(net="off", allowlist="").replace(
+            "allow_x11 = false", "allow_x11 = true"
+        )
+    )
+    monkeypatch.setattr(launcher, "resolve_profile_path", lambda name: profile_file)
+    # No userns warning noise for this test; isolate the X11 path.
+    monkeypatch.setattr(launcher, "userns_restriction_hint", lambda: None)
+
+    class _Proc:
+        def wait(self) -> int:
+            return 0
+
+    launched: list[str] = []
+
+    def _fake_launch(profile, args):  # type: ignore[no-untyped-def]
+        launched.append(profile.name)
+        return _Proc()
+
+    monkeypatch.setattr(launcher, "launch", _fake_launch)
+    monkeypatch.setattr(launcher, "_safe_stop", lambda client, name: None)
+
+    assert launcher.run_cli(["--profile", "demo"]) == 0
+    # The app still ran (warn, never block), and the warning was shown.
+    assert launched == ["demo"]
+    assert "allows X11" in capsys.readouterr().err

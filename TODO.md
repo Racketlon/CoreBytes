@@ -328,16 +328,18 @@ sandboxes. Separate from the malware analysis box: online, persistent, quiet.
       `corebytes run --profile <name>` is wired (`cli/entry.py`). **Next:**
       Landlock layer, the net-allowlist proxy, dbus-proxy wiring, and
       lab-validating real isolation with an installed app.
-- [ ] Prefer Wayland; show a warning when a profile needs X11 (X11 lets apps
-      read other windows and keystrokes)
+- [x] Prefer Wayland; show a warning when a profile needs X11 (X11 lets apps
+      read other windows and keystrokes) — `corebytes run` warns at launch when
+      `display.allow_x11` is set; never blocks (some apps are X11-only)
 - [ ] Apps already installed as Flatpak: read and tighten their Flatpak
       permissions instead of wrapping them again
-- [ ] First profiles: **Spotify**, **Obsidian** (vault folder only; community
-      plugins are untrusted code). Then **Steam** (its runtime already uses
-      bubblewrap — test nesting early) and **Epic Games** (Windows, or Heroic
-      on Linux)
-- [ ] Document as unsupported: games with kernel anti-cheat (Easy Anti-Cheat,
-      BattlEye, …), which refuse to run in sandboxes
+- [~] First profiles: **Spotify**, **Obsidian** (vault folder only; community
+      plugins are untrusted code) shipped; also **VLC**, **Firefox**, **Discord**,
+      **GIMP**, and **Steam** (its runtime already uses bubblewrap — test nesting
+      early on a VM). Still: **Epic Games** (Windows, or Heroic on Linux)
+- [x] Document as unsupported: games with kernel anti-cheat (Easy Anti-Cheat,
+      BattlEye, Vanguard, …), which refuse to run in sandboxes — in
+      `docs/architecture.md`; CoreBytes will not weaken a box to satisfy one
 - [ ] Windows backend: Sandboxie-Plus boxes per profile; investigate
       AppContainer + restricted tokens + Job Objects as a native option.
       Check Sandboxie-Plus licence terms before relying on certificate-gated

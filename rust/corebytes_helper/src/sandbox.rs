@@ -26,6 +26,13 @@ use corebytes_schema::helper::{InstanceStatus, ResourceLimits};
 /// requested percentage of one core, so 50 % becomes `"50000 100000"`.
 const CPU_PERIOD_US: u64 = 100_000;
 
+/// The default delegated cgroup v2 base the helper manages instances under.
+///
+/// A fixed, structural OS path (like the values in `config/constants.py`): the
+/// install creates and delegates this slice to the helper. Overridable at run
+/// time with `corebytes-helper --serve --cgroup-root <path>`.
+pub const DEFAULT_CGROUP_ROOT: &str = "/sys/fs/cgroup/corebytes.slice";
+
 /// An error carrying out a privileged sandbox operation.
 #[derive(Debug)]
 pub enum SandboxError {

@@ -1,5 +1,9 @@
-#![forbid(unsafe_code)]
-//! The privileged helper's unprivileged front door (CLAUDE.md invariant 11).
+// The crate is unsafe-free except for one audited exception: reading
+// SO_PEERCRED in `auth`, which opts in with `#![allow(unsafe_code)]`. `deny`
+// (not `forbid`) is what makes that scoped opt-in possible; every other module
+// is still rejected at compile time if it writes `unsafe`.
+#![deny(unsafe_code)]
+//! The privileged helper's front door and dispatch (CLAUDE.md invariant 11).
 //!
 //! Invariant 11: "the privileged helper is a fixed menu, not a shell." It
 //! accepts only the typed operations in [`corebytes_schema::helper`], validates
@@ -26,6 +30,11 @@ use corebytes_schema::helper::{
 };
 
 pub mod sandbox;
+
+#[cfg(unix)]
+mod auth;
+#[cfg(unix)]
+pub mod server;
 
 use crate::sandbox::{SandboxError, SandboxManager};
 

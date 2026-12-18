@@ -306,6 +306,7 @@ name = "corebytes_helper"
 version = "0.1.0"
 dependencies = [
  "corebytes_schema",
+ "libc",
  "serde",
  "serde_json",
 ]

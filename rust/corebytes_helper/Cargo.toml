@@ -1,8 +1,9 @@
 # The privileged helper (CLAUDE.md invariant 11): a fixed menu of typed
-# operations, run as root in the final design. This build ships the unprivileged
-# foundation only - the IPC protocol parser, argument validation and a
-# fail-closed dispatcher that refuses every state-changing op. No code here runs
-# as root or executes anything yet; that lands in a later, signed-off increment.
+# operations, run as root in the final design. It parses and validates a
+# versioned IPC protocol, authenticates the caller by kernel-reported socket
+# credentials (SO_PEERCRED), and dispatches a small, fixed set of cgroup v2
+# operations. The default stdin binary still refuses every state-changing op;
+# only the Unix-socket server executes.
 [package]
 name = "corebytes_helper"
 version.workspace = true
@@ -24,3 +25,10 @@ corebytes_schema = { workspace = true }
 serde = { workspace = true }
 # JSON is the one-object-per-message wire format for the local socket / pipe.
 serde_json = { workspace = true }
+
+# SO_PEERCRED caller authentication needs one getsockopt the std API does not
+# expose on stable (UnixStream::peer_cred is unstable). libc is already in the
+# workspace lock, so this adds no new crate to the supply chain; the single
+# unsafe call is contained and documented in src/auth.rs.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

@@ -113,13 +113,31 @@ hold no path separator or metacharacter, and resource limits clamped to a hard
 range), then **dispatches**. It never panics on any input and always returns a
 well-formed response.
 
-In this build dispatch is **fail-closed**: read-only ops are answered and every
-state-changing op is *refused* — nothing is executed and nothing runs as root
-(invariants 2, 8). The `corebytes-helper` binary runs this same pipeline over
-stdin/stdout. The real privileged dispatch (cgroup/mount), the socket with its
-caller check (`SO_PEERCRED` / polkit), and wiring `cli/entry.py`'s helper stub
-are a later, separately signed-off increment; only the refusing arms of the
-dispatcher change when it lands.
+There are two dispatchers over that one front door. `handle` *refuses* every
+state-changing op (it is the default `corebytes-helper` stdin binary and the
+fuzz target, so the surface that runs unprivileged can never execute). A
+`Dispatcher` shares the identical parse/validate steps but **executes**: its
+`sandbox::SandboxManager` creates one cgroup v2 directory per instance under a
+delegated base and writes `memory.max` / `pids.max` / `cpu.max` from the bounded
+limits. A Rust error maps to a typed error outcome and leaves the system as it
+found it (invariant 8); nothing is ever built from caller input beyond the fixed
+operation tag.
+
+Only `corebytes-helper --serve` builds a `Dispatcher`. It runs as root, binds a
+local Unix socket and answers one request per connection. **The trust decision
+is `SO_PEERCRED`**: the caller's uid is read from the kernel (not from the
+message — a sample cannot forge it) and checked against an allowlist; an
+unauthorised caller is refused before the request is parsed. Two further guards
+back it: a start-time check that refuses to run privileged from a non-root-owned
+or writable binary, and a socket mode of `0660`. Every served command is logged.
+The Python side talks to it through `sandbox/helper_client.py`'s `HelperClient`,
+which **fails closed** on any transport error, protocol-version mismatch,
+refusal or error (invariants 8, 9) — a caller that cannot get a clean success
+must refuse to run the sample, never fall back to unconfined. The systemd unit,
+config template and opt-in installer live in `packaging/linux/` and
+`installers/install_corebytes_helper.sh`. polkit is deliberately not used (a
+static uid allowlist replaces it); the Windows service + named-pipe transport is
+still to come.
 
 ## The daemon (Phase 2, Python)
 

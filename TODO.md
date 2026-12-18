@@ -233,29 +233,52 @@ Goal: one executable, several modes; only a small Rust helper runs as root.
       SIGINT shutdown (`service.py`). `cli/entry.py`'s daemon stub now launches
       it. Tests in `tests/daemon/`. **Next:** richer scheduled scans, the
       systemd user unit (install step), app-box manager (Phase 3), sync (P5).
-- [~] `corebytes helper` (Rust, `corebytes_helper`): fixed list of typed
-      operations only (CLAUDE.md invariant 11); dispatched at the very top of
-      the entry point before PySide6 or other heavy imports.
+- [x] `corebytes helper` (Rust, `corebytes_helper`): fixed list of typed
+      operations only (CLAUDE.md invariant 11).
       Landed: the `corebytes_helper` crate + the versioned IPC menu in
       `corebytes_schema::helper` (`version`/`ping`/`status` read-only,
       `start_sandbox`/`stop_sandbox`/`set_limits`). `handle()` is the
       unprivileged front door: size-bound → parse (`deny_unknown_fields`,
       closed tag set) → validate (instance-id allowlist, bounded cgroup limits)
-      → dispatch. Read-only ops are answered; every state-changing op is
-      **refused** (no root, no execution) — fail closed (invariants 2, 8).
-      A `corebytes-helper` stdin/stdout bin runs the same pipeline.
-      **Next (needs go-ahead):** real privileged dispatch (cgroup/mount), the
-      local socket + caller check, and wiring `cli/entry.py`'s helper stub.
-- [ ] Linux: socket-activated `corebytes-helper.socket`, caller check with
-      `SO_PEERCRED` + polkit rule; exits when idle; logs every command
-- [ ] Windows: helper as a Windows service, named pipe with caller check
-- [ ] The helper only runs from the root-owned install folder, never from a
-      user-writable path
+      → dispatch. **Privileged dispatch** (`sandbox::SandboxManager`) applies
+      cgroup v2 `memory.max`/`pids.max`/`cpu.max` per instance; a `Dispatcher`
+      shares the same front door but executes instead of refusing. The default
+      stdin bin still refuses everything; only the socket server executes.
+- [x] Linux: local socket server (`corebytes-helper --serve`) with `SO_PEERCRED`
+      caller authentication (uid allowlist), 0660 socket, idle-exit, and a line
+      logged per served command. `packaging/linux/` ships the systemd unit +
+      config template; `installers/install_corebytes_helper.sh` installs it
+      opt-in. **polkit intentionally omitted** (static uid allowlist instead of
+      an unwired policy; documented in `packaging/linux/README.md`).
+      Socket-activation (`.socket` + `LISTEN_FDS`) is a possible later swap.
+      *Lab-validate the unit's systemd hardening + a non-allowlisted denial.*
+- [x] The helper only runs from the root-owned install folder: a start-time
+      guard refuses to run as root from a non-root-owned or group/world-writable
+      binary or directory (`server::ensure_trusted_binary`).
+- [x] Python client (`sandbox/helper_client.py`): fail-closed `HelperClient`
+      (version/ping/status/start/stop/set_limits); any transport error, version
+      mismatch, refusal or error raises (invariants 8, 9). The one unsafe line
+      in the root binary (SO_PEERCRED `getsockopt`, + `geteuid`) is contained in
+      `corebytes_helper/src/auth.rs`; the crate is `deny(unsafe_code)`.
+- [ ] **Windows: helper as a Windows service, named pipe with caller check.**
+      Not started — needs FlareVM to build (cross-compile) and validate; the
+      Linux dispatch/validation/logging is reusable, the transport + caller
+      check (`GetNamedPipeClientProcessId`/token) and cgroup→Job-Object
+      equivalent are Windows-specific.
 - [x] Fuzz the helper's IPC parser — `corebytes_helper/fuzz` (`request` target
       over `handle`), synthetic JSON seeds, run in the CI fuzz job per push
-- [ ] Move `--background`, `--ps`, `--kill` handling to talk to the daemon,
-      keeping the same CLI flags and GUI behaviour
-- [ ] Installers add the units, polkit rule and Windows service *needs go-ahead*
+- [ ] **Move `--background`, `--ps`, `--kill` to talk to the daemon**, keeping
+      the same CLI flags and GUI behaviour. Deferred: this reroutes a *working*
+      detached-detonation subsystem (`sandbox/background.py` forks workers
+      through the human gate; `--ps`/`--kill`/GUI share a file registry) through
+      the daemon, which today only does static triage. Needs a design decision
+      (does the triage daemon become the background-instance owner? how is the
+      human gate preserved — invariants 1, 2?) and GUI + lab validation before
+      touching the detonation path. No correctness gap today (CLI and GUI
+      already see the same instances via the shared registry).
+- [~] Installers add the units/service *needs go-ahead*. Linux opt-in installer
+      landed (`install_corebytes_helper.sh`); **not** wired into the main
+      install. Windows service install pending the Windows helper.
 
 ## Phase 3 — App boxes and sandboxed jobs *needs go-ahead*
 

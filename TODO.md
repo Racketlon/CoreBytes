@@ -299,8 +299,12 @@ sandboxes. Separate from the malware analysis box: online, persistent, quiet.
       `PROFILE_SCHEMA_VERSION`; `configs.py`: profile limit bounds. Tests
       `tests/appbox/` (15, incl. loading the shipped profiles), in the CI gate.
       **Next:** the box registry (two status fields below) and the Linux backend.
-- [ ] Two separate status fields per profile: *launches* and
-      *isolation tested*. The GUI shows both
+- [~] Two separate status fields per profile: *launches* and
+      *isolation tested*. The GUI shows both. Landed: `appbox/registry.py` —
+      `BoxRegistry`/`BoxStatus` persist the two as **independent** fields under
+      `BOXES_DIR/<name>/status.json`; a launch never flips the isolation flag,
+      and a corrupt file reads as unverified (§9, fail closed). Tests
+      `tests/appbox/test_registry.py` (8). **Next:** surface both in the GUI/CLI.
 - [ ] Signed official profiles; user profiles allowed but marked as such
 - [ ] Linux backend: bubblewrap + seccomp + **Landlock** + cgroups v2,
       `xdg-dbus-proxy` for D-Bus, `xdg-desktop-portal` for file pickers,

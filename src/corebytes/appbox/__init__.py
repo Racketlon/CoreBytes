@@ -16,5 +16,12 @@ from corebytes.appbox.profile import (
     ProfileError,
     load_profile,
 )
+from corebytes.appbox.registry import BoxRegistry, BoxStatus
 
-__all__ = ["Profile", "ProfileError", "load_profile"]
+__all__ = [
+    "Profile",
+    "ProfileError",
+    "load_profile",
+    "BoxRegistry",
+    "BoxStatus",
+]

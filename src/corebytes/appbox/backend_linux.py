@@ -26,7 +26,7 @@ import os
 from pathlib import Path
 
 from corebytes.appbox.profile import Profile
-from corebytes.config.constants import BOXES_DIR, MIB, RUNTIME_DIR
+from corebytes.config.constants import BOX_HOSTNAME, BOXES_DIR, MIB, RUNTIME_DIR
 
 # Read-only host paths every GUI app needs to start. Kept deliberately small;
 # a profile adds anything else it needs through filesystem.read_only.
@@ -141,6 +141,11 @@ def build_bwrap_command(
         "--unshare-user",
         "--die-with-parent",
         "--new-session",
+        # A new UTS namespace (via --unshare-all) still inherits the host's
+        # hostname; set a neutral one so the real host name never leaks into the
+        # box (seen in the lab in `uname`/`hostname` and a C2 implant check-in).
+        "--hostname",
+        BOX_HOSTNAME,
         "--clearenv",
         "--proc",
         "/proc",

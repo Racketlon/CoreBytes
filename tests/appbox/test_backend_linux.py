@@ -71,6 +71,15 @@ def test_base_is_locked_down(tmp_path: Path) -> None:
     assert cmd[-1] == "/usr/bin/demo"
 
 
+def test_hostname_is_neutral_not_the_host(tmp_path: Path) -> None:
+    # The box must not leak the real host name: bwrap is given an explicit,
+    # neutral hostname (a new UTS namespace alone would inherit the host's).
+    from corebytes.config.constants import BOX_HOSTNAME
+
+    cmd = build_bwrap_command(_profile(tmp_path), root=tmp_path / "boxes")
+    assert BOX_HOSTNAME in _pairs(cmd, "--hostname")
+
+
 def test_private_home_is_bound(tmp_path: Path) -> None:
     boxes = tmp_path / "boxes"
     cmd = build_bwrap_command(_profile(tmp_path), root=boxes)

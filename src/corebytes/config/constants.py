@@ -82,6 +82,14 @@ BOXES_DIR = Path(
 # closed), never guessed at. Bumped only on an incompatible format change.
 PROFILE_SCHEMA_VERSION = 1
 
+# The hostname set inside every app box. A new UTS namespace (from
+# --unshare-all) still inherits the host's hostname, so bwrap is told an
+# explicit, neutral name. Without this the real host name leaks to anything
+# running in the box -- observed in the lab as the host's name showing up in
+# `uname`/`hostname` and in a C2 implant's check-in. Deliberately generic: it
+# names neither the host nor the box's purpose.
+BOX_HOSTNAME = "sandbox"
+
 # The delegated cgroup v2 base the helper manages app-box instances under. Must
 # equal the Rust helper's DEFAULT_CGROUP_ROOT and the systemd unit's
 # --cgroup-root; the launcher writes a box's bwrap pid into

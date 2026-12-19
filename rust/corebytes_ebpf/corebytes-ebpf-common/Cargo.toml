@@ -1,0 +1,17 @@
+[package]
+name = "corebytes-ebpf-common"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# `user` is enabled only by the userspace crate; it adds the aya::Pod impl so the
+# same struct can be read back out of the ring buffer. The kernel crate depends
+# on this crate WITHOUT the feature, so it stays strictly no_std there.
+[features]
+user = ["aya"]
+
+[dependencies]
+aya = { workspace = true, optional = true }
+
+[lib]
+path = "src/lib.rs"

@@ -1,0 +1,23 @@
+[package]
+name = "corebytes-ebpf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# The installed loader binary. `corebytes-tracer` is what the privileged helper
+# will exec to attach the kernel tracer to a sandboxed cgroup.
+[[bin]]
+name = "corebytes-tracer"
+path = "src/main.rs"
+
+[dependencies]
+aya = { workspace = true }
+corebytes-ebpf-common = { workspace = true, features = ["user"] }
+anyhow = { workspace = true }
+tokio = { workspace = true }
+
+# build.rs compiles the kernel crate to the BPF target with bpf-linker and makes
+# the object available at OUT_DIR for include_bytes_aligned!.
+[build-dependencies]
+aya-build = { workspace = true }
+anyhow = { workspace = true }

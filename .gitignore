@@ -50,6 +50,7 @@ exploits/
 
 # Rust build output (CoreBytes 2.0 engine) — never commit compiled artifacts
 rust/target/
+rust/corebytes_ebpf/target/
 **/*.so
 **/*.pyd
 

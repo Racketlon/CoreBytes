@@ -657,6 +657,68 @@ LINUX_SANDBOX_SYSCALLS: list[tuple[str, str, tuple[str, ...]]] = [
     ),
 ]
 
+# Linux eBPF exec signal table (analysis via monitoring.ebpf_monitor).
+#
+# The kernel tracer (rust/corebytes_ebpf) emits one trusted marker line per
+# execve in the watched cgroup:
+#   CB_EXEC pid=<n> uid=<n> cgroup=<n> comm=<caller> file=<exec path>
+# These rows scan that stream the same way the syscall table scans strace, and
+# with the same trust basis: the lines come from the kernel through our tracer,
+# never from the sample's stdout (invariant 3), and the reader only ever reads
+# the tracer's own pipe. Each row anchors at the CB_EXEC line head so a process
+# name or path a sample controls cannot forge a different field.
+#
+# These are high-precision intrusion signals for a watched app box: a service
+# box runs a known program set, so a shell spawned by the web server, a
+# reverse-shell tool, a privilege-escalation recon run, a sudo/su attempt or a
+# compiler is a strong compromise indicator. They are shown and logged as
+# evidence; on their own they never set a static verdict marker (invariant 5),
+# and for an app box a finding is an ALERT, not a detonation verdict.
+_EBPF_HEAD = r"(?m)^CB_EXEC .*"
+LINUX_SANDBOX_EBPF: list[tuple[str, str, tuple[str, ...]]] = [
+    # A web/service process spawning a shell is the classic RCE signature: the
+    # vulnerable server forks a shell to run the injected command.
+    (
+        _EBPF_HEAD
+        + r"\bcomm=(?:apache2|httpd|nginx|php|php-fpm\d*|lighttpd|node|python\d*)\b"
+        + r".*\bfile=\S*/(?:ba|da|z|a)?sh\b",
+        "a web/service process spawned a shell (likely remote code execution)",
+        ("always",),
+    ),
+    # Networking tools commonly used to open a reverse shell or exfiltrate.
+    (
+        _EBPF_HEAD + r"\bfile=\S*/(?:nc|ncat|netcat|socat|telnet)\b",
+        "launched a networking tool often used for a reverse shell",
+        ("always",),
+    ),
+    # Privilege-escalation / enumeration recon scripts.
+    (
+        _EBPF_HEAD
+        + r"(?:\bfile=\S*/|\bcomm=)(?:linpeas|linenum|pspy|les\b|unix-privesc|linux-exploit)",
+        "ran a privilege-escalation reconnaissance tool",
+        ("always",),
+    ),
+    # Direct privilege-escalation attempts.
+    (
+        _EBPF_HEAD + r"\bfile=\S*/(?:sudo|su|pkexec|doas)\b",
+        "attempted a privilege escalation (sudo/su/pkexec)",
+        ("always",),
+    ),
+    # A compiler running inside a service box often means building a local
+    # exploit against the kernel or a setuid helper.
+    (
+        _EBPF_HEAD + r"\bfile=\S*/(?:gcc|cc|clang|g\+\+|cc1)\b",
+        "invoked a compiler inside the box (possible local exploit build)",
+        ("always",),
+    ),
+    # Pulling tooling into the box (a service box has no reason to fetch files).
+    (
+        _EBPF_HEAD + r"\bfile=\S*/(?:wget|curl)\b",
+        "fetched content with wget/curl inside the box",
+        ("always",),
+    ),
+]
+
 # Windows signal table. The rows scan the normalized Sysmon stream of
 # sandbox.windows.sysmon: every event of the sample tree arrives as one
 # pseudo-syscall line 'sysmon_<event>(image="...", field="value", ...)'.

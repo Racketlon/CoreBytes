@@ -50,6 +50,33 @@ def syscall_signals_for_platform(
     return _table_for_platform(platform, "SYSCALLS", intent)
 
 
+def ebpf_signals_for_platform(
+    platform: str, intent: str = "detonate"
+) -> list[tuple[str, str]]:
+    """
+    Load the eBPF exec signal table of one platform from the config module.
+
+    Same convention and machinery as :func:`syscall_signals_for_platform`, but
+    for the kernel tracer's ``CB_EXEC`` event stream: the table is
+    ``<OS>_SANDBOX_EBPF`` in configs.py (e.g. ``LINUX_SANDBOX_EBPF``). Resolving
+    by convention keeps shared code OS-free: a platform gains an eBPF detector as
+    soon as its table exists, and a missing table fails with a clear message.
+
+    Args:
+        platform (str): Lowercase platform name ("linux", ...).
+        intent (str): The policy intent the rows are filtered for.
+
+    Returns:
+        list[tuple[str, str]]: (regex, reason) pairs of the platform for this
+        intent.
+
+    Raises:
+        KeyError: If configs.py has no `<OS>_SANDBOX_EBPF` for this platform.
+
+    """
+    return _table_for_platform(platform, "EBPF", intent)
+
+
 def _table_for_platform(
     platform: str, suffix: str, intent: str
 ) -> list[tuple[str, str]]:

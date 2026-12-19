@@ -717,6 +717,16 @@ LINUX_SANDBOX_EBPF: list[tuple[str, str, tuple[str, ...]]] = [
         "fetched content with wget/curl inside the box",
         ("always",),
     ),
+    # Executing a binary out of a world-writable / temp path. A service box runs
+    # its programs from /usr and /bin; a process started from /tmp, /dev/shm or
+    # /var/tmp is the classic dropper/implant pattern -- how a C2 agent (Sliver)
+    # or a pivot tool (Ligolo) lands and runs after an RCE. High-signal: nothing
+    # a legitimate service box does looks like this.
+    (
+        _EBPF_HEAD + r"\bfile=(?:/tmp/|/dev/shm/|/var/tmp/|/run/shm/)\S+",
+        "executed a binary from a writable temp path (dropper/implant)",
+        ("always",),
+    ),
 ]
 
 # Windows signal table. The rows scan the normalized Sysmon stream of

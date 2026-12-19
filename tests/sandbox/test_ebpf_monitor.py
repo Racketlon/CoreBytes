@@ -46,6 +46,14 @@ BENIGN_ID = "CB_EXEC pid=18 uid=33 cgroup=99 comm=bash file=/usr/bin/id"
         (SUDO, "attempted a privilege escalation (sudo/su/pkexec)"),
         (GCC, "invoked a compiler inside the box (possible local exploit build)"),
         (WGET, "fetched content with wget/curl inside the box"),
+        (
+            "CB_EXEC pid=20 uid=33 cgroup=99 comm=sh file=/tmp/implant",
+            "executed a binary from a writable temp path (dropper/implant)",
+        ),
+        (
+            "CB_EXEC pid=21 uid=33 cgroup=99 comm=sh file=/dev/shm/ligolo-agent",
+            "executed a binary from a writable temp path (dropper/implant)",
+        ),
     ],
 )
 def test_intrusion_lines_alert(tmp_path: Path, line: str, expect: str) -> None:

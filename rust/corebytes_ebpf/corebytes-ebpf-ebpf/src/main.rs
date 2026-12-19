@@ -23,7 +23,9 @@ use aya_ebpf::{
     maps::{HashMap, RingBuf},
     programs::TracePointContext,
 };
-use corebytes_ebpf_common::{ConnectEvent, ExecEvent, COMM_LEN, FILENAME_LEN};
+use corebytes_ebpf_common::{
+    ConnectEvent, ExecEvent, NsEvent, COMM_LEN, FILENAME_LEN, NS_OP_SETNS, NS_OP_UNSHARE,
+};
 
 /// Exec events flow to userspace through this ring buffer (256 KiB).
 #[map]
@@ -32,6 +34,11 @@ static EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
 /// Outbound connect events flow through a second ring buffer (256 KiB).
 #[map]
 static CONNECT_EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
+
+/// Namespace-manipulation events (unshare/setns) flow through a third ring
+/// buffer. These syscalls are rare, so a small buffer is plenty.
+#[map]
+static NS_EVENTS: RingBuf = RingBuf::with_byte_size(64 * 1024, 0);
 
 /// Single-slot map holding the cgroup id of the sandboxed subtree to watch.
 /// Key is always 0; value 0 or absent means "do not filter" (dev only).
@@ -56,6 +63,12 @@ const AF_INET6: u16 = 10;
 const SOCKADDR_PORT_OFFSET: usize = 2;
 const SOCKADDR_IN_ADDR_OFFSET: usize = 4;
 const SOCKADDR_IN6_ADDR_OFFSET: usize = 8;
+
+/// In `sys_enter_unshare` the one arg follows the 16-byte header: `unsigned long
+/// unshare_flags` at offset 16.
+const UNSHARE_FLAGS_OFFSET: usize = 16;
+/// In `sys_enter_setns`: `int fd` at 16, `int flags` (the nstype) at 24.
+const SETNS_FLAGS_OFFSET: usize = 24;
 
 /// Tracepoint handler for `syscalls:sys_enter_execve`.
 ///
@@ -194,6 +207,58 @@ fn try_connect(ctx: &TracePointContext) -> Result<(), i64> {
         (*event).addr = addr;
     }
 
+    entry.submit(0);
+    Ok(())
+}
+
+/// Tracepoint handler for `syscalls:sys_enter_unshare`.
+///
+/// Emits one [`NsEvent`] for a process creating new namespaces. Returns 0
+/// always; a failed read is swallowed so it never disturbs the traced process.
+#[tracepoint]
+pub fn unshare(ctx: TracePointContext) -> u32 {
+    // unshare's flags are an `unsigned long`, read as u64.
+    let flags = unsafe { ctx.read_at::<u64>(UNSHARE_FLAGS_OFFSET) }.unwrap_or(0);
+    let _ = emit_ns(NS_OP_UNSHARE, flags);
+    0
+}
+
+/// Tracepoint handler for `syscalls:sys_enter_setns`.
+///
+/// Emits one [`NsEvent`] for a process joining an existing namespace (the shape
+/// of an `nsenter` container-escape attempt). Returns 0 always.
+#[tracepoint]
+pub fn setns(ctx: TracePointContext) -> u32 {
+    // setns's nstype is an `int`; read 4 bytes and widen.
+    let nstype = unsafe { ctx.read_at::<u32>(SETNS_FLAGS_OFFSET) }.unwrap_or(0);
+    let _ = emit_ns(NS_OP_SETNS, nstype as u64);
+    0
+}
+
+/// Fill one [`NsEvent`] and submit it, unless the task is outside the sandboxed
+/// cgroup or the ring buffer is full. Shared by the unshare and setns probes;
+/// the caller has already read the syscall's flags from its own record.
+fn emit_ns(op: u32, flags: u64) -> Result<(), i64> {
+    // Scope to the sandboxed cgroup subtree. Unset / 0 = unfiltered (dev only).
+    let target = unsafe { TARGET_CGROUP.get(&0).copied() }.unwrap_or(0);
+    let cgroup = unsafe { bpf_get_current_cgroup_id() };
+    if target != 0 && cgroup != target {
+        return Ok(());
+    }
+
+    let mut entry = match NS_EVENTS.reserve::<NsEvent>(0) {
+        Some(entry) => entry,
+        None => return Ok(()),
+    };
+    let event = entry.as_mut_ptr();
+    unsafe {
+        (*event).pid = (bpf_get_current_pid_tgid() >> 32) as u32;
+        (*event).uid = bpf_get_current_uid_gid() as u32;
+        (*event).cgroup = cgroup;
+        (*event).comm = bpf_get_current_comm().unwrap_or([0u8; COMM_LEN]);
+        (*event).op = op;
+        (*event).flags = flags;
+    }
     entry.submit(0);
     Ok(())
 }

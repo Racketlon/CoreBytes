@@ -677,6 +677,8 @@ LINUX_SANDBOX_SYSCALLS: list[tuple[str, str, tuple[str, ...]]] = [
 _EBPF_HEAD = r"(?m)^CB_EXEC .*"
 # The same anchoring for the outbound-connection marker.
 _EBPF_CONNECT_HEAD = r"(?m)^CB_CONNECT .*"
+# The same anchoring for the namespace-manipulation marker (unshare/setns).
+_EBPF_NS_HEAD = r"(?m)^CB_NS .*"
 LINUX_SANDBOX_EBPF: list[tuple[str, str, tuple[str, ...]]] = [
     # A web/service process spawning a shell is the classic RCE signature: the
     # vulnerable server forks a shell to run the injected command.
@@ -740,6 +742,40 @@ LINUX_SANDBOX_EBPF: list[tuple[str, str, tuple[str, ...]]] = [
     (
         _EBPF_CONNECT_HEAD + r"\bdst=(?!127\.|::1\b)[0-9A-Fa-f:.]+\b",
         "the box opened an outbound network connection (possible C2/exfil/pivot)",
+        ("always",),
+    ),
+    # Namespace/privilege manipulation *tooling*. A service box runs a fixed
+    # program set; `unshare -Ur` (fake root in a new user namespace), `nsenter`,
+    # `setpriv`, `capsh` or a module-loading tool is how an attacker who got code
+    # execution tries to climb out of the box toward the kernel. Cheap exec-level
+    # signal that fires on the binary even before the syscall probe below.
+    (
+        _EBPF_HEAD
+        + r"\bfile=\S*/(?:unshare|nsenter|setns|setpriv|capsh|pivot_root|chroot"
+        + r"|insmod|modprobe|rmmod|kpartx)\b",
+        "ran a namespace/privilege manipulation tool (possible sandbox/kernel escape)",
+        ("always",),
+    ),
+    # Creating a new user/mount/pid namespace via unshare(2). Inside a user
+    # namespace an unprivileged process holds full capabilities, which is the
+    # entrypoint for a large class of kernel privilege escalations - the real
+    # residual risk of a shared kernel. The box's OWN bwrap sets up its
+    # namespaces once at startup, so the comm!=bwrap guard passes that through
+    # and flags any *other* process doing it. Read from the tracer's CB_NS
+    # syscall marker, so it catches a compiled implant calling unshare(2)
+    # directly, not only the `unshare` binary (invariant 3).
+    (
+        _EBPF_NS_HEAD
+        + r"\bcomm=(?!bwrap\b)\S+.*\bop=unshare\b.*\bns=\S*(?:user|mnt|pid)\b",
+        "created a new user/mount/pid namespace (kernel privilege-escalation primitive)",
+        ("always",),
+    ),
+    # Joining an existing namespace via setns(2). bwrap never does this; a
+    # process in the box calling setns is the shape of an `nsenter` container
+    # escape (the attempt is flagged even when the kernel then denies it).
+    (
+        _EBPF_NS_HEAD + r"\bcomm=(?!bwrap\b)\S+.*\bop=setns\b",
+        "joined an existing namespace (possible container/sandbox escape attempt)",
         ("always",),
     ),
 ]

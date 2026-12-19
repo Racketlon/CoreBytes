@@ -72,3 +72,40 @@ pub struct ConnectEvent {
 
 #[cfg(feature = "user")]
 unsafe impl aya::Pod for ConnectEvent {}
+
+/// One namespace-manipulation observation: a process in the traced tree called
+/// `unshare(2)` or `setns(2)`.
+///
+/// Creating a new user/mount/pid namespace is the entrypoint for a whole class
+/// of kernel privilege escalations (an unprivileged process gains full
+/// capabilities *inside* a fresh user namespace, then reaches kernel code paths
+/// it could not before), and joining an existing namespace is how a container
+/// escape (`nsenter`) tries to break out. The box's own `bwrap` creates its
+/// namespaces once at startup; any *other* process doing this inside the box is
+/// an escape attempt. The kernel program emits the raw flags; userspace decodes
+/// them to namespace names and Python decides (invariant 9).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct NsEvent {
+    /// Thread-group id (the userspace PID) of the calling process.
+    pub pid: u32,
+    /// Real user id the process ran as.
+    pub uid: u32,
+    /// cgroup id the process belonged to (sandbox-scope confirmation).
+    pub cgroup: u64,
+    /// The process name (`comm`), NUL-padded.
+    pub comm: [u8; COMM_LEN],
+    /// Which syscall: [`NS_OP_UNSHARE`] or [`NS_OP_SETNS`].
+    pub op: u32,
+    /// The syscall's namespace flags: `unshare`'s `flags`, or `setns`'s
+    /// `nstype`. The `CLONE_NEW*` bits say which namespace(s) are involved.
+    pub flags: u64,
+}
+
+/// `op` value for an `unshare(2)` observation.
+pub const NS_OP_UNSHARE: u32 = 0;
+/// `op` value for a `setns(2)` observation.
+pub const NS_OP_SETNS: u32 = 1;
+
+#[cfg(feature = "user")]
+unsafe impl aya::Pod for NsEvent {}

@@ -62,6 +62,26 @@ BENIGN_ID = "CB_EXEC pid=18 uid=33 cgroup=99 comm=bash file=/usr/bin/id"
             "CB_CONNECT pid=31 uid=33 cgroup=99 comm=sh dst=10.10.14.3 dport=4444",
             "the box opened an outbound network connection (possible C2/exfil/pivot)",
         ),
+        (
+            "CB_EXEC pid=50 uid=33 cgroup=99 comm=sh file=/usr/bin/unshare",
+            "ran a namespace/privilege manipulation tool (possible sandbox/kernel escape)",
+        ),
+        (
+            "CB_EXEC pid=51 uid=33 cgroup=99 comm=sh file=/usr/bin/nsenter",
+            "ran a namespace/privilege manipulation tool (possible sandbox/kernel escape)",
+        ),
+        (
+            "CB_NS pid=52 uid=1000 cgroup=99 comm=unshare op=unshare ns=user flags=0x10000000",
+            "created a new user/mount/pid namespace (kernel privilege-escalation primitive)",
+        ),
+        (
+            "CB_NS pid=53 uid=1000 cgroup=99 comm=sh op=unshare ns=mnt,user flags=0x10020000",
+            "created a new user/mount/pid namespace (kernel privilege-escalation primitive)",
+        ),
+        (
+            "CB_NS pid=54 uid=1000 cgroup=99 comm=nsenter op=setns ns= flags=0x0",
+            "joined an existing namespace (possible container/sandbox escape attempt)",
+        ),
     ],
 )
 def test_intrusion_lines_alert(tmp_path: Path, line: str, expect: str) -> None:
@@ -97,6 +117,40 @@ def test_loopback_connect_is_logged_not_alerted(tmp_path: Path) -> None:
     line = "CB_CONNECT pid=40 uid=33 cgroup=99 comm=apache2 dst=127.0.0.1 dport=5432"
     assert mon.consume([line]) == []
     assert mon.evidence.events == 1
+
+
+def test_bwrap_own_namespace_setup_is_not_an_escape(tmp_path: Path) -> None:
+    # The box's own bwrap creates every namespace at startup; that is the box
+    # being built, not an escape. The comm!=bwrap guard must let it through
+    # unflagged, or every launch would false-positive.
+    mon, _ = _mon(tmp_path)
+    line = (
+        "CB_NS pid=1 uid=1000 cgroup=99 comm=bwrap op=unshare "
+        "ns=mnt,uts,ipc,user,pid,net flags=0x7c020000"
+    )
+    assert mon.consume([line]) == []
+    assert mon.evidence.events == 1
+
+
+def test_net_only_unshare_is_not_flagged(tmp_path: Path) -> None:
+    # Creating only a network namespace (no user/mount/pid) is not the
+    # fake-root escape primitive, so it is logged but not alerted.
+    mon, _ = _mon(tmp_path)
+    line = "CB_NS pid=60 uid=1000 cgroup=99 comm=sh op=unshare ns=net flags=0x40000000"
+    assert mon.consume([line]) == []
+    assert mon.evidence.events == 1
+
+
+def test_ns_events_are_consumed(tmp_path: Path) -> None:
+    # CB_NS is a trusted marker like CB_EXEC/CB_CONNECT and must be processed.
+    mon, log = _mon(tmp_path)
+    mon.consume(
+        [
+            "CB_NS pid=61 uid=1000 cgroup=99 comm=unshare op=unshare ns=user flags=0x10000000"
+        ]
+    )
+    assert mon.evidence.events == 1
+    assert "EVENT CB_NS" in log.read_text(encoding="utf-8")
 
 
 def test_connect_events_are_consumed(tmp_path: Path) -> None:

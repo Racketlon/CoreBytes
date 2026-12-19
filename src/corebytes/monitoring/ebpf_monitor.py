@@ -43,9 +43,10 @@ from corebytes.monitoring.signals import SignalMonitor
 # Only lines the tracer marks as its own are considered. Anchored so a process
 # name or path a sample controls cannot smuggle in a fake event: the reader
 # already reads only the tracer's pipe, this is defence in depth. The tracer
-# emits two markers: CB_EXEC (a process ran a program) and CB_CONNECT (a process
-# opened an outbound connection -- the C2/exfil/pivot side).
-_EVENT_PREFIXES = ("CB_EXEC ", "CB_CONNECT ")
+# emits three markers: CB_EXEC (a process ran a program), CB_CONNECT (a process
+# opened an outbound connection -- the C2/exfil/pivot side) and CB_NS (a process
+# created or joined a namespace -- the kernel-escape side).
+_EVENT_PREFIXES = ("CB_EXEC ", "CB_CONNECT ", "CB_NS ")
 
 
 @dataclass

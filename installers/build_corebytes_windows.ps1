@@ -17,7 +17,7 @@
 
 param(
     [switch]$Force,   # rebuild even if the venv already looks complete
-    [switch]$WithGui  # also build a separate corebytes-gui dev archive
+    [switch]$WithGui  # also build dist\corebytes-gui-installer.zip (GUI release asset)
 )
 
 $ErrorActionPreference = 'Continue'
@@ -287,7 +287,10 @@ Good("installer archive: $zipPath ($size MB)")
 
 if ($WithGui) {
     # -----------------------------------------------------------------------
-    # 7. Optional GUI bundle (separate dev archive, never part of the release)
+    # 7. Optional GUI bundle -> dist\corebytes-gui-installer.zip, the GUI twin
+    #    of corebytes-installer-windows.zip. This IS a release asset (the
+    #    Windows CLI/GUI/combined trio mirrors the Linux tarballs), so it must
+    #    carry the same box launcher the CLI bundle and the MSI GUI do.
     # -----------------------------------------------------------------------
     Step "Building the corebytes-gui onedir bundle"
     Push-Location $Root
@@ -296,6 +299,7 @@ if ($WithGui) {
         --icon "Logo\Logo.ico" `
         --add-data "Logo;Logo" `
         --add-data "src\corebytes\analysis\static\yara;corebytes\analysis\static\yara" `
+        --add-binary "src\corebytes\sandbox\windows\bin\cb_box_launcher.exe;corebytes\sandbox\windows\bin" `
         --hidden-import=corebytes.config.constants `
         --hidden-import=corebytes.config.env `
         --hidden-import=corebytes.analysis.static.decoders.unicorn_decoder `
@@ -305,9 +309,9 @@ if ($WithGui) {
         --collect-all=PySide6 `
         --collect-all=shiboken6 `
         --copy-metadata=corebytes `
-    --collect-all=unicorn `
-    --collect-all=oletools `
-    --collect-all=corebytes_engine `
+        --collect-all=unicorn `
+        --collect-all=oletools `
+        --collect-all=corebytes_engine `
         --collect-submodules=corebytes.analysis `
         --collect-submodules=corebytes.ai `
         --collect-submodules=corebytes.cli `

@@ -24,6 +24,55 @@ cloud-sandbox timeout) never counts as a scanner fact; behaviour evidence
 and reputation are the only flags, and the user sees exactly which source
 matched by the fields listed in the AI brief.
 
+### The decision — what moves the verdict, and what never does
+
+```mermaid
+flowchart TD
+  IN["required_verdict(osint, dynamic, static, sandbox_findings)"] --> HITS{"any hard hit?"}
+
+  subgraph flips["MOVE the verdict → 'I suggest not to run this file.'"]
+    direction TB
+    VT["VirusTotal — flagged bucket (reputation)"]
+    YARA["static: trusted __yara_verdict__<br/>marker is_malicious == True"]
+    DOC["static: trusted __document_verdict__<br/>execution indicator in actionable context<br/>(macro / DDE / PDF launch-JS)"]
+    HA["Hybrid Analysis — Anti-Virus Detect &gt; 0<br/>OR a real malicious/suspicious Verdict value<br/>(timeout / whitelisted / unknown = not a hit)"]
+    SB["sandbox_findings — observed behaviour<br/>(the strongest signal, beats everything)"]
+  end
+
+  subgraph hints["HINTS ONLY — shown, give detonation context, never flip alone (§2.5)"]
+    direction TB
+    ENT["high entropy / packing"]
+    DEC["decoded strings"]
+    EP["embedded endpoint(s) — C2 and update-checker look identical"]
+    MAC["a lone macro / structural '/OpenAction'"]
+    IPS["IOCResult ips/urls/domains flood (noise from decoded bytes)"]
+  end
+
+  VT --> HITS
+  YARA --> HITS
+  DOC --> HITS
+  HA --> HITS
+  SB --> HITS
+
+  ENT -.->|never a hit| HITS
+  DEC -.->|never a hit| HITS
+  EP -.->|never a hit| HITS
+  MAC -.->|never a hit| HITS
+  IPS -.->|never a hit| HITS
+
+  HITS -->|"hits == empty"| RUN["You may run this file."]
+  HITS -->|"≥ 1 hit"| NORUN["I suggest not to run this file.<br/>(prefixed with the osint_statement fact when present)"]
+```
+
+Two guards keep a sample from forging or hiding a hit: the YARA and
+document signals are read **only** from the engine's trusted marker dicts
+(`__yara_verdict__` / `__document_verdict__`), never by regex over
+attacker-controlled section names or decoded text (`_trusted_yara_verdict`
+/ `_trusted_document_verdict`); and a Hybrid Analysis `Timeout;` or
+`whitelisted`/`unknown` value is explicitly *not* a hit. Raw static
+suspicion lands in `brief_for_short` as a fact for the human and as
+context for the detonation — it is never summed into `hits`.
+
 ## `brief_for_short(path, osint, dynamic, static, required, findings=None)`
 
 The fact list handed to the model in short mode:

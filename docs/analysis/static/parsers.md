@@ -13,6 +13,47 @@ Both parsers export the same contract so the engine can swap them freely.
 | `is_executable` | permission-derived |
 | `is_encoded` | `entropy > threshold` (currently a hard >5.0 for ELF) |
 
+## Parser selection
+
+`DetectOS` names the file first; `static_malware_analysis` routes on that name,
+so the pass code never carries a PE/ELF branch — both parsers hand back the same
+`dict[str, SectionInfo]`.
+
+```mermaid
+flowchart TD
+  F["file bytes"] --> OS["DetectOS.get_os_by_file()"]
+  OS -->|Windows| PE["PEFileAnalyzer.parse()"]
+  OS -->|Linux ELF| ELF["ELFAnalyzer.parse()"]
+  OS -->|other| DOC["document_analyzer / unsupported"]
+  PE --> SIP["dict[str, SectionInfo]<br/>+ imphash / overlay / authenticode / packer hints"]
+  ELF --> SIE["dict[str, SectionInfo]<br/>+ imports / libraries"]
+  SIP --> PASS["engine three-pass section scan"]
+  SIE --> PASS
+```
+
+## Engine path vs. reference fallback
+
+Both parsers dispatch the structural read to `corebytes_engine` (goblin) through
+`run_with_engine_fallback`, keeping the Python library (LIEF / pefile) as the
+parity reference and the fail-closed fallback. The split is the same on either
+side:
+
+```mermaid
+flowchart TD
+  P["parse()"] --> G{"engine built AND<br/>schema_version == 1?"}
+  G -->|no| REF["pefile / LIEF reference"]
+  G -->|yes| RUST["engine parse_pe / parse_elf (goblin)"]
+  RUST -->|"contract error (PEFormatError / 'not a valid ELF')"| RAISE["raise = parse error (fail closed, invariant 8)"]
+  RUST -->|other engine error| REF
+  RUST -->|ok| FACTS["SectionInfo facts — no verdict, no marker (invariant 9)"]
+  REF --> FACTS
+  REF -->|parse error| RAISE
+```
+
+A parse error here is caught one level up in `static_malware_analysis`: the
+structural facts are dropped, but the already-attached YARA marker and OS entry
+survive (fail closed on structure, never on the detection).
+
 ## `elf_analyzer.py` — LIEF / native engine
 
 > **CoreBytes 2.0:** ELF parsing is ported to the native engine.
@@ -91,3 +132,8 @@ and then runs the **same three passes** on either binary type; tests can
 drive one or the other through prescribed cases like "real section extract",
 "non-ELF rejection", "high entropy sections" without a separate PE/ELF
 policy in the pass code.
+
+**Related docs:** [`entropy.md`](entropy.md) (the `is_encoded` gate),
+[`../../core/engine.md`](../../core/engine.md) (the three passes the sections
+feed), [`yara.md`](yara.md) and [`document-analyzer.md`](document-analyzer.md)
+(the two trusted static scanners).

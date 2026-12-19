@@ -36,6 +36,32 @@ built on one ABC, orchestrated by one analyzer.
 > contract and propagates from both backends unchanged. `UnicornDecoder` stays
 > in Python (emulation).
 
+## The pipeline
+
+Every decoder runs on the *same* input bytes (truncated to the budget), each in
+its own `try`, and the complete `versions` dict — `None` per failure — is handed
+to the IoC extractor, which picks the richest decode. Nothing short-circuits: the
+pipeline never loses which decoder produced what.
+
+```mermaid
+flowchart TD
+  B["section bytes (capped at MAX_DECODE_BYTES)"] --> MD["MathDecoder<br/>XOR/ADD/SUB/ROL/ROR × 255 keys"]
+  B --> FD["FormatDecoder<br/>Base64 / hex / UTF-16-LE"]
+  B --> UG{"high_entropy OR yara_matched<br/>OR len >= 64 ?"}
+  UG -->|yes| UD["UnicornDecoder (CPU emulation — the arm condition)"]
+  UG -->|no| SK["unicorn_decoder = None"]
+  MD --> V["versions dict<br/>{math_decoder, format_decoder, unicorn_decoder}"]
+  FD --> V
+  UD --> V
+  SK --> V
+  V --> BEST["IOCExtractor.extract_best(versions)<br/>run extract() per version, keep the most IOCs"]
+```
+
+Unicorn arms only on that gate because emulation is the expensive decoder; the
+cheap decoders get first claim and the emulator wakes only when there is reason
+to expect a self-modifying stub. Decoders return *facts* — the caller still
+judges the output (invariant 9).
+
 ## The files
 
 | File | Class | Job |

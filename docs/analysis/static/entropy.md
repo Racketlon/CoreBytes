@@ -29,6 +29,33 @@ two thresholds, both in `config/configs.py`:
 | `THRESHOLD` | 4.0 | engine pass-1 selection (ELF and PE): "this section gets the full decoder pipeline" |
 | `PE_SECTION_HIGH_ENTROPY_THRESHOLD` | 5.0 | the `is_encoded` flag on PE sections |
 
+## The per-section pass and the two gates
+
+Entropy is computed once per section's bytes and then read by two independent
+gates: `THRESHOLD` decides which sections pass-1 feeds to the decoder pipeline,
+and `PE_SECTION_HIGH_ENTROPY_THRESHOLD` only sets the advisory `is_encoded`
+flag. A section below both is not ignored — the executable and plain-data passes
+still visit it (see `docs/core/engine.md`).
+
+```mermaid
+flowchart TD
+  S["each SectionInfo.data"] --> E["calculate_shannon_entropy()"]
+  E --> EN{"engine built?"}
+  EN -->|yes| R["corebytes_engine.shannon_entropy()"]
+  EN -->|no| PY["_shannon_entropy_python() (reference / fallback)"]
+  R --> V["entropy 0.0 - 8.0"]
+  PY --> V
+  V --> T{"entropy > THRESHOLD (4.0)?"}
+  T -->|yes| HI["pass-1 selection: full decoder pipeline"]
+  T -->|no| LO["left to the executable / plain-data passes"]
+  V --> IE{"entropy > 5.0?"}
+  IE -->|yes| ENC["SectionInfo.is_encoded = True (advisory hint only)"]
+```
+
+A high `is_encoded` flag is a *hint* and never moves a verdict on its own
+(invariant 5); it is the observed sandbox behaviour and the trusted scanners
+that decide.
+
 What entropy *can't* do — by design decision, not accident: a stageless
 payload's C2 config sits at ~1.6 because configuration strings never bother
 to hide. That insight is why the engine grew the plain-data pass (pass 3)

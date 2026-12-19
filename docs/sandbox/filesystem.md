@@ -10,11 +10,47 @@ The layer that answers "what does the detonated sample see?".
 | `/etc` | read-only, minus a 24-entry allow cut (`SANDBOX_ETC_ALLOW`); `passwd` and `group` are shadowed by a 3-line fake database on every standard-home run | config visibility without credential files; the fake identity prevents host-user leaks |
 | `$HOME` | *new*, empty (`--tmpfs`) for detonate; for a persistent **app/browser** the real user home bound at its own host path so `~/.config` resolves identically; a hostile `persistent` detonate TOML still gets the private per-policy folder, never the real home | user's real settings stay reachable for trusted tools, untrusted samples keep their blank life |
 | `/etc/passwd`, `/etc/group` | faked (any run whose home shows up as `/home/corebytes`): `root`, the current uid as `corebytes`, `nobody` — written to `APPS_DIR/fake-etc` on run start and mounted last so they shadow the real files | a sample that runs `id -un` or greps `/etc/passwd` learns nothing: no analyst name, no host accounts (ftp, ubuntu, service users) |
-
-| `$HOME` | *new*, empty (`--tmpfs`) for detonate; for a persistent **app/browser** the real user home bound at its own host path so `~/.config` resolves identically; a hostile `persistent` detonate TOML still gets the private per-policy folder, never the real home | user's real settings stay reachable for trusted tools, untrusted samples keep their blank life |
 | `/tmp` | private tmpfs, per run | the classic dropzone, isolated |
 | `/dev` | `null` + `urandom` + `random` only | no device tree, no `kmsg`, no listeners |
 | `/proc` | fresh procfs | `ps`-style fake states reveal nothing of the host |
+
+## The view at a glance
+
+```mermaid
+flowchart TD
+  subgraph host["host filesystem"]
+    SYS["/usr /lib /lib64 /bin /sbin<br/>(SANDBOX_RUNTIME_ROOTS)"]
+    ETC["/etc (full)"]
+    HOMEH["real $HOME"]
+    SAMPLE["sample file + policy.fs_read paths"]
+    WRITE["policy.fs_write paths"]
+  end
+  subgraph box["what the sample sees"]
+    direction TB
+    RSYS["runtime trees — read-only<br/>(run, not install)"]
+    RETC["/etc — read-only, only the 24<br/>SANDBOX_ETC_ALLOW entries<br/>(ld.so, nss, tls, fonts…)"]
+    FAKE["/etc/passwd + /etc/group — faked,<br/>3 lines, bound last → 'corebytes' user"]
+    BHOME["$HOME — tmpfs blank (detonate)<br/>or real home bound (trusted app/browser)"]
+    DEV["/dev — null + urandom + random only"]
+    PROC["/proc — fresh procfs"]
+    TMP["/tmp + /dev/shm — private tmpfs"]
+    RRO["sample + fs_read — read-only<br/>(binary loads, siblings absent)"]
+    RRW["fs_write — read-write (explicit)"]
+    DEC["decoy Documents/Photos — read-only<br/>(traced detonate only)"]
+  end
+  SYS -->|--ro-bind-try| RSYS
+  ETC -->|"allow-cut"| RETC
+  ETC -.->|shadowed last| FAKE
+  HOMEH -->|"detonate: not bound"| BHOME
+  HOMEH -->|"persistent app/browser: bound at host path"| BHOME
+  SAMPLE -->|--ro-bind-try| RRO
+  WRITE -->|--bind-try| RRW
+```
+
+The one grant that cannot be dropped is the sample's own file (read-only):
+without it nothing executes. Everything else is absent unless the policy
+names it, and a detonate run never gets the sample's *siblings* — only the
+file itself (finding #23).
 
 ## Reasoning that shaped the view
 

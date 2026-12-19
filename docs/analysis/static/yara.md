@@ -15,46 +15,73 @@ that are as close to the target as possible**.
 > string/hex/regex/nocase/`uint16`+wildcards, and the real packs scanned against
 > benign/synthetic files (`tests/parity`). The engine only *reports* matches:
 > the `__yara_verdict__` marker and the threat level are still decided in Python
-> (invariants 5, 9). The sections below describe the PoC rule base and predate
-> the auto-discovery rewrite.
+> (invariants 5, 9).
 
-## Rule base
+## Scan flow → trusted marker
 
-`RULES` (a Python list of source strings):
+YARA is **one of the two static scanners that may move a verdict alone** (the
+other is the document execution-indicator, see
+[`document-analyzer.md`](document-analyzer.md)); everything else static is a
+hint. The engine never reads maliciousness from the free-text section strings a
+sample can shape — it reads the structured `__yara_verdict__` marker it attaches
+itself.
 
-| Rule | Concept | Side |
+```mermaid
+flowchart TD
+  F["file bytes"] --> SC["YaraAnalyzer.scan()"]
+  SC --> EN{"engine built?"}
+  EN -->|yes| RX["corebytes_engine.YaraScanner (YARA-X)"]
+  EN -->|no| YP["yara-python (reference / fallback)"]
+  RX -->|engine error| YP
+  RX --> M["matched rule → matched patterns"]
+  YP --> M
+  M --> A["analyze(): is_malicious = len(matches) > 0<br/>threat_level from match count"]
+  A --> MK["engine attaches __yara_verdict__<br/>(trusted dict: is_malicious, threat_level, matched_rules)"]
+  MK --> VD["cli/verdict.py reads the marker — a decision"]
+```
+
+## Rule base: auto-discovered, namespaced
+
+There is no hard-coded rule list. `YaraAnalyzer` recursively discovers every
+`.yar`/`.yara` file under its rules directory (`rglob`), compiling each into its
+own namespace so two packs that define a rule of the same name
+(`vendor/a/apt.yar` and `vendor/b/apt.yar`) do not collide. The shipped base is
+the vendored set (~1054 rules — signature-base, ReversingLabs and others) under
+`analysis/static/yara/vendor/`; adding a rule is dropping a `.yar` file there.
+Compilation is fail-closed *per file*: a file that does not compile is skipped
+with a log line and the rest still load (so one bad vendor update never blinds
+the scanner).
+
+## The API
+
+| Method | Returns | Role |
 |---|---|---|
-| `Metasploit_Meterpreter_Payload` | `systeminfo` + `getuid` + `cd %TEMP%` | attacker |
-| `Evil_IP_Port_Connect` | `192.168.1.` + `13337` (combined) | my-domain |
-| `ShadowPad_Genetic_Characteristic` | `CreatePipe` + `GetStartupInfo` + `Sleep(0x7D0)` + API name | my-domain |
-| `What_cmd_Infected` | `cmd /c start` | my-domain |
-| `Process_Downloader` | `URLDownloadToFile` + `ShellExecute` + `.exe` | my-domain |
-| `Hacktool_Pass_Dumper` | `MiniDumpWriteDump` + `SeDebugPrivilege` | both sides |
-| `UPX_Packed_File` | `UPX!` magic | both sides |
-| `Suspicious_Ransom_Note` | `README_FOR_DECRYPT` + `YOUR FILES` | attack |
+| `scan(path)` | `dict[str, list[str]]` — matched rule → its matched pattern ids (`$a`, …) | the engine path (`corebytes_engine.YaraScanner`, YARA-X) |
+| `_scan_python(path)` | same shape | the yara-python parity reference / fallback |
+| `get_matched_rules(path)` | `list[str]` | just the matched rule names |
+| `analyze(path)` | the verdict dict (below) | what the engine attaches as `__yara_verdict__` |
 
-## `YaraAnalyzer.scan_file(file_path) -> list[dict]`
+`analyze()` shapes the trusted marker. Maliciousness is decided from the **count
+of matched rules**, never from any per-rule `meta` a vendor rule could carry:
 
-- `yara.compile(sources=...)` once per run, then `self.rules.match(file_path)`;
-- every `Match` returns:
+| Field | Value |
+|---|---|
+| `threat_level` | `HIGH` if matches `≥ YARA_THREAT_HIGH_MATCHES`, `SUSPICIOUS` if `≥ YARA_THREAT_SUSPICIOUS_MATCHES`, else `CLEAN` |
+| `is_malicious` | `len(matches) > 0` |
+| `matched_rules` | the matched rule names |
+| `matched_patterns` | rule → matched pattern ids |
+| `total_matches` | number of matched patterns |
 
-| Key | Type | Get value |
-|---|---|---|
-| `"rule_name"` | str | meta-tag for later threat triage |
-| `"strings_matched"` | list[str] | e.g. `["$s1", "$s3"]` |
-| `"match_location"` | list[str] | decimal file offsets |
-| `"is_malicious"` | bool | from `meta` of the rule |
-| `"rule"` | str | full rule source (for the AI prompt) |
-
-- **`is_malicious` decisions are made by scanning the sample themselves**:
-  `vm.payload-1` sets `+threat = malicious`, `vm.uptime` only produces a
-  false-positive report (`is_malicious: False`) — match count decides
-  (`YARA_THREAT_HIGH_MATCHES = 3`, `_SUSPICIOUS_MATCHES = 1`), and the
-  counts are derived from hand-tuned per-rule mappings, not from the vendor.
+Both thresholds live in `configs.py` (tunable, invariant 7). The rule is
+deliberately simple and high-precision: a benign file essentially never trips a
+curated malware rule, so even a single match is treated as malicious — this is
+what makes YARA a *trusted* static scanner rather than a hint.
 
 ## Integration
 
-`is_malicious: True` anywhere in the results is one of the four flippers of
-`required_verdict` (see `docs/cli/verdict.md`), which makes YARA the only
-static stage that can push the verdict on its own. Everything else static
-(IoC hits, entropy) is evidence — YARA output is evidence *and* a decision.
+`is_malicious` in the `__yara_verdict__` marker is one of the flippers of
+`required_verdict` (see [`../../cli/verdict.md`](../../cli/verdict.md)), which makes
+YARA one of only two static stages that can push the verdict on their own.
+Everything else static (IoC hits, entropy) is evidence only — the YARA marker is
+evidence *and* a decision, read from the structured marker, never from the
+section free text (invariants 5, 9).

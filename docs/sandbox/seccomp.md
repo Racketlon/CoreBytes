@@ -22,21 +22,45 @@ The
 which is how `firejail`-style wrappers historically leaked their first
 syscalls).
 
-## `set_filter()`
+## From mode to fd
 
-`set_filter(ADMIN=False) -> int` — compiles one filter via pyseccomp and
-returns the fd to be passed on:
+`build_seccomp_program(mode, allow)` compiles the BPF once per run;
+`write_seccomp_program` drops it in a private temp file whose fd the
+backend substitutes for `@SECCOMP_FD@`. The `allow` tuple is how the
+tracer's own syscalls (`SANDBOX_TRACE_SYSCALLS`) get through when
+`policy.trace` is set, without opening them for anyone else.
 
-| Action | Permitted |
+```mermaid
+flowchart TD
+  M{"mode"} -->|off| NONE["return None<br/>(namespaces + caps only)"]
+  M -->|denylist| DL["default = SCMP_ACT_ALLOW<br/>rule per SANDBOX_SECCOMP_DENYLIST name<br/>→ EPERM, SKIPPING any name in allow[]"]
+  M -->|allowlist| AL["default = EPERM<br/>rule per SANDBOX_SECCOMP_ALLOWLIST<br/>+ allow[] → SCMP_ACT_ALLOW"]
+  DL --> RES["seccomp_syscall_resolve_name(name)"]
+  AL --> RES
+  RES --> EX{"number &lt; 0?<br/>(not on this kernel)"}
+  EX -->|yes| SKIP["skip — nothing to filter"]
+  EX -->|no| ADD["seccomp_rule_add(ctx, action, number)"]
+  ADD --> BPF["seccomp_export_bpf → raw BPF bytes"]
+  SKIP --> BPF
+  BPF --> FILE["write to private temp .bpf file"]
+  FILE --> FD["bwrap --seccomp &lt;fd&gt; -- exec<br/>filter live before the first instruction"]
+```
+
+Denylist is the active mode (`default = allow`, deny the curated escape
+and kernel primitives); allowlist is compiled but parked because
+allow-by-list breaks ordinary glibc startup more than it blocks malware.
+
+## The two actions
+
+`build_seccomp_program` compiles directly against `libseccomp` (via `ctypes`,
+not a Python binding), so there is no `set_filter` entry point — the backend
+calls `write_seccomp_program` and substitutes the resulting fd for
+`@SECCOMP_FD@`. Each compiled rule uses one of two actions:
+
+| Action | Applied to |
 |---|---|
-| `SCMP_ACT_ALLOW` | everything not denylisted |
-| `SCMP_ACT_ERRNO(EPERM)` | everything on the denylist — silently, no kill; the layer here is *reduce*, not *detect* |
-
-The **allowlist**
-(`SANDBOX_SECCOMP_ALLOWLIST`, kept in configs for future work) exists as a
-compiled reference but is currently not the active mode: deny-by-list is
-more forgiving for ordinary binaries while allow-by-list breaks normal
-`glibc` startup paths more often than it catches malware.
+| `SCMP_ACT_ALLOW` | everything not denylisted (denylist mode's default) |
+| `SCMP_ACT_ERRNO(EPERM)` | each denylisted syscall — silently, no kill; this layer is *reduce*, not *detect* |
 
 ## What the denylist is not
 

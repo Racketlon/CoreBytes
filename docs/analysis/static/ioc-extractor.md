@@ -19,6 +19,38 @@ verdict layer can print, the AI can quote, and the cache can store.
 > current code and are inaccurate (a separate docs cleanup); the authoritative
 > shape is the `IOCResult` dataclass in `ioc_extractor.py`.
 
+## extract vs. extract_best
+
+`extract(data, structural)` turns one byte buffer into one `IOCResult` (nine
+lists). `extract_best(versions)` runs `extract` over every decoded version the
+pipeline produced and keeps the `IOCResult` with the most indicators — so the
+decode that revealed the most wins, with no per-decoder bias.
+
+```mermaid
+flowchart TD
+  subgraph One["extract(data, structural)"]
+    D["bytes"] --> ST{"structural?"}
+    ST -->|yes| SK["_find_socket_structures (AF_INET 0x0200)<br/>→ ips, ports"]
+    ST -->|"no (raw code)"| NS["skip structures — avoids x86 false positives"]
+    D --> STR["_extract_printable_strings (min length)"]
+    STR --> FILT["regex filters:<br/>urls, domains, dlls, apis, commands"]
+    D --> FP["_filter_file_paths (over raw bytes)"]
+  end
+  SK --> RES["IOCResult<br/>(ips, urls, domains, ports, socket_structures,<br/>dlls, apis, file_paths, commands)"]
+  NS --> RES
+  FILT --> RES
+  FP --> RES
+  RES --> EB["extract_best(versions):<br/>extract() each version, keep the richest result"]
+```
+
+The FP discipline lives inside the structural scan: `_is_valid_ip` drops
+loopback/broadcast/multicast and the common x86-64 REX/opcode prefix bytes
+(`0x40–0x4f`, `0x0f`) that machine code makes look like IPs, `_is_ascii_impostor`
+rejects a `02 00` sequence that is really printable text, and
+`IOC_EXCLUDED_DOMAINS` keeps `kernel32.dll` out of the domain list. The engine's
+`regex` is linear-time, so a hostile buffer cannot force catastrophic
+backtracking (fail closed on error → the pure-Python reference).
+
 Every analyser returns `IOCResult` (`@dataclass`) — one instance per
 analyser, never a mixed one:
 

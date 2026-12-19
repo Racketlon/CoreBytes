@@ -5,6 +5,41 @@
 collects the values that are *not* tuning (fixed ABI, kernel codes), and
 `env.py` loads the API keys.
 
+## The three layers
+
+```mermaid
+flowchart TD
+  subgraph fixed["constants.py — FIXED ABI (invariant 7)"]
+    direction TB
+    C1["kernel / libseccomp codes<br/>(SCMP_ACT_*)"]
+    C2["OS paths, RUNTIME_DIR, APPS_DIR"]
+    C3["structural addresses, cache file modes"]
+  end
+  subgraph tune["configs.py — TUNABLE DEFAULTS"]
+    direction TB
+    T1["thresholds, patterns, prompts"]
+    T2["policy caps (POLICY_DETONATE_*)"]
+    T3["seccomp lists, runtime roots, /etc allow"]
+  end
+  subgraph user["settings.py + ~/.corebytes/settings.json — USER OVERRIDES (Phase 4)"]
+    direction TB
+    U1["curated allowlist only<br/>(entropy level, HA timeout, perf knobs)"]
+    U2["each: id → configs global → hard bounds"]
+  end
+
+  fixed -->|"never user-tunable"| ENGINE["the engine / sandbox / verdict layers"]
+  tune --> APPLY["apply_user_overrides(globals()) at end of configs load"]
+  user --> APPLY
+  APPLY -->|"validate vs allowlist, clamp to bounds,<br/>skip unknown/out-of-range (fail closed)"| ENGINE
+  user -.->|"confinement knobs deliberately ABSENT:<br/>human gate, seccomp lists, policy resolution, paths"| BLOCK["cannot be reached by a setting"]
+```
+
+The override step rebinds only allowlisted `configs.py` globals *before* any
+consumer imports them, never raises, and can touch **no confinement knob**.
+Both `corebytes settings` (CLI) and the GUI Settings tab are views over the
+one `settings.json` (invariant 6) — see [`settings.md`](settings.md) for the
+allowlist, bounds and the override contract in full.
+
 ## User overrides: `config/settings.py` + `~/.corebytes/settings.json`
 
 A subset of `configs.py` is **user-tunable at runtime** through

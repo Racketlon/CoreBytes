@@ -1,5 +1,35 @@
 # CLI: entry, arguments and file resolution
 
+## `cli/entry.py` — the executable mode dispatch
+
+CoreBytes 2.0 is **one executable with several modes**. `cli/entry.py` is
+what the `corebytes` console script and the frozen binary resolve to; it is
+deliberately thin and peeks at `sys.argv` *before* importing anything heavy,
+so the privileged `helper` path never drags in the GUI, pipeline or sandbox
+stack (invariant 11), and each mode's module is imported lazily inside its
+own branch.
+
+```mermaid
+flowchart TD
+  E["entry.main()"] --> W{"os.environ[WORKER_ENV] == '1'?"}
+  W -->|yes| WK["sandbox.background.run_worker(argv)<br/>stdio untouched (raw trace bytes)<br/>— wins before any mode parsing"]
+  W -->|no| U["_force_utf8_stdio() (Windows only)"]
+  U --> M{"first arg in _MODES?<br/>{gui, daemon, helper, run, settings}"}
+  M -->|gui| G["_run_gui → gui.main.main_app<br/>(ImportError → exit 2, 'install gui extra')"]
+  M -->|daemon| D["_run_daemon → daemon.run<br/>static-only triage, no detonate, no network"]
+  M -->|helper| H["_run_helper → refuse, exit 2<br/>(root-only binary; fail-closed stub, inv. 11)"]
+  M -->|run| R["_run_app_box → appbox.launcher.run_cli<br/>'run --profile NAME' launches an app box"]
+  M -->|settings| S["_run_settings → cli.settings_cli.run_cli<br/>allowlisted tunables only"]
+  M -->|"no mode keyword<br/>(path / flag / nothing)"| C["cli.main.main()<br/>the classic analysis CLI (below)"]
+```
+
+Order is load-bearing: the worker re-exec (carried in `WORKER_ENV`, not a
+keyword) wins first; an unimplemented/refused mode exits non-zero
+(`_EXIT_UNIMPLEMENTED = 2`) so a script can never read "refused" as success
+(invariant 8). `--background` / `-b` is **not** a mode here — it is a flag
+of the default analysis CLI that detaches the detonation as a worker (see
+`cli/arguments.py` and `run_pipeline`'s background fast path).
+
 ## `cli/main.py` — the entry point
 
 `main()` is deliberately thin; it routes and nothing else:

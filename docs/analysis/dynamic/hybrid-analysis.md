@@ -6,6 +6,28 @@ addition: CoreBytes' runtime view of the **report** follows the
 `report_type: verbatim` convention and is shown in the CLI panel; no
 extra plausibility layer is inserted between cloud strategy and display.
 
+## Submit → poll → verdict
+
+```mermaid
+flowchart TD
+  F["file"] --> SUB["submit_file(environment_id) → job_id"]
+  SUB --> POLL["GET report/{job_id}/state"]
+  POLL --> ST{"state"}
+  ST -->|SUCCESS| SUM["report_id_summary → verdict / threat score / AV / signatures"]
+  ST -->|ERROR| ERR["Failed: error_type"]
+  ST -->|"still running"| W{"elapsed < 300 s?"}
+  W -->|yes| WAIT["sleep 5 s"] --> POLL
+  W -->|no| TO["Timeout note + manual-link hint"]
+  SUM --> VD["real Verdict: value → moves required_verdict"]
+  TO --> NV["report-not-ready, NOT a scanner fact → never flips the verdict"]
+  ERR --> NV
+```
+
+The **Timeout is a report, not a verdict**: the job is still alive server-side, so
+the note is re-checked on the next run (it never claims a cache stage) and
+`required_verdict` only reacts to a real `Verdict:` value (invariant 3 — a stop
+reason is never invented from a pending state).
+
 ## Env
 
 `HYBRID_ANALYSIS_API_KEY` (`config/env.py`, from `config/.env`); environment

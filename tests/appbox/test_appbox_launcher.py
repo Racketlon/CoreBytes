@@ -248,6 +248,9 @@ def test_gated_spawn_does_not_leak_host_secrets_to_the_box(
     assert b"VIRUSTOTAL_API_KEY" not in captured
     # The box is still spawnable: only a secret-free PATH survives.
     assert f"PATH={BWRAP_SPAWN_PATH}".encode() in captured
+    # The spawn cwd is neutral, so the launcher's project dir does not leak as
+    # PWD into /proc/1/environ (the host username with it).
+    assert b"PWD=/home/" not in captured
 
 
 def test_run_cli_warns_on_x11_but_still_launches(

@@ -36,6 +36,15 @@ import os
 # It mirrors the hard-coded in-box PATH the backends set via --setenv.
 BWRAP_SPAWN_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
+# The working directory to spawn ``bwrap`` in. The launcher's own cwd is the
+# analyst's project directory (e.g. /home/<user>/CoreBytes); a shell exports it
+# as ``PWD`` and the kernel exposes it as ``/proc/1/cwd``, both readable inside
+# the box - another way the host username leaks past the fake-identity view. A
+# neutral "/" removes it. Every path the box needs is absolute, and the sample
+# binary is resolved to an absolute path before launch, so the cwd is never
+# used to find anything.
+BWRAP_SPAWN_CWD = "/"
+
 # Non-secret variables copied through from the host *only* if present, because
 # the launch machinery needs them: systemd-run --user reads these to reach the
 # user's systemd manager and apply the cgroup caps. They name /run/user/<uid>,

@@ -40,7 +40,7 @@ from corebytes.appbox.profile import Profile, ProfileError, load_profile
 from corebytes.appbox.registry import BoxRegistry
 from corebytes.config.constants import OFFICIAL_PROFILES_DIR, USER_PROFILES_DIR
 from corebytes.sandbox.helper_client import HelperClient, HelperError
-from corebytes.sandbox.linux.spawn_env import bwrap_spawn_env
+from corebytes.sandbox.linux.spawn_env import BWRAP_SPAWN_CWD, bwrap_spawn_env
 
 # A spawn function takes the bubblewrap argv and returns the started (but gated)
 # box process together with a callable that releases the gate so it execs the
@@ -242,7 +242,7 @@ def _gated_bwrap_spawn(
         # here would leak every secret we hold - the VirusTotal / Hybrid
         # Analysis API keys included - to anything that gets code execution in
         # the box (invariant 10). Only a PATH to find bwrap survives.
-        process = subprocess.Popen(wrapper, env=bwrap_spawn_env())
+        process = subprocess.Popen(wrapper, env=bwrap_spawn_env(), cwd=BWRAP_SPAWN_CWD)
     except Exception:
         # Spawn failed: clean up the FIFO before propagating so we leak nothing.
         _remove_gate(gate, gate_dir)

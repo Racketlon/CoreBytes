@@ -38,7 +38,7 @@ from corebytes.config.configs import SANDBOX_CONFIG_FOLDER, SANDBOX_TRACE_SYSCAL
 from corebytes.monitoring import MonitorHandler, handler_for_platform
 from corebytes.sandbox.linux import backends, filesystem, limits, seccomp
 from corebytes.sandbox.linux.policy import Policy, resolve_policy
-from corebytes.sandbox.linux.spawn_env import bwrap_spawn_env
+from corebytes.sandbox.linux.spawn_env import BWRAP_SPAWN_CWD, bwrap_spawn_env
 from corebytes.sandbox.result import (
     SandboxLaunchError,
     SandboxResult,
@@ -365,6 +365,10 @@ class LinuxSandbox:
                     # PATH to find bwrap survives; the sample's own env is set
                     # via --setenv after --clearenv.
                     env=bwrap_spawn_env(),
+                    # Spawn at a neutral "/" so the analyst's project dir does
+                    # not leak via PWD / /proc/1/cwd into the box (the sample
+                    # binary is already resolved to an absolute path above).
+                    cwd=BWRAP_SPAWN_CWD,
                     # In trace mode the *wrapper's* stdin is the write end
                     # of the trace pipe, so the strace wrapper can send its
                     # syscall stream to /proc/self/fd/0. The wrapper then

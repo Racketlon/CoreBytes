@@ -42,8 +42,10 @@ from corebytes.monitoring.signals import SignalMonitor
 
 # Only lines the tracer marks as its own are considered. Anchored so a process
 # name or path a sample controls cannot smuggle in a fake event: the reader
-# already reads only the tracer's pipe, this is defence in depth.
-_EVENT_PREFIX = "CB_EXEC "
+# already reads only the tracer's pipe, this is defence in depth. The tracer
+# emits two markers: CB_EXEC (a process ran a program) and CB_CONNECT (a process
+# opened an outbound connection -- the C2/exfil/pivot side).
+_EVENT_PREFIXES = ("CB_EXEC ", "CB_CONNECT ")
 
 
 @dataclass
@@ -82,6 +84,25 @@ def cgroup_id_for_path(cgroup_path: str | Path) -> int:
     return os.stat(cgroup_path).st_ino
 
 
+def kill_cgroup(cgroup_path: str | Path) -> None:
+    """Kill every process in a cgroup v2 subtree -- the contain-on-detect action.
+
+    Writes ``1`` to the cgroup's ``cgroup.kill`` file, which SIGKILLs the whole
+    subtree atomically (kernel >= 5.14). This stops the box and every process an
+    intruder started in it. The caller must be privileged enough to write that
+    file -- the monitor already runs as root to load eBPF.
+
+    Args:
+        cgroup_path (str | Path): The box's cgroup v2 directory.
+
+    Raises:
+        OSError: If the kill file cannot be written. Propagated to the monitor,
+            which records it as ``CONTAIN-FAILED`` and keeps logging evidence
+            rather than crashing.
+    """
+    (Path(cgroup_path) / "cgroup.kill").write_text("1", encoding="utf-8")
+
+
 class EbpfIntrusionMonitor:
     """Scan a ``CB_EXEC`` stream for intrusion signals and log the evidence."""
 
@@ -91,6 +112,7 @@ class EbpfIntrusionMonitor:
         signals: list[tuple[str, str]] | None = None,
         clock: Callable[[], float] = time.time,
         notifier: Callable[[MonitorFinding, str], None] | None = None,
+        contain: Callable[[], None] | None = None,
     ) -> None:
         """Build a monitor writing to ``evidence_log``.
 
@@ -103,6 +125,11 @@ class EbpfIntrusionMonitor:
             clock (Callable): Returns the current time; injectable for tests.
             notifier (Callable | None): Called ``(finding, event_line)`` on each
                 alert, for a future notify/honeypot hook. Optional.
+            contain (Callable | None): Opt-in containment action, called once on
+                the first finding to stop the box (detect -> contain). Injected
+                so the policy -- a direct cgroup kill here, a helper
+                ``stop_sandbox`` call in the product (invariant 11) -- lives
+                outside this scanner. ``None`` leaves the monitor detection-only.
         """
         rows = (
             signals
@@ -113,6 +140,9 @@ class EbpfIntrusionMonitor:
         self._log_path = Path(evidence_log)
         self._clock = clock
         self._notifier = notifier
+        self._contain = contain
+        # Containment fires at most once; after it the box is gone.
+        self._contained = False
         self.evidence = EbpfEvidence()
 
     def consume(self, lines: Iterable[str]) -> list[MonitorFinding]:
@@ -134,7 +164,7 @@ class EbpfIntrusionMonitor:
         with self._log_path.open("a", encoding="utf-8") as log:
             for raw in lines:
                 line = raw.rstrip("\n")
-                if not line.startswith(_EVENT_PREFIX):
+                if not line.startswith(_EVENT_PREFIXES):
                     continue
                 now = self._clock()
                 self.evidence.events += 1
@@ -148,6 +178,22 @@ class EbpfIntrusionMonitor:
                     found.append(finding)
                     if self._notifier is not None:
                         self._notifier(finding, line)
+                    # Detect -> contain: the first finding stops the box, when a
+                    # containment action was supplied. Acts on a trusted marker
+                    # (a CB_ event), never a sample's own output (invariant 3);
+                    # it strengthens confinement, so it never conflicts with the
+                    # "no auto-yes" rule. Best-effort: a containment failure is
+                    # logged, never raised, so evidence keeps flowing.
+                    if self._contain is not None and not self._contained:
+                        self._contained = True
+                        try:
+                            self._contain()
+                            log.write(
+                                f"{self._stamp(now)} CONTAIN stopped the box "
+                                f"after: {finding.reason}\n"
+                            )
+                        except Exception as error:  # noqa: BLE001 - log, continue
+                            log.write(f"{self._stamp(now)} CONTAIN-FAILED {error}\n")
             log.flush()
         return found
 
@@ -281,6 +327,11 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="stop after N seconds (default: until interrupted)",
     )
+    parser.add_argument(
+        "--contain",
+        action="store_true",
+        help="stop the box (kill its cgroup) on the first intrusion finding",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -292,7 +343,9 @@ def main(argv: list[str] | None = None) -> int:
 
     log_path = Path(args.log)
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    monitor = EbpfIntrusionMonitor(log_path)
+    # Opt-in containment: kill the box's cgroup on the first finding.
+    contain = (lambda: kill_cgroup(args.cgroup)) if args.contain else None
+    monitor = EbpfIntrusionMonitor(log_path, contain=contain)
     try:
         evidence = monitor.run(cgroup_id, [args.tracer], duration=args.duration)
     except ValueError as error:

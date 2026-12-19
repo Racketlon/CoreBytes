@@ -15,11 +15,13 @@ use std::io::Write as _;
 use std::mem::size_of;
 use std::ptr;
 
+use std::net::Ipv6Addr;
+
 use anyhow::Context as _;
 use aya::maps::{HashMap, RingBuf};
 use aya::programs::TracePoint;
 use aya::Ebpf;
-use corebytes_ebpf_common::ExecEvent;
+use corebytes_ebpf_common::{ConnectEvent, ExecEvent};
 use tokio::io::unix::AsyncFd;
 
 #[tokio::main(flavor = "current_thread")]
@@ -58,24 +60,41 @@ async fn main() -> anyhow::Result<()> {
         .attach("syscalls", "sys_enter_execve")
         .context("attach to syscalls:sys_enter_execve")?;
 
-    eprintln!("corebytes-tracer: attached (execve). Ctrl-C to stop.");
+    // Attach the connect tracepoint too, so outbound connections (C2 beacons,
+    // reverse shells, exfil, pivots) are observed, not just execs.
+    let connect: &mut TracePoint = ebpf
+        .program_mut("connect")
+        .context("connect program missing from the object")?
+        .try_into()?;
+    connect.load().context("the verifier rejected connect")?;
+    connect
+        .attach("syscalls", "sys_enter_connect")
+        .context("attach to syscalls:sys_enter_connect")?;
 
-    // Read events off the ring buffer. The buffer's fd is wrapped in a tokio
-    // AsyncFd so we block in the runtime instead of busy-polling.
-    let ring = RingBuf::try_from(ebpf.take_map("EVENTS").context("EVENTS map missing")?)?;
+    eprintln!("corebytes-tracer: attached (execve, connect). Ctrl-C to stop.");
+
+    // Each probe has its own ring buffer; wrap both fds in tokio AsyncFd so we
+    // block in the runtime instead of busy-polling, and select across them.
+    let exec_ring = RingBuf::try_from(ebpf.take_map("EVENTS").context("EVENTS map missing")?)?;
+    let conn_ring = RingBuf::try_from(
+        ebpf.take_map("CONNECT_EVENTS")
+            .context("CONNECT_EVENTS map missing")?,
+    )?;
     // AsyncFd::new/try_new are deprecated in favour of AsyncFd::register, but
     // register requires the inner type to impl AsFd (owned-fd I/O safety) and
     // aya's RingBuf currently impls only AsRawFd. Until aya exposes an AsFd,
-    // new() is the available constructor; we own `ring` for the whole read loop,
-    // so the aliased-raw-fd soundness caveat the deprecation warns about does
-    // not arise here.
+    // new() is the available constructor; we own each ring for the whole read
+    // loop, so the aliased-raw-fd caveat the deprecation warns about does not
+    // arise here.
     #[allow(deprecated)]
-    let mut async_fd = AsyncFd::new(ring).context("register the ring buffer fd with tokio")?;
+    let mut exec_fd = AsyncFd::new(exec_ring).context("register the exec ring fd with tokio")?;
+    #[allow(deprecated)]
+    let mut conn_fd = AsyncFd::new(conn_ring).context("register the connect ring fd with tokio")?;
 
     loop {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => break,
-            readable = async_fd.readable_mut() => {
+            readable = exec_fd.readable_mut() => {
                 let mut guard = readable?;
                 let ring = guard.get_inner_mut();
                 while let Some(item) = ring.next() {
@@ -85,7 +104,20 @@ async fn main() -> anyhow::Result<()> {
                         // be unaligned, so read them unaligned.
                         let event: ExecEvent =
                             unsafe { ptr::read_unaligned(bytes.as_ptr() as *const ExecEvent) };
-                        emit(&event);
+                        emit_exec(&event);
+                    }
+                }
+                guard.clear_ready();
+            }
+            readable = conn_fd.readable_mut() => {
+                let mut guard = readable?;
+                let ring = guard.get_inner_mut();
+                while let Some(item) = ring.next() {
+                    let bytes: &[u8] = &item;
+                    if bytes.len() >= size_of::<ConnectEvent>() {
+                        let event: ConnectEvent =
+                            unsafe { ptr::read_unaligned(bytes.as_ptr() as *const ConnectEvent) };
+                        emit_connect(&event);
                     }
                 }
                 guard.clear_ready();
@@ -100,7 +132,7 @@ async fn main() -> anyhow::Result<()> {
 /// Print one trusted-marker line for an exec event and flush it, so the Python
 /// monitor sees events live instead of in a buffered burst. `CB_EXEC` is OUR
 /// marker: written by the kernel tracer, never by the sample (invariant 3).
-fn emit(event: &ExecEvent) {
+fn emit_exec(event: &ExecEvent) {
     let line = format!(
         "CB_EXEC pid={} uid={} cgroup={} comm={} file={}",
         event.pid,
@@ -109,9 +141,39 @@ fn emit(event: &ExecEvent) {
         nul_str(&event.comm),
         nul_str(&event.filename),
     );
+    print_line(&line);
+}
+
+/// Print one trusted-marker line for an outbound connection and flush it.
+/// `CB_CONNECT` is OUR marker, like `CB_EXEC` (invariant 3).
+fn emit_connect(event: &ConnectEvent) {
+    let line = format!(
+        "CB_CONNECT pid={} uid={} cgroup={} comm={} dst={} dport={}",
+        event.pid,
+        event.uid,
+        event.cgroup,
+        nul_str(&event.comm),
+        fmt_addr(event.family, &event.addr),
+        event.dport,
+    );
+    print_line(&line);
+}
+
+/// Format the destination address for the family: dotted-quad for IPv4 (2),
+/// standard form for IPv6 (10), otherwise a placeholder.
+fn fmt_addr(family: u16, addr: &[u8; 16]) -> String {
+    match family {
+        2 => format!("{}.{}.{}.{}", addr[0], addr[1], addr[2], addr[3]),
+        10 => Ipv6Addr::from(*addr).to_string(),
+        _ => "unknown".to_string(),
+    }
+}
+
+/// Write one line to stdout and flush it; ignore a broken pipe (the reader went
+/// away, so we simply stop being read).
+fn print_line(line: &str) {
     let stdout = std::io::stdout();
     let mut handle = stdout.lock();
-    // Ignore a broken pipe: if the reader went away we simply stop being read.
     let _ = writeln!(handle, "{line}");
     let _ = handle.flush();
 }

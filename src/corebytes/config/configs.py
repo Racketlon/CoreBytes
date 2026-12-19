@@ -675,6 +675,8 @@ LINUX_SANDBOX_SYSCALLS: list[tuple[str, str, tuple[str, ...]]] = [
 # evidence; on their own they never set a static verdict marker (invariant 5),
 # and for an app box a finding is an ALERT, not a detonation verdict.
 _EBPF_HEAD = r"(?m)^CB_EXEC .*"
+# The same anchoring for the outbound-connection marker.
+_EBPF_CONNECT_HEAD = r"(?m)^CB_CONNECT .*"
 LINUX_SANDBOX_EBPF: list[tuple[str, str, tuple[str, ...]]] = [
     # A web/service process spawning a shell is the classic RCE signature: the
     # vulnerable server forks a shell to run the injected command.
@@ -725,6 +727,19 @@ LINUX_SANDBOX_EBPF: list[tuple[str, str, tuple[str, ...]]] = [
     (
         _EBPF_HEAD + r"\bfile=(?:/tmp/|/dev/shm/|/var/tmp/|/run/shm/)\S+",
         "executed a binary from a writable temp path (dropper/implant)",
+        ("always",),
+    ),
+    # Outbound network connection to a non-loopback host. A served box accepts
+    # inbound connections; it does not normally initiate them. A process in the
+    # box dialling out to a remote address is the shape of a C2 beacon, a reverse
+    # shell, exfiltration or a pivot -- the egress that FS/privilege containment
+    # does not stop when the profile allows network. The negative lookahead right
+    # after dst= passes loopback (127.0.0.0/8, ::1) through unflagged; anything
+    # else is a remote peer. Read from the tracer's CB_CONNECT marker, never a
+    # sample's own output (invariant 3).
+    (
+        _EBPF_CONNECT_HEAD + r"\bdst=(?!127\.|::1\b)[0-9A-Fa-f:.]+\b",
+        "the box opened an outbound network connection (possible C2/exfil/pivot)",
         ("always",),
     ),
 ]

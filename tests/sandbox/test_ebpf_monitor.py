@@ -54,6 +54,14 @@ BENIGN_ID = "CB_EXEC pid=18 uid=33 cgroup=99 comm=bash file=/usr/bin/id"
             "CB_EXEC pid=21 uid=33 cgroup=99 comm=sh file=/dev/shm/ligolo-agent",
             "executed a binary from a writable temp path (dropper/implant)",
         ),
+        (
+            "CB_CONNECT pid=30 uid=33 cgroup=99 comm=implant dst=192.168.56.102 dport=8888",
+            "the box opened an outbound network connection (possible C2/exfil/pivot)",
+        ),
+        (
+            "CB_CONNECT pid=31 uid=33 cgroup=99 comm=sh dst=10.10.14.3 dport=4444",
+            "the box opened an outbound network connection (possible C2/exfil/pivot)",
+        ),
     ],
 )
 def test_intrusion_lines_alert(tmp_path: Path, line: str, expect: str) -> None:
@@ -80,6 +88,26 @@ def test_apache_running_itself_is_not_a_shell(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------- #
 # Trust: only the tracer's own marked lines count
 # --------------------------------------------------------------------------- #
+
+
+def test_loopback_connect_is_logged_not_alerted(tmp_path: Path) -> None:
+    # A served box talking to loopback (e.g. its own DB) is normal: logged as an
+    # event for the record, but it must not raise the egress alert.
+    mon, _ = _mon(tmp_path)
+    line = "CB_CONNECT pid=40 uid=33 cgroup=99 comm=apache2 dst=127.0.0.1 dport=5432"
+    assert mon.consume([line]) == []
+    assert mon.evidence.events == 1
+
+
+def test_connect_events_are_consumed(tmp_path: Path) -> None:
+    # CB_CONNECT is a trusted marker like CB_EXEC and must be processed, not
+    # dropped as a non-event line.
+    mon, log = _mon(tmp_path)
+    mon.consume(
+        ["CB_CONNECT pid=41 uid=33 cgroup=99 comm=implant dst=8.8.8.8 dport=443"]
+    )
+    assert mon.evidence.events == 1
+    assert "EVENT CB_CONNECT" in log.read_text(encoding="utf-8")
 
 
 def test_non_event_lines_ignored(tmp_path: Path) -> None:
@@ -118,6 +146,37 @@ def test_notifier_called_on_alert(tmp_path: Path) -> None:
     )
     mon.consume([BENIGN_ID, REVSHELL])
     assert seen == ["launched a networking tool often used for a reverse shell"]
+
+
+def test_contain_fires_once_on_first_finding(tmp_path: Path) -> None:
+    # Detect -> contain: the injected action runs exactly once, on the first
+    # finding, and the box-stop is recorded in the evidence log.
+    calls: list[int] = []
+    log = tmp_path / "e.log"
+    mon = EbpfIntrusionMonitor(log, clock=lambda: 0.0, contain=lambda: calls.append(1))
+    mon.consume([BENIGN_ID, RCE, REVSHELL])  # two findings, one benign
+    assert calls == [1]  # fired once, not per finding
+    assert "CONTAIN stopped the box" in log.read_text(encoding="utf-8")
+
+
+def test_contain_not_called_without_a_finding(tmp_path: Path) -> None:
+    calls: list[int] = []
+    mon = EbpfIntrusionMonitor(
+        tmp_path / "e.log", clock=lambda: 0.0, contain=lambda: calls.append(1)
+    )
+    mon.consume([BENIGN, BENIGN_ID])
+    assert calls == []
+
+
+def test_contain_failure_is_logged_not_raised(tmp_path: Path) -> None:
+    # A containment failure must never crash the monitor; evidence keeps flowing.
+    def boom() -> None:
+        raise OSError("permission denied")
+
+    log = tmp_path / "e.log"
+    mon = EbpfIntrusionMonitor(log, clock=lambda: 0.0, contain=boom)
+    assert mon.consume([RCE]) != []  # the finding still returns
+    assert "CONTAIN-FAILED" in log.read_text(encoding="utf-8")
 
 
 def test_summary_counts(tmp_path: Path) -> None:

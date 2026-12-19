@@ -42,3 +42,33 @@ pub struct ExecEvent {
 // no_std and never links aya (a std crate).
 #[cfg(feature = "user")]
 unsafe impl aya::Pod for ExecEvent {}
+
+/// One outbound `connect` observation: a process in the traced tree initiated a
+/// network connection.
+///
+/// Inbound connections (a client reaching the box's own server) are `accept`ed,
+/// not `connect`ed, so this event marks the box *reaching out* -- the shape of
+/// a C2 beacon, a reverse shell, data exfiltration or a pivot agent. Only the
+/// IP families are carried; other address families are dropped in-kernel.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ConnectEvent {
+    /// Thread-group id (the userspace PID) of the process that called connect.
+    pub pid: u32,
+    /// Real user id the process ran as.
+    pub uid: u32,
+    /// cgroup id the process belonged to (sandbox-scope confirmation).
+    pub cgroup: u64,
+    /// The process name (`comm`), NUL-padded.
+    pub comm: [u8; COMM_LEN],
+    /// Address family: `AF_INET` (2) or `AF_INET6` (10).
+    pub family: u16,
+    /// Destination port, host byte order.
+    pub dport: u16,
+    /// Destination address: the first 4 bytes for IPv4 (the rest zero), all 16
+    /// for IPv6.
+    pub addr: [u8; 16],
+}
+
+#[cfg(feature = "user")]
+unsafe impl aya::Pod for ConnectEvent {}

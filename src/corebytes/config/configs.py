@@ -1143,6 +1143,15 @@ SANDBOXIE_CLOSED_PROFILE_PATHS = (
     "AppData",
     ".ssh",
     ".aws",
+    # CoreBytes' own home: ~/.corebytes holds .env (the VirusTotal / Hybrid
+    # Analysis API keys), the analysis cache, policies and instance registry.
+    # Sandboxie reads the host filesystem through the box by default, so without
+    # this a detonated sample could read the operator's keys straight off disk
+    # (invariant 10) - the disk twin of the inherited-environment leak closed by
+    # spawn_env. App/browser boxes are unaffected (these closures are added only
+    # for intent == "detonate"); their own data lives under ~/.corebytes/boxes,
+    # which a detonate run never needs. Verified on the lab guest.
+    ".corebytes",
 )
 
 # Seconds a Windows run may keep an empty box before the sandbox calls

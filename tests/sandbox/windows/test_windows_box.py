@@ -164,6 +164,10 @@ class TestIni:
         # execution) and is re-opened read-only instead.
         assert f"ClosedFilePath={Path.home() / 'Downloads'}" in text
         assert f"ClosedFilePath={Path.home() / 'Documents'}" in text
+        # CoreBytes' own home is closed too: ~/.corebytes holds .env with the
+        # API keys, so a detonated sample must not read the operator's secrets
+        # off disk (invariant 10, the disk twin of the environment leak).
+        assert f"ClosedFilePath={Path.home() / '.corebytes'}" in text
         assert f"ClosedFilePath={tmp_path}" not in text
         assert f"ReadFilePath={tmp_path}" in text
         assert "OpenFilePath=" not in text

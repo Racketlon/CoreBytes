@@ -534,6 +534,30 @@ confinement one.
 - **Status**: **PATCHED** (secret leak *and* identity residual) on branch
   `refactor/corebytes-2.0`
 
+### 6.8 Windows box could read CoreBytes' API keys off disk (`~/.corebytes/.env`)
+
+- **Finding (disk twin of 6.7, confirmed live on FlareVM)**: fixing the
+  *environment* leak (6.7) still left the keys reachable on **disk**. Sandboxie
+  shows the whole host filesystem read-only through the box by default, and the
+  detonate box's `ClosedFilePath` list (`SANDBOXIE_CLOSED_PROFILE_PATHS`) closed
+  the user's data folders, `.ssh` and `.aws` but **not** `~/.corebytes`, where
+  `config/env.py` keeps `.env` (the VirusTotal / Hybrid Analysis API keys), the
+  analysis cache, policies and the instance registry. Proven on the guest: a
+  compiled reader run as the box target read a canary placed in `~/.corebytes`
+  (`CANARY_DISK_LEAK_9ZZ`) straight out of the box — so a detonated sample could
+  read the operator's keys with a plain `fopen` (invariant 10).
+- **Patch**: add `.corebytes` to `SANDBOXIE_CLOSED_PROFILE_PATHS`
+  (`config/configs.py`), so `box.ensure_box` emits
+  `ClosedFilePath=<home>\.corebytes` for every detonate box — the same treatment
+  `.ssh`/`.aws` already get. Only detonate boxes close it; app/browser boxes are
+  untouched (their data lives under `~/.corebytes/boxes`, which a detonate run
+  never needs). Re-running the reader after the fix: the canary **and** the real
+  `.env` both come back as the blocked marker (unreadable from the box).
+  Regression test pins the `ClosedFilePath=<home>\.corebytes` line
+  (`tests/sandbox/windows/test_windows_box.py`). Linux is unaffected — bubblewrap
+  binds an allowlist and never maps `~/.corebytes` into the box.
+- **Status**: **PATCHED** on branch `refactor/corebytes-2.0`
+
 ---
 
 **Verdict**: All findings are patched. Rebuild the standalone binary and re-run the PoCs before release.

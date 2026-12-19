@@ -181,6 +181,27 @@ PACKER_SECTION_NAMES = frozenset(
 # claim than "this one section looks encoded".
 PACKER_EXEC_ENTROPY_THRESHOLD = 7.0
 
+# UPX unpacker (analysis.static.packer_unpacker). When a sample is UPX-packed,
+# CoreBytes unpacks it in a throwaway bubblewrap box and re-runs the static
+# analysers on the real payload. upx parses hostile bytes, so the unpack runs
+# confined, never on the host (CLAUDE.md invariants 1 and 8). Unpacking is
+# preprocessing only: it reveals more bytes for the existing analysers and never
+# moves a verdict by itself (invariant 5). All values below are tunable.
+#
+# The 4-byte magic every UPX-packed file carries, plus the banner UPX writes into
+# its stub. Both must be present to treat a file as UPX-packed, so a stray "UPX!"
+# in unrelated data never triggers an unpack attempt. (Kept with the other packer
+# detection signatures, e.g. PACKER_SECTION_NAMES above.)
+UPX_MAGIC = b"UPX!"
+UPX_BANNER = b"$Info: This file is packed with the UPX"
+# Hard timeout for one confined ``upx -d``. A slower unpack is treated as a
+# failure and the packed bytes are analysed instead (fail closed).
+PACKER_UNPACK_TIMEOUT_SECONDS = 20.0
+# Largest unpacked output accepted. A small packed file that decompresses past
+# this is treated as a decompression bomb and discarded (fail closed). A real
+# unpacked PE/ELF is at most tens of MiB, so this leaves generous headroom.
+PACKER_MAX_UNPACK_BYTES = 256 * 1024 * 1024
+
 # Decoder analysis.
 # Window the decoder analyzer passes to the decoders. The native engine decodes
 # the math brute force from a one-time byte histogram (O(256) per key), so a

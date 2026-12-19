@@ -69,6 +69,18 @@ ollama pull gemma3:1b      # the model CoreBytes asks for
 No Ollama running? The pipeline still works - only the AI panels tell you
 so and the user-visible verdicts stay correct.
 
+**upx (optional) - unpacking packed executables.** If `upx` is installed,
+CoreBytes unpacks UPX-packed PE/ELF files inside a bubblewrap box before static
+analysis, so the scanners read the real payload instead of a compressed blob.
+Without it that step fails closed and the packed bytes are analysed as-is, so
+upx only ever adds detail - it never relaxes a verdict. The installer offers it
+as a selectable component; to add it by hand:
+
+```bash
+sudo apt install upx-ucl     # Debian/Ubuntu/Kali (the package is upx-ucl)
+sudo pacman -S upx           # Arch/CachyOS   (dnf / zypper / apk: upx)
+```
+
 ## 5. Internet reputation APIs (optional)
 
 The OSINT stage asks VirusTotal for the file hash and the dynamic tests ask

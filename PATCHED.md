@@ -437,14 +437,47 @@ confinement one.
   lab guest: re-running `linpeas` from a box reverse shell no longer surfaces
   either key.
 - **Status**: **PATCHED** (branch `refactor/corebytes-2.0`)
-- **Follow-up (tracked, not a secret leak)**: `/proc/1/cmdline` still shows the
-  box's real bind paths (e.g. `--bind /home/<user>/.corebytes/boxes/...`), which
-  can reveal the host username — lower-severity, and largely unavoidable while
-  binds use real host paths. Separately, the app-box backend does not yet pass
-  `--disable-userns` (the detonation backend does, via `policy.no_new_userns`);
-  adding it per-profile would shrink the unprivileged-user-namespace LPE surface
-  that `linpeas` flagged, but it breaks apps that need userns (Chromium), so it
-  needs a profile flag and maintainer go-ahead.
+- **Follow-up (tracked, not a secret leak)**: `/proc/1/environ` also carried
+  `PWD=/home/<user>/CoreBytes` (the launcher's cwd) — now fixed by spawning both
+  boxes at `cwd="/"` (commit `dd7202b`); verified `PWD=/` on the box. What
+  remains is `/proc/1/cmdline`, which still shows the box's real bind paths
+  (e.g. `--bind /home/<user>/.corebytes/boxes/...`): lower-severity and largely
+  unavoidable while binds use real host paths. Separately, the app-box backend
+  does not yet pass `--disable-userns` (the detonation backend does, via
+  `policy.no_new_userns`); adding it per-profile would *prevent* the
+  unprivileged-user-namespace LPE surface that `linpeas` flagged, but it breaks
+  apps that need userns (Chromium), so it needs a profile flag and maintainer
+  go-ahead. Until then the eBPF tracer now *detects* that surface (§6.6).
+
+### 6.6 eBPF tracer was blind to namespace-escape primitives
+
+- **Finding (hardening loop, Kali→REMnux round 3 against the fixed build)**: the
+  kernel tracer watched `execve` and `connect`, so it caught the RCE shell, the
+  reverse shell, egress/exfil and the dropper — but it was blind to the real
+  residual escape surface of a shared kernel. From inside the box, `unshare -Ur`
+  returned **`uid=0`**: an unprivileged process gains full capabilities inside a
+  fresh user namespace, the entrypoint for a whole class of kernel LPEs, and
+  `nsenter` (a `setns` container-escape attempt) likewise produced **zero
+  alerts**. A compiled implant calling `unshare(2)`/`setns(2)` directly would not
+  even exec the tooling binary, so an exec rule alone is insufficient.
+- **Patch**: a namespace-manipulation probe (commit `8921753`) mirroring the
+  connect probe. The kernel programs tracepoint `sys_enter_unshare` and
+  `sys_enter_setns`, cgroup-scoped, and emit a trusted `CB_NS` marker carrying
+  the `CLONE_NEW*` flags (decoded to namespace names in userspace). Config rules:
+  a new user/mount/pid namespace via `unshare` is flagged **unless** `comm` is
+  `bwrap` (the box's own one-time startup, so no false positive), any `setns`
+  from the box is flagged as a container-escape attempt, and a cheap `CB_EXEC`
+  rule flags the tooling (`unshare`/`nsenter`/`setpriv`/`capsh`/`modprobe`…).
+  Facts from the kernel, Python decides (invariant 9); read from the trusted
+  `CB_NS` marker, so a direct syscall is caught, not just the binary (invariant
+  3). Validated live on REMnux vs Kali: `unshare -Ur`/`-Urm` now raise the
+  user/mount-namespace alert, `nsenter` raises the setns alerts, both via the
+  exec rule too, and `bwrap`'s own namespace setup raised nothing. Regression
+  tests include the `comm=bwrap` non-alert and the net-only-unshare non-alert.
+  This is **detection/visibility** of the escape attempt, not prevention — a
+  kernel exploit remains the documented shared-kernel residual risk on both
+  platforms; the tracer now makes the attempt loud instead of silent.
+- **Status**: **PATCHED** (branch `refactor/corebytes-2.0`)
 
 ---
 

@@ -184,6 +184,51 @@ def ensure_engine() -> bool:
     return True
 
 
+def ensure_box_launcher() -> bool:
+    """
+    Build the Windows box launcher and stage it where PyInstaller bundles it.
+
+    ``cb_box_launcher.exe`` is the minimal-environment launcher that every
+    Windows detonation runs as the box target; without it a detonation fails
+    closed (``SandboxLaunchError``) rather than launching a sample with an
+    un-scrubbed, analyst-identifying environment. It is a plain cargo binary
+    (std only), so it builds offline from the committed source. Both frozen
+    exes (``main.exe`` GUI and ``corebytes.exe`` CLI) bundle it via
+    ``--add-binary``, so it must exist in the package ``bin/`` before either
+    PyInstaller run. Windows-only: Linux uses bubblewrap.
+
+    Returns:
+        bool: True when the launcher is built and staged, False if the cargo
+        build failed or produced no binary.
+    """
+    root = Path(__file__).resolve().parent.parent
+    crate = root / "rust" / "corebytes_box_launcher"
+    built = root / "rust" / "target" / "release" / "cb_box_launcher.exe"
+    dest_dir = root / "src" / "corebytes" / "sandbox" / "windows" / "bin"
+    print("[+] Building the Windows box launcher (cb_box_launcher)")
+    build = subprocess.run(
+        [
+            "cargo",
+            "build",
+            "--release",
+            "--manifest-path",
+            str(crate / "Cargo.toml"),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if build.returncode != 0:
+        print(f"[!] box launcher build failed: {build.stderr}")
+        return False
+    if not built.exists():
+        print("[!] cb_box_launcher.exe was not produced")
+        return False
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(built, dest_dir / "cb_box_launcher.exe")
+    print("[+] box launcher staged into the package bin/")
+    return True
+
+
 def prepare_environment() -> bool:
     """
     Install the GUI + analysis extras PyInstaller needs at analysis time.
@@ -191,7 +236,7 @@ def prepare_environment() -> bool:
     print("[+] Preparing the GUI build environment")
     if SKIP_SYNC:
         print("[+] Using the pre-populated build environment")
-        return ensure_engine()
+        return ensure_engine() and ensure_box_launcher()
     try:
         output = subprocess.run(
             ["uv", "sync", "--extra", "gui", "--extra", "analysis", "--extra", "dev"],
@@ -199,7 +244,7 @@ def prepare_environment() -> bool:
             text=True,
         )
         if output.returncode == 0:
-            return ensure_engine()
+            return ensure_engine() and ensure_box_launcher()
         print(f"uv sync Error: {output.stderr}")
         return False
     except Exception as exc:
@@ -269,6 +314,13 @@ def create_exe_file() -> bool:
                 "src/corebytes/analysis/static/yara"
                 + os.pathsep
                 + "corebytes/analysis/static/yara",
+                # The Windows box launcher: bundle it where box_launcher_source()
+                # resolves it inside the frozen app, so a detonation never falls
+                # back to an un-scrubbed launch (it fails closed without it).
+                "--add-binary",
+                "src/corebytes/sandbox/windows/bin/cb_box_launcher.exe"
+                + os.pathsep
+                + "corebytes/sandbox/windows/bin",
                 "--hidden-import=corebytes.config.constants",
                 "--hidden-import=corebytes.config.env",
                 "--hidden-import=corebytes.analysis.static.decoders.unicorn_decoder",
@@ -365,6 +417,13 @@ def create_cli_exe_file() -> bool:
                 "src/corebytes/analysis/static/yara"
                 + os.pathsep
                 + "corebytes/analysis/static/yara",
+                # The Windows box launcher: bundle it where box_launcher_source()
+                # resolves it inside the frozen app, so a detonation never falls
+                # back to an un-scrubbed launch (it fails closed without it).
+                "--add-binary",
+                "src/corebytes/sandbox/windows/bin/cb_box_launcher.exe"
+                + os.pathsep
+                + "corebytes/sandbox/windows/bin",
                 "--hidden-import=corebytes.config.constants",
                 "--hidden-import=corebytes.config.env",
                 "--hidden-import=corebytes.analysis.static.decoders.unicorn_decoder",

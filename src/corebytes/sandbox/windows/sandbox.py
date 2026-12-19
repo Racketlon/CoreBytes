@@ -41,6 +41,7 @@ from corebytes.sandbox.result import (
 from corebytes.sandbox.windows import box
 from corebytes.sandbox.windows.hidden import hidden_kwargs
 from corebytes.sandbox.windows.policy import Policy, resolve_policy
+from corebytes.sandbox.windows.spawn_env import sandbox_spawn_env
 from corebytes.sandbox.windows.sysmon import SysmonTrace
 
 
@@ -369,6 +370,17 @@ class WindowsSandbox:
                         command,
                         stdout=output_stream,
                         stderr=subprocess.STDOUT,
+                        # Sandboxie does not sanitize the process environment:
+                        # the boxed sample inherits Start.exe's environment,
+                        # which would be CoreBytes' own - including the API keys
+                        # loaded from .env (invariant 10). Spawn from a minimal,
+                        # built-from-scratch allowlist env instead, so no secret
+                        # reaches the box (Linux twin: bwrap --clearenv + curated
+                        # --setenv). Note Sandboxie still re-injects the registry
+                        # environment (HKLM/HKCU\Environment) on its own, so this
+                        # closes the secret leak but not a registry PATH that
+                        # names the analyst (a tracked identity residual).
+                        env=sandbox_spawn_env(),
                         **hidden_kwargs(),
                     )
             except OSError as error:

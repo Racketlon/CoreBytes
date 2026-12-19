@@ -479,6 +479,39 @@ confinement one.
   platforms; the tracer now makes the attempt loud instead of silent.
 - **Status**: **PATCHED** (branch `refactor/corebytes-2.0`)
 
+### 6.7 Windows box leaked CoreBytes' API keys through the inherited environment
+
+- **Finding (Windows twin of 6.5, confirmed live on FlareVM)**: the Sandboxie
+  sample-launch `subprocess.Popen` carried no `env=`, so `Start.exe` inherited
+  CoreBytes' full `os.environ` — including the VirusTotal and Hybrid Analysis
+  API keys that `config/env.py` loads from `.env`. Sandboxie isolates the
+  filesystem, registry and kernel objects but **not** the process environment,
+  so a detonated sample could read the keys with a plain
+  `GetEnvironmentVariable` (invariant 10). Proven on the lab guest: a boxed
+  `set` dump showed `VIRUSTOTAL_API_KEY`, `HYBRID_ANALYSIS_API_KEY`, a launcher
+  canary, and the analyst's `USERNAME`/`USERPROFILE`/`COMPUTERNAME`/`APPDATA`.
+- **Patch**: `sandbox/windows/spawn_env.sandbox_spawn_env()` — a default-deny
+  **allowlist** environment (the Windows cousin of Linux's `--clearenv` +
+  curated `--setenv`): `SystemRoot`/`windir`, a *fixed* system `PATH` built from
+  `SystemRoot` (never the host's user-bearing one), `COMSPEC`/`PATHEXT`/`OS`, a
+  neutral `TEMP`/`TMP` under the Windows root, and the machine/OS facts
+  (`PROCESSOR_*`, `ProgramFiles*`, …) — and nothing else. Wired into the
+  box-launch `Popen` as `env=`. Re-running the boxed `set` dump: the two API
+  keys, the canary and the per-session identity vars are **gone**; a real
+  detonation still launches and runs normally (box up, 8.5 s, exit 0). Unit
+  tests pin the allowlist contract (no secret, no identity, fixed PATH, neutral
+  TEMP, fail-safe without `SystemRoot`).
+- **Residual (tracked, identity not secret)**: Sandboxie *additionally* rebuilds
+  a boxed process's environment from the registry (`HKLM` and
+  `HKCU\Environment`: `PATH`, `TEMP`, `JAVA_HOME`, user-defined vars), which the
+  launcher cannot control. So a registry `PATH` whose entries name the analyst's
+  home (`C:\Users\<name>\...` tool dirs) still reaches the box — an identity
+  disclosure, never a secret, and the Windows cousin of the Linux
+  `/proc/1/cmdline` bind-path residual (6.5 follow-up). Closing it fully needs
+  box-level registry-environment control; the critical secret leak is shut.
+- **Status**: **PATCHED** (secret leak); residual tracked (branch
+  `refactor/corebytes-2.0`)
+
 ---
 
 **Verdict**: All findings are patched. Rebuild the standalone binary and re-run the PoCs before release.

@@ -25,17 +25,34 @@ where the secrets live (``.env`` -> ``os.environ``), and where the per-session
 identity vars (``USERNAME``/``USERPROFILE``/``COMPUTERNAME``/``APPDATA``) live.
 Sandboxie *additionally* rebuilds a boxed process's environment from the
 registry (``HKLM`` and ``HKCU\\Environment``: ``PATH``, ``TEMP``, ``JAVA_HOME``,
-any user-defined vars), and that injection is outside the launcher's control.
-So a registry ``PATH`` whose entries name the analyst's home (``C:\\Users\\<name>
-\\...`` tool dirs) still reaches the box -- a residual identity disclosure (never
-a secret), the Windows cousin of the Linux ``/proc/1/cmdline`` bind-path
-residual. Closing it needs box-level registry-environment control, tracked
-separately; this module shuts the secret leak, which was the critical one.
+any user-defined vars) for the process it launches *directly*, and that
+injection is outside a ``Popen``'s control. On an analyst's host those values
+routinely name the analyst (``C:\\Users\\<name>\\...`` tool dirs, ``OneDrive``,
+``PSModulePath``), so a sample launched directly would still read the operator's
+identity from its own environment.
+
+**That residual is now closed by the box launcher.** The registry rebuild hits
+only the *directly launched* process, so CoreBytes launches the tiny
+``corebytes_box_launcher`` binary (:func:`box_launcher_source`) as the box
+target -- Sandboxie rebuilds *its* environment, which it discards -- and the
+launcher re-execs the real sample with only the variables of
+:func:`sandbox_spawn_env`, passed on its command line by :func:`launcher_env_args`
+(Sandboxie does not rewrite a command line). A child spawned with an explicit
+environment block gets no registry injection, so the sample sees exactly this
+allowlist and nothing that names the analyst. Verified on the lab guest: the
+sample's environment is the nine fixed variables below, zero username, zero
+secret -- the Windows twin of bwrap's ``--clearenv`` + curated ``--setenv``.
 """
 
 from __future__ import annotations
 
 import os
+from pathlib import Path
+
+from corebytes.config.constants import (
+    _BOX_LAUNCHER_DIR,
+    WINDOWS_BOX_LAUNCHER_NAME,
+)
 
 # Windows variables copied through from the host *only if present*: they are
 # machine/OS facts, never identity or secrets. Hardware descriptors and the
@@ -115,3 +132,50 @@ def sandbox_spawn_env() -> dict[str, str]:
         if value is not None:
             env[key] = value
     return env
+
+
+def launcher_env_args() -> list[str]:
+    """Return the box launcher's ``--set NAME=VALUE`` arguments.
+
+    Summary:
+        Render :func:`sandbox_spawn_env` as the command-line arguments the box
+        launcher applies to the sample's environment. The launcher clears its own
+        (Sandboxie-rebuilt, identity-bearing) environment and sets exactly these,
+        so the sample sees this allowlist and nothing else. The values travel on
+        the command line because the launcher cannot read them from its own
+        environment (Sandboxie replaced it) and because Sandboxie does not rewrite
+        a command line. The policy lives only here; the launcher hard-codes
+        nothing (CLAUDE.md Rust rule: no duplicated Python constants).
+
+    Returns:
+        list[str]: A flat ``["--set", "NAME=VALUE", "--set", ...]`` list, one
+        pair per variable of :func:`sandbox_spawn_env`, ready to splice into the
+        launch argv before the ``--`` separator.
+    """
+    args: list[str] = []
+    for name, value in sandbox_spawn_env().items():
+        # NAME is always a fixed identifier (no '='); VALUE is a path/flag. The
+        # launcher splits on the first '=', so a '=' inside VALUE is preserved.
+        args.extend(("--set", f"{name}={value}"))
+    return args
+
+
+def box_launcher_source() -> Path:
+    """Return the path to the packaged box-launcher binary.
+
+    Summary:
+        Locate the ``cb_box_launcher.exe`` that ships inside the package (built
+        from ``rust/corebytes_box_launcher`` by the Windows build and placed in
+        ``sandbox/windows/bin/``; never committed). The caller copies it beside
+        the sample for each run, because the hardened detonate box can execute a
+        launch target only from a ReadFilePath'd, non-closed folder.
+
+    Returns:
+        Path: The absolute path to the packaged launcher. The path is returned
+        whether or not the file exists; the caller fails closed if the copy of a
+        missing launcher raises (invariant 8), rather than running the sample
+        with an un-scrubbed environment.
+    """
+    return (
+        Path(__file__).resolve().parent / _BOX_LAUNCHER_DIR / WINDOWS_BOX_LAUNCHER_NAME
+    )

@@ -51,6 +51,11 @@ exploits/
 # Rust build output (CoreBytes 2.0 engine) — never commit compiled artifacts
 rust/target/
 rust/corebytes_ebpf/target/
+
+# The Windows box launcher is built from rust/corebytes_box_launcher by the
+# Windows build and dropped into the package for bundling; the binary itself
+# is a build artifact, never committed (the Rust source is).
+src/corebytes/sandbox/windows/bin/
 **/*.so
 **/*.pyd
 

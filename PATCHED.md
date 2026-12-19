@@ -501,16 +501,38 @@ confinement one.
   detonation still launches and runs normally (box up, 8.5 s, exit 0). Unit
   tests pin the allowlist contract (no secret, no identity, fixed PATH, neutral
   TEMP, fail-safe without `SystemRoot`).
-- **Residual (tracked, identity not secret)**: Sandboxie *additionally* rebuilds
-  a boxed process's environment from the registry (`HKLM` and
-  `HKCU\Environment`: `PATH`, `TEMP`, `JAVA_HOME`, user-defined vars), which the
-  launcher cannot control. So a registry `PATH` whose entries name the analyst's
-  home (`C:\Users\<name>\...` tool dirs) still reaches the box — an identity
-  disclosure, never a secret, and the Windows cousin of the Linux
-  `/proc/1/cmdline` bind-path residual (6.5 follow-up). Closing it fully needs
-  box-level registry-environment control; the critical secret leak is shut.
-- **Status**: **PATCHED** (secret leak); residual tracked (branch
-  `refactor/corebytes-2.0`)
+- **Identity residual — now also closed (6.7 follow-up)**: the `env=` scrub
+  governs only what the launcher hands the box, and Sandboxie *additionally*
+  rebuilds a **directly launched** process's environment from the registry
+  (`HKLM` and `HKCU\Environment`: `PATH`, `TEMP`, user-defined vars). Measured on
+  FlareVM, a directly launched sample still saw the analyst's home —
+  `OneDrive=C:\Users\slanp\...`, a `PATH` naming `C:\Users\slanp\.cargo\bin` etc.,
+  `PSModulePath`, `TOOL_LIST_DIR` — an identity disclosure (never a secret), the
+  Windows cousin of the Linux `/proc/1/cmdline` residual. Attempts to scrub it
+  from the launcher failed (Sandboxie *overrides* the launcher's `PATH`/`TEMP`
+  with the registry values) and a `cmd`-wrapper intermediary could not even run
+  the sample in a `ClosedFilePath`-hardened detonate box (only Start.exe's
+  *direct* launch target runs there — all verified on the guest).
+- **Fix**: a tiny Rust **box launcher** (`rust/corebytes_box_launcher`,
+  `#![forbid(unsafe_code)]`). The registry rebuild hits only the *directly*
+  launched process, so CoreBytes launches the launcher as the box target;
+  Sandboxie rebuilds *its* environment (discarded) and the launcher
+  `env_clear()`s and re-execs the real sample with only the
+  `spawn_env.sandbox_spawn_env()` allowlist, passed on its command line by
+  `launcher_env_args()` (Sandboxie does not rewrite a command line; the policy is
+  not duplicated into Rust). A child spawned with an explicit env block gets no
+  registry injection. The launcher rides in the sample's own folder (which the
+  detonate box already re-opens read-only via `ReadFilePath`), so no box-config
+  change is needed; it is staged per run and removed afterwards, fails closed if
+  it cannot be staged, and never overwrites a sample that shares its name.
+  Verified end-to-end on FlareVM: the real pipeline detonation runs clean (exit
+  0, 9.2 s, the Sysmon oracle sees the sample), and the **real detonate box's**
+  sample environment is the nine fixed allowlist vars plus generic machine facts
+  — `OneDrive`, the user `PATH`, `PSModulePath`, `TOOL_LIST_DIR` all gone, zero
+  `slanp`, zero secret. Unit tests pin the `--set` rendering and the launcher's
+  own argument parsing (`cargo test`).
+- **Status**: **PATCHED** (secret leak *and* identity residual) on branch
+  `refactor/corebytes-2.0`
 
 ---
 

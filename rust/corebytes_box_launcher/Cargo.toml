@@ -1,0 +1,15 @@
+[package]
+name = "corebytes_box_launcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Minimal-environment box launcher: clears its inherited environment and runs a sandboxed sample with only an explicitly passed, identity-free env block."
+
+# A standalone binary, not a library: it is launched *inside* a Sandboxie box as
+# the box's target program, so Sandboxie's registry-based environment rebuild
+# applies to this launcher (whose own environment it ignores) and never to the
+# sample, which the launcher spawns with a scrubbed, explicitly set env block.
+[[bin]]
+name = "cb_box_launcher"
+path = "src/main.rs"

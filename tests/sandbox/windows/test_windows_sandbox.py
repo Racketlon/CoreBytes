@@ -102,6 +102,14 @@ def wiring(monkeypatch, tmp_path):
         "SANDBOXIE_COPY_ROOT_CANDIDATES",
         (tmp_path / "Sandbox",),
     )
+    # The run stages the box launcher beside the sample (copyfile from the
+    # packaged bin/). That binary is a Windows build artifact absent from a
+    # Linux test tree, so point the source at a dummy file in a subdir (not the
+    # sample's own folder, or copyfile would hit its own staged destination).
+    launcher_src = tmp_path / "pkgbin" / "cb_box_launcher.exe"
+    launcher_src.parent.mkdir()
+    launcher_src.write_bytes(b"MZ")
+    monkeypatch.setattr(sandbox_module, "box_launcher_source", lambda: launcher_src)
     calls: dict[str, list[str]] = {"terminate": [], "delete": [], "pids": []}
     monkeypatch.setattr(
         sandbox_module.box,

@@ -238,6 +238,22 @@ cd rust/corebytes_engine && maturin develop --release   # builds + installs into
 commit build output (`target/`, `*.so`, `*.pyd`). The eBPF crate needs nightly
 and `bpf-linker`; it is not needed for the engine.
 
+The **Windows box launcher** is a plain cargo binary, not a PyO3 module. The
+Windows build builds it and drops it into the package so it ships inside the
+wheel/MSI (the Python side loads it from there via `spawn_env.box_launcher_source`):
+
+```bash
+cd rust/corebytes_box_launcher && cargo build --release        # on Windows
+copy target\release\cb_box_launcher.exe ^
+     ..\..\src\corebytes\sandbox\windows\bin\cb_box_launcher.exe
+```
+
+The binary is a build artifact (git-ignored under `src/.../windows/bin/`); only
+the Rust source is committed. Without it a Windows detonation fails closed
+(`SandboxLaunchError`) rather than launching a sample with an un-scrubbed
+environment — it is what clears Sandboxie's registry-rebuilt, analyst-identifying
+environment before the sample runs.
+
 ---
 
 ## 5. Tests, lint, format — run before every PR

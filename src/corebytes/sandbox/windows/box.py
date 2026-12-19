@@ -503,18 +503,35 @@ def plant_honeypots(
 
 
 def build_start_command(
-    start_exe: Path, box: str, binary: str, argv: list[str]
+    start_exe: Path,
+    box: str,
+    launcher: Path,
+    binary: str,
+    argv: list[str],
+    env_args: list[str],
 ) -> list[str]:
     """
     Build the full command that launches the sample in the box.
 
-    Start.exe, not a cmd wrapper, is launched directly: cmd quoting plus
-    a sample-output redirection deadlocks the sandboxed console plumbing
-    (Start.exe never returns while the sample lives). The redirected
-    stdout handle comes from the caller via Popen instead; Start.exe is
-    a GUI application, so its own stdout is whatever the boxed program
-    bridges through the console - the sample's output is never evidence
-    and is presented to the user exactly like the Linux box does.
+    The box target is the minimal-environment launcher, not the sample
+    directly. Sandboxie rebuilds a *directly* launched process's
+    environment from the registry (HKLM/HKCU\\Environment), which on an
+    analyst's host names the analyst (PATH tool dirs, OneDrive, ...); the
+    launcher is launched instead, Sandboxie rebuilds *its* environment
+    (which it discards), and it re-execs the sample with only the
+    identity-free env_args CoreBytes passes (see spawn_env and
+    WINDOWS_BOX_LAUNCHER_NAME). The ``--`` separates the launcher's own
+    ``--set`` arguments from the sample path and its argv, so a sample
+    argument can never be read as a launcher option.
+
+    Start.exe, not a cmd wrapper, is the launching program: cmd quoting
+    plus a sample-output redirection deadlocks the sandboxed console
+    plumbing, and a cmd intermediary cannot even spawn the sample in a
+    ClosedFilePath-hardened detonate box (verified) - a compiled launcher
+    can. The redirected stdout handle comes from the caller via Popen;
+    Start.exe is a GUI application, so its own stdout is whatever the
+    boxed program bridges through the console - the sample's output is
+    never evidence and is presented to the user exactly like Linux does.
 
     There is deliberately no /wait: 5.74.0's /wait completion signal
     wedges for every launch after the first on the benchmark Windows
@@ -527,8 +544,12 @@ def build_start_command(
     Args:
         start_exe (Path): The Start.exe to launch.
         box (str): The box name (/box:NAME).
+        launcher (Path): The box launcher copied beside the sample (the
+            box target; must sit in the sample's ReadFilePath'd folder).
         binary (str): The absolute path of the sample.
         argv (list[str]): Arguments passed through to the sample.
+        env_args (list[str]): The launcher's ``--set NAME=VALUE`` pairs
+            (spawn_env.launcher_env_args), spliced before ``--``.
 
     Returns:
         list[str]: The spawning command, ready for Popen on Windows.
@@ -538,6 +559,9 @@ def build_start_command(
         str(start_exe),
         f"/box:{box}",
         "/silent",
+        str(launcher),
+        *env_args,
+        "--",
         binary,
         *argv,
     ]

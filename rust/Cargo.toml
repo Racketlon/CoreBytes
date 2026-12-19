@@ -5,7 +5,12 @@
 # (CLAUDE.md invariants 9 and §3.2). One Cargo.lock for the whole workspace.
 [workspace]
 resolver = "2"
-members = ["corebytes_schema", "corebytes_engine", "corebytes_helper"]
+members = [
+    "corebytes_schema",
+    "corebytes_engine",
+    "corebytes_helper",
+    "corebytes_box_launcher",
+]
 # The eBPF tracer is a self-contained nightly workspace with its own
 # rust-toolchain.toml and bpf-linker requirement (CLAUDE.md §4). It is excluded
 # here so the engine/schema/helper keep building on stable and never pull in the

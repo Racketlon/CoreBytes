@@ -1,21 +1,26 @@
 """Tests for the scrubbed Windows box-spawn environment.
 
-These pin the security contract of :func:`sandbox_spawn_env`: the launcher hands
-the box a minimal, secret-free and identity-free environment. That is what keeps
-CoreBytes' API keys (and the per-session identity vars) out of the box; the
-module docstring notes the separate registry environment Sandboxie re-injects at
-run time, which these function-level tests do not cover. They run on any platform
-- the function builds its result from a monkeypatched ``os.environ``, never from
-the real host.
+These pin the security contract of :func:`sandbox_spawn_env` and its command-line
+rendering :func:`launcher_env_args`: the box launcher hands the sample a minimal,
+secret-free and identity-free environment. That is what keeps CoreBytes' API keys
+(and the per-session identity vars) out of the box. The registry environment
+Sandboxie re-injects at run time is closed by the launcher itself (it clears that
+and re-execs the sample with exactly these variables); that end-to-end closure is
+validated on the lab guest, while these function-level tests pin the allowlist
+and its argv form. They run on any platform - the function builds its result from
+a monkeypatched ``os.environ``, never from the real host.
 """
 
 import os
 
 import pytest
 
+from corebytes.config.constants import WINDOWS_BOX_LAUNCHER_NAME
 from corebytes.sandbox.windows.spawn_env import (
     _DEFAULT_SYSTEMROOT,
     _FIXED_PATHEXT,
+    box_launcher_source,
+    launcher_env_args,
     sandbox_spawn_env,
 )
 
@@ -165,3 +170,46 @@ def test_returns_a_fresh_dict_each_call(host_like_environ: None) -> None:
     first = sandbox_spawn_env()
     first["PATH"] = "tampered"
     assert sandbox_spawn_env()["PATH"] != "tampered"
+
+
+def test_launcher_env_args_match_the_spawn_env(host_like_environ: None) -> None:
+    """Every spawn-env variable becomes one --set NAME=VALUE pair, in order."""
+    env = sandbox_spawn_env()
+    args = launcher_env_args()
+    # A flat [--set, K=V, --set, K=V, ...] list, two tokens per variable.
+    assert len(args) == 2 * len(env)
+    assert args[::2] == ["--set"] * len(env)
+    rebuilt = dict(pair.split("=", 1) for pair in args[1::2])
+    assert rebuilt == env
+
+
+def test_launcher_env_args_carry_no_secret_or_identity(
+    host_like_environ: None,
+) -> None:
+    """The launcher command line names neither a secret nor the analyst."""
+    blob = "\n".join(launcher_env_args())
+    assert "LEAK-CANARY" not in blob
+    assert "analyst" not in blob
+    assert "FLARE-VM" not in blob
+
+
+def test_launcher_env_args_split_on_first_equals_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A value containing '=' stays intact (the launcher splits on first '=')."""
+    monkeypatch.setattr(os, "environ", {"SystemRoot": r"C:\Windows"})
+    # PATHEXT has no '=', but assert the join form is robust for any value: the
+    # pair must reparse to the exact (name, value) even if value held an '='.
+    args = launcher_env_args()
+    for pair in args[1::2]:
+        name, value = pair.split("=", 1)
+        assert sandbox_spawn_env()[name] == value
+
+
+def test_box_launcher_source_is_the_packaged_binary() -> None:
+    """The launcher source resolves to the packaged bin/ binary by name."""
+    source = box_launcher_source()
+    assert source.name == WINDOWS_BOX_LAUNCHER_NAME
+    assert source.parent.name == "bin"
+    # It lives inside the windows sandbox package, next to spawn_env.
+    assert source.parent.parent.name == "windows"

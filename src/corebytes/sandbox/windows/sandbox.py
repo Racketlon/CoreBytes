@@ -30,7 +30,10 @@ from corebytes.config.configs import (
     SYSMON_SETTLE_GRACE_SECONDS,
     SYSMON_SETTLE_QUICK_SECONDS,
 )
-from corebytes.config.constants import SANDBOXIE_KILL_EXIT_CODE
+from corebytes.config.constants import (
+    SANDBOXIE_KILL_EXIT_CODE,
+    WINDOWS_BOX_LAUNCHER_NAME,
+)
 from corebytes.monitoring import MonitorHandler, handler_for_platform
 from corebytes.sandbox.result import (
     SandboxLaunchError,
@@ -41,7 +44,11 @@ from corebytes.sandbox.result import (
 from corebytes.sandbox.windows import box
 from corebytes.sandbox.windows.hidden import hidden_kwargs
 from corebytes.sandbox.windows.policy import Policy, resolve_policy
-from corebytes.sandbox.windows.spawn_env import sandbox_spawn_env
+from corebytes.sandbox.windows.spawn_env import (
+    box_launcher_source,
+    launcher_env_args,
+    sandbox_spawn_env,
+)
 from corebytes.sandbox.windows.sysmon import SysmonTrace
 
 
@@ -356,9 +363,37 @@ class WindowsSandbox:
         # can still hold output.txt open, and a locked file must not
         # turn the run bookkeeping into a PermissionError.
         folder = tempfile.mkdtemp(prefix="corebytes-sandbox-")
+        # The box launcher is the box target (not the sample directly): it clears
+        # the environment Sandboxie rebuilt from the registry and re-execs the
+        # sample with only the identity-free allowlist, closing the registry-env
+        # identity residual. It must run from a ReadFilePath'd, non-closed folder,
+        # so it rides in the sample's parent (which the detonate box re-opens
+        # read-only) for the run. The copy fails CLOSED: without the scrubbed-env
+        # launcher the sample must not run (invariant 8), so a staging error is a
+        # SandboxLaunchError, never a fallback to a direct, un-scrubbed launch.
+        _parent = Path(file_path).parent
+        launcher = _parent / WINDOWS_BOX_LAUNCHER_NAME
+        # Never overwrite the sample: if it is itself named like the launcher
+        # (a sample controls its own name), stage under a reserved alternate so
+        # the two paths differ and any sample can still be analysed.
+        if Path(file_path).name.lower() == WINDOWS_BOX_LAUNCHER_NAME.lower():
+            launcher = _parent / f"_{WINDOWS_BOX_LAUNCHER_NAME}"
         try:
+            try:
+                shutil.copyfile(box_launcher_source(), launcher)
+            except OSError as error:
+                raise SandboxLaunchError(
+                    f"sandboxie box launcher could not be staged: {error}"
+                ) from error
             out_file = Path(folder) / "output.txt"
-            command = box.build_start_command(start_exe, box_name, str(file_path), argv)
+            command = box.build_start_command(
+                start_exe,
+                box_name,
+                launcher,
+                str(file_path),
+                argv,
+                launcher_env_args(),
+            )
             start = time.monotonic()
             try:
                 # The redirect handle replaces the old cmd `> file`
@@ -370,16 +405,17 @@ class WindowsSandbox:
                         command,
                         stdout=output_stream,
                         stderr=subprocess.STDOUT,
-                        # Sandboxie does not sanitize the process environment:
-                        # the boxed sample inherits Start.exe's environment,
-                        # which would be CoreBytes' own - including the API keys
-                        # loaded from .env (invariant 10). Spawn from a minimal,
-                        # built-from-scratch allowlist env instead, so no secret
-                        # reaches the box (Linux twin: bwrap --clearenv + curated
-                        # --setenv). Note Sandboxie still re-injects the registry
-                        # environment (HKLM/HKCU\Environment) on its own, so this
-                        # closes the secret leak but not a registry PATH that
-                        # names the analyst (a tracked identity residual).
+                        # Defence in depth, layer one: Start.exe (and so the box
+                        # process tree) never even holds CoreBytes' secrets.
+                        # Sandboxie does not sanitize the process environment, so
+                        # the box would otherwise inherit CoreBytes' own - the API
+                        # keys loaded from .env (invariant 10). Spawn from a
+                        # minimal, built-from-scratch allowlist env instead. Layer
+                        # two is the box launcher (command above): Sandboxie
+                        # re-injects the registry environment (HKLM/HKCU) for the
+                        # process it launches directly, so the launcher clears
+                        # that and re-execs the sample with the same allowlist,
+                        # closing the registry-PATH identity residual too.
                         env=sandbox_spawn_env(),
                         **hidden_kwargs(),
                     )
@@ -575,6 +611,14 @@ class WindowsSandbox:
             )
         finally:
             shutil.rmtree(folder, ignore_errors=True)
+            # Remove the launcher staged beside the sample. A boxed child that
+            # outlived the launch can still hold it, and a locked file must not
+            # turn the run bookkeeping into an error - the same reasoning as the
+            # output folder's ignore_errors rmtree above.
+            try:
+                launcher.unlink()
+            except OSError:
+                pass
 
     def _drain_trace(
         self,

@@ -346,6 +346,22 @@ BOX_NAME_MAX = 32
 # same underlying name. Same section-name charset rule as BOX_PREFIX above.
 APP_BOX_PREFIX = "corebytesapp_"
 
+# The in-box minimal-environment launcher (corebytes_box_launcher, Rust). A
+# detonation sample is not launched directly: Sandboxie rebuilds a *directly*
+# launched process's environment from the registry (HKLM/HKCU\Environment), so a
+# sample launched directly still reads the analyst's registry PATH/OneDrive/etc.
+# (an identity residual). Instead CoreBytes launches this tiny binary as the box
+# target; Sandboxie rebuilds *its* environment (which it discards) and the
+# launcher re-execs the real sample with only the explicit, identity-free env
+# CoreBytes passes it on the command line - the Windows twin of bwrap's
+# --clearenv + --setenv. The launcher must run from a ReadFilePath'd, non-closed
+# folder, so it is copied beside the sample (whose parent the detonate box
+# re-opens read-only) for each run and removed afterwards. The file ships inside
+# the package under sandbox/windows/bin/ (built from rust/corebytes_box_launcher,
+# never committed); _BOX_LAUNCHER_DIR names that packaged location.
+WINDOWS_BOX_LAUNCHER_NAME = "cb_box_launcher.exe"
+_BOX_LAUNCHER_DIR = "bin"
+
 # Private dispatch variable for the detached worker, used only by the
 # frozen POSIX build: _spawn_background starts a second copy of corebytes
 # with this variable set. It is not a CLI argument - arguments.py stays

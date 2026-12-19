@@ -34,17 +34,19 @@ corebytes/
 │                      per-OS syscall trace tables via
 │                      syscall_signals_for_platform)
 ├── sandbox/           the offline detonation stack, dispatched to the
-│                      platform folder matching DetectOS (linux/, and
-│                      windows/ as a contributor drop-in)
+│                      platform folder matching DetectOS (linux/ bwrap+seccomp,
+│                      windows/ Sandboxie+Sysmon+cb_box_launcher)
 ├── security/          the human gate
 └── utils/             hashing, JSON formatting, network probe
 ```
 
-Two folders are intentional placeholders: `corebytes/monitoring/`
-(the runtime-monitor package for the required stream/export wiring on
-pairing platforms — the Linux package itself is live) and
-`corebytes/sandbox/windows/`
-(Windows work — `SandboxHandler` answers exit code `-2` for it).
+Both platform backends are live: `corebytes/sandbox/linux/` (bubblewrap +
+seccomp + cgroups, strace evidence) and `corebytes/sandbox/windows/`
+(Sandboxie-Plus + Sysmon + the `cb_box_launcher` minimal-env launcher —
+see [`docs/sandbox/windows.md`](sandbox/windows.md)). `SandboxHandler` answers
+exit code `-2` only for an OS with no branch (e.g. macOS). The
+`corebytes/monitoring/` package pairs with each: the Linux syscall tables and
+the Windows Sysmon tables both drive the shared `SignalMonitor`.
 
 ## Three orchestrators, one per layer
 
@@ -52,12 +54,41 @@ pairing platforms — the Linux package itself is live) and
 |---|---|---|
 | pipeline orchestrator | `cli/pipeline.py` | which stages run, in which order, what is remembered |
 | engine orchestrator | `core/engine.py` | which analysers a stage executes and their result shape |
-| sandbox orchestrator | `sandbox/handler.py` → explicit platform branch → `linux/sandbox.py` | the side-effectful part: the confined detonation |
+| sandbox orchestrator | `sandbox/handler.py` → explicit platform branch → `linux/sandbox.py` or `windows/sandbox.py` | the side-effectful part: the confined detonation |
 
 The rule all three share: **only observed behaviour or network reputation
 decides "malicious" — static suspicion never blocks by itself.** The model
 (`ai/ai.py`) never owns the decision either; `cli/verdict.py` computes the
 required sentence and forces it onto the model's prose.
+
+### How a scan flows through the three layers
+
+```mermaid
+flowchart TD
+  F[sample file] --> PIPE["cli/pipeline.py<br/>stage order + cache"]
+  PIPE --> CACHE{"analysis-cache.json<br/>SHA256 hit?"}
+  CACHE -->|hit| VERD
+  CACHE -->|miss| ENG["core/engine.py<br/>static stage"]
+  ENG --> RUST["corebytes_engine (Rust)<br/>entropy / parsers / YARA / IoC"]
+  ENG --> PYAN["Python analysers<br/>Unicorn decoder, oletools doc"]
+  RUST --> FACTS[(facts + trusted markers)]
+  PYAN --> FACTS
+  FACTS --> GATE["security/ human gate<br/>(interactive, no auto-yes)"]
+  GATE -->|approved| SB["sandbox/handler.py<br/>→ Linux bwrap / Windows Sandboxie"]
+  SB --> MON["monitoring/<br/>trusted runtime findings"]
+  MON --> FACTS2[(runtime evidence)]
+  FACTS2 --> VERD["cli/verdict.py<br/>computes the required verdict"]
+  FACTS --> VERD
+  OSINT["osint/ VirusTotal •<br/>analysis/dynamic Hybrid Analysis<br/>(opt-in)"] --> VERD
+  VERD --> AI["ai/ai.py (Ollama)<br/>phrases the verdict, never decides"]
+  AI --> OUT[report]
+```
+
+Static suspicion feeds the human and gives a detonation context, but only
+runtime monitor findings, network reputation, and the two trusted static
+scanners (YARA, document execution-indicator) move the verdict — the arrows into
+`cli/verdict.py` carry *facts*; the arrow out of it to the AI carries a decision
+the model may only rephrase.
 
 ## The native engine (Python ↔ Rust)
 
@@ -69,6 +100,24 @@ a versioned `corebytes_schema` type. Python checks the `schema_version`, and a
 mismatch — like a Rust panic or parse error — is treated as a parse error and
 **fails closed** (CLAUDE.md invariants 8, 9). The engine returns *facts only*;
 it never computes a verdict, picks a policy or sets a trusted marker.
+
+```mermaid
+flowchart LR
+  subgraph PY["Python — owns every decision"]
+    A["analysis/*.py analyser"] --> FB["run_with_engine_fallback"]
+    FB -->|engine path| CALL
+    FB -->|fallback| PYIMPL["pure-Python impl<br/>(parity reference)"]
+    CHK["check schema_version"] --> DEC["pipeline → verdict → gate → AI"]
+  end
+  subgraph RS["Rust — reads hostile bytes, returns facts"]
+    CALL["pyfunction<br/>bytes/path in"] --> SCHEMA["corebytes_schema type<br/>(serde, schema_version)"]
+  end
+  SCHEMA -->|plain dict| CHK
+  PYIMPL --> DEC
+  CHK -.->|version mismatch /<br/>panic / parse error| FAILCLOSED["treated as parse error<br/>→ fail closed (inv. 8, 9)"]
+```
+
+A missing or broken engine means *slower*, never a wrong or missing result.
 
 The engine is **optional**. Each ported analyser keeps its pure-Python
 implementation as both the parity reference and a runtime fallback:

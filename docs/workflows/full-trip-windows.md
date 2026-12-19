@@ -252,6 +252,14 @@ the ini — added comment lines are rejected by this Sandboxie build:
 Enabled=y
 NetworkAccess=*,Block
 AutoDelete=y
+ClosedFilePath=C:\Users\CoreBytes\Downloads
+ClosedFilePath=C:\Users\CoreBytes\Documents
+; … Desktop / Pictures / Videos / Music / AppData / .ssh / .aws …
+ClosedFilePath=C:\Users\CoreBytes\.corebytes
+ClosedFilePath=C:\ProgramData
+ClosedFilePath=C:\Program Files
+ClosedFilePath=C:\Program Files (x86)
+ReadFilePath=C:\Users\CoreBytes\<sample folder>
 ```
 
 - `Enabled=y` must lead the section, or the driver calls it an unenabled
@@ -262,10 +270,14 @@ AutoDelete=y
   this section's wall.
 - `NetworkAccess=*,Block` is the wall; `AutoDelete=y` is `tmpfs` in
   Sandboxie's language.
-- `DropAdminRights` stays off: on the benchmark build that single line
-  wedges the boxed spawn in the launcher handshake (twelve-box bisect).
-  The boxed token is already `NT AUTHORITY\ANONYMOUS LOGON`, writes are
-  virtualised, and AutoDelete throws the remnants away.
+- the `ClosedFilePath` lines are the **subtractive core** of a detonate box.
+  Sandboxie reads the host filesystem through the box by default, so the user's
+  data folders, `.ssh`, `.aws` **and `~/.corebytes`** are closed — the last one
+  because `~/.corebytes/.env` holds the operator's API keys, which a sample must
+  not read off disk (invariant 10). The sample's own folder is never closed
+  (that would deny execution); it is re-opened read-only with `ReadFilePath`,
+  and the minimal-environment launcher (§6.4) rides there too. These closures
+  are added only for `detonate` — an app/browser box keeps the normal view.
 
 The section is written through a staging file and an atomic rename:
 `Sandboxie.ini` is the driver's whole configuration; a truncated copy
@@ -288,15 +300,43 @@ profile never sees them. The sample's own `CreateFileA` on
 `...\Documents\invoice_2026_Q4.docx` therefore touches a planted decoy,
 and the detector's basename match is static truth.
 
-The launch is a direct `Popen` of a list — no `cmd` wrapper, no `/wait`
-(the completion signal wedges after the first launch on this build):
+The launch is a `Popen` of a list — no `cmd` wrapper, no `/wait` (the
+completion signal wedges after the first launch on this build). The box target
+is **not** the sample directly but the minimal-environment launcher
+`cb_box_launcher.exe` (staged beside the sample), which re-execs the sample with
+a scrubbed environment:
 
 ```
-Start.exe /box:corebytes_sample_servic_efd0bd06 /silent C:\...\service_sync_win.exe
+Start.exe /box:corebytes_sample_servic_efd0bd06 /silent \
+  C:\...\cb_box_launcher.exe --set SystemRoot=C:\Windows --set PATH=… \
+  -- C:\...\service_sync_win.exe
 ```
 
-The run ends when the filtered `/listpids` oracle says the box is empty,
-when the Sysmon stream yields a signal, or when the 30 s wall clock wins.
+This closes the two environment leaks (and the `Popen` itself carries
+`env=sandbox_spawn_env()`, so `Start.exe` never even holds CoreBytes' secrets):
+
+```mermaid
+sequenceDiagram
+  participant CB as CoreBytes (host)
+  participant ST as Start.exe
+  participant LN as cb_box_launcher (box)
+  participant SA as sample (box)
+  CB->>ST: Popen(... launcher --set… -- sample, env=sandbox_spawn_env())
+  Note over CB,ST: secrets never enter the box process tree
+  ST->>LN: launch launcher as box target
+  Note over LN: env_clear() drops the registry-rebuilt,<br/>analyst-identifying environment
+  LN->>SA: run sample with ONLY the --set allowlist
+  Note over SA: 0 username, 0 secret in the sample's env
+```
+
+Why a launcher and not a direct sample launch: Sandboxie rebuilds a *directly
+launched* process's environment from the registry, which on an analyst's host
+names the analyst (`PATH` tool dirs, `OneDrive`, …). A child the launcher spawns
+with an explicit env block escapes that rebuild. See
+[`docs/sandbox/windows.md`](../sandbox/windows.md) for the full wiring.
+
+The run ends when the filtered `/listpids` oracle says the box is empty, when the
+Sysmon stream yields a signal, or when the 30 s wall clock wins.
 
 ### 6.5 Raw sample output
 

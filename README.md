@@ -227,13 +227,24 @@ policy and waits for a human decision. See the
 flowchart LR
   A[CLI] --> S[Shared services<br/>analysis / policy / registry]
   B[GUI] --> S
+  S --> E[Native engine<br/>corebytes_engine · Rust]
   S --> C[(Analysis cache)]
   S --> P[(Policies & profiles)]
   S --> R[(Instance registry)]
-  S --> M[Monitor<br/>strace / Sysmon]
-  S --> X[Sandbox<br/>bwrap / Sandboxie]
-  S --> AI[Ollama<br/>gemma3:1b]
+  S --> G[Human gate<br/>no auto-yes]
+  G --> X[Sandbox<br/>bwrap+seccomp / Sandboxie]
+  X --> M[Monitor<br/>strace / Sysmon]
+  S --> V[Verdict rules]
+  M --> V
+  V --> AI[Ollama gemma3:1b<br/>phrases, never decides]
 ```
+
+The Rust engine returns *facts*; Python owns every decision. The sandbox runs an
+untrusted binary only after an interactive human approval, and the model only
+rephrases a verdict `cli/verdict.py` has already computed. Deep dives:
+[architecture](docs/architecture.md) ·
+[Linux + Windows sandbox](docs/sandbox/sandbox.md) ·
+[Windows internals](docs/sandbox/windows.md).
 
 The GUI never reimplements sandbox or verdict logic — it is a view over the
 same services the CLI uses. Adding an OS means one folder under `monitoring/`

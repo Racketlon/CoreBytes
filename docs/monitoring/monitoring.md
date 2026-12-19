@@ -67,7 +67,7 @@ Monitor.scan(tail: str) -> MonitorFinding | None
 | `handler.py` | `MonitorHandler` | ordered detector list, `scan()` returns the first finding |
 | `registry.py` | `handler_for_platform`, `available_platforms` | *discovers* platform folders and assembles shared + OS detectors |
 | `linux/__init__.py` | `detectors()` | syscall trace monitor → honeypot monitor (priority order; both judge the trace stream only — with `trace` off the chain degrades to the limits layer) |
-| `windows/__init__.py` | `detectors()` | empty until the Windows capture integration; ETW/event-log rows in the ready `WINDOWS_SANDBOX_SYSCALLS` placeholder table land with the platform folder |
+| `windows/__init__.py` | `detectors()` | the Sysmon signal monitor (`WINDOWS_SANDBOX_SYSCALLS` rows — DNS/connect/file/registry) → honeypot monitor, same priority order as Linux; both judge the normalized **Sysmon** stream (`sandbox/windows/sysmon.py`), the trusted evidence channel on Windows |
 
 The assembly point for production is `handler_for_platform(platform)` —
 `LinuxSandbox` builds `self.monitor` with it. The shared detector always

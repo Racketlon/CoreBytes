@@ -41,7 +41,7 @@ Settings tab are two views over this one file (invariant 6).
 | `HUMAN_GATE_LENGTH` / `_ATTEMPTS` | 8 / 3 | human-gate puzzle |
 | `HYBRID_ANALYSIS_CHECK_INTERVAL` / `_MAX_WAIT_TIME` | 5 s / 300 s | cloud polling |
 | `CACHE_DEFAULT_PATH` | `~/.corebytes/analysis-cache.json` | cache storage location |
-| `LINUX_SANDBOX_SYSCALLS` / `WINDOWS_SANDBOX_SYSCALLS` | 8 line-anchored crime patterns (Linux) / ready empty placeholder (Windows) | scan of the **strace** stream (what the sample *executes* — the only judged stream); every row is anchored to the start of a syscall line (strace quotes buffers/argv that can fake crime text), `execve` matches only the executed path; naming convention `<OS>_SANDBOX_SYSCALLS` — there is **no** sample-output table: printed content is sample-controlled and is not evidence |
+| `LINUX_SANDBOX_SYSCALLS` / `WINDOWS_SANDBOX_SYSCALLS` | line-anchored crime patterns per OS: Linux rows scan the **strace** stream, Windows rows (DNS / connect / file / registry) scan the normalized **Sysmon** stream | each OS judges the stream written by a *trusted* tracer (strace on Linux, Sysmon on Windows) — what the sample *does*, never what it prints; every row is anchored to the start of a trace line (a quoted buffer/argv can fake crime text), `execve`/process-create match only the executed path; naming convention `<OS>_SANDBOX_SYSCALLS` — there is **no** sample-output table: printed content is sample-controlled and is not evidence |
 | `SANDBOX_TRACE_SYSCALLS` | `ptrace`, `process_vm_readv`, `process_vm_writev` | syscalls unblocked *for the tracer* while the strace wrapper runs; stays confined to the jail's own pid namespace |
 | `SANDBOX_HONEYPOT_FILES` | 3 decoy paths (`Documents/`, `Photos/`) | planted honeypots mounted read-only into the ephemeral home when `trace` is on; the honeypot detector derives its patterns from this exact list |
 | `SANDBOX_CONFIG_FOLDER` | `~/.corebytes/sandbox` | sandbox policy storage; deliberately the **same** folder for every platform — no per-OS constants |
@@ -49,6 +49,22 @@ Settings tab are two views over this one file (invariant 6).
 | `SANDBOX_SECCOMP_ALLOWLIST` | ~90 syscalls | seccomp allowlist |
 | `SANDBOX_RUNTIME_ROOTS` / `SANDBOX_ETC_ALLOW` | `/usr /lib /lib64 /bin /sbin` / 24 `/etc` entries | filesystem view |
 | `POLICY_DETONATE_*` | 1024 MB, 128 pids, 200 % cpu, 30 s | detonate policy caps |
+
+### Windows Sandboxie box (tunable)
+
+The Windows detonation knobs. Full wiring in
+[`docs/sandbox/windows.md`](../sandbox/windows.md).
+
+| Key | Value | Meaning |
+|---|---|---|
+| `SANDBOXIE_CLOSED_PROFILE_PATHS` | Downloads, Documents, Desktop, Pictures, Videos, Music, AppData, `.ssh`, `.aws`, **`.corebytes`** | home-relative folders a **detonate** box closes (read-blocked). `.corebytes` is closed because `~/.corebytes/.env` holds the API keys — a sample must not read them off disk (invariant 10). App/browser boxes keep the normal view |
+| `SANDBOXIE_COPY_ROOT_CANDIDATES` | `C:\Sandbox`, `D:\Sandbox` | where Sandboxie copies boxed images; seeds the Sysmon ancestry filter's box-path spellings |
+| `SANDBOXIE_LAUNCH_WINDOW_SECONDS` / `SANDBOXIE_POLL_SECONDS` | 3.0 / 0.5 | the watch loop's launch-detection window and poll cadence |
+| `SANDBOXIE_INFRA_EXACT` / `_PREFIXES` | `start.exe` / `sandboxie…` | process names filtered out of the `/listpids` emptiness oracle (the launcher is **not** filtered, so a run is detected early) |
+
+The box launcher itself is a fixed value: `WINDOWS_BOX_LAUNCHER_NAME =
+cb_box_launcher.exe` in `constants.py`, shipped from `rust/corebytes_box_launcher`
+into the package `bin/` by the Windows build (git-ignored artifact).
 
 ## Fixed values (`constants.py`)
 

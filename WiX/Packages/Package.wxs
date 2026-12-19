@@ -1,7 +1,7 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
 
-  <?define AppVersion = "0.2.0" ?>
+  <?define AppVersion = "2.0.0" ?>
 
   <Package Name="CoreBytes"
            Manufacturer="Slanp"

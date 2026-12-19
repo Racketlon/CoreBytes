@@ -76,6 +76,32 @@ function Build-Engine {
     Good("native engine installed into the build venv")
 }
 
+# Build the Windows box launcher (corebytes_box_launcher) and drop it into the
+# package so PyInstaller bundles it where spawn_env.box_launcher_source() looks
+# (sandbox\windows\bin\). It is the minimal-environment launcher that runs each
+# detonation sample; without it a Windows detonation fails closed rather than
+# launching a sample with an un-scrubbed environment, so the build fails here
+# rather than shipping without it. Windows-only: Linux uses bubblewrap.
+function Build-BoxLauncher {
+    Step "Building the Windows box launcher (cb_box_launcher)"
+    if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+        Die("cargo (Rust toolchain) not found - install rustup on this build host")
+    }
+    # Build from the crate dir so rust\rust-toolchain.toml (stable) applies; the
+    # artifact lands in the shared workspace target\release\.
+    Push-Location (Join-Path $Root 'rust\corebytes_box_launcher')
+    & cargo build --release
+    $rc = $LASTEXITCODE
+    Pop-Location
+    if ($rc -ne 0) { Die("box launcher build failed (rc=$rc)") }
+    $built = Join-Path $Root 'rust\target\release\cb_box_launcher.exe'
+    if (-not (Test-Path $built)) { Die("cb_box_launcher.exe was not produced") }
+    $binDir = Join-Path $Root 'src\corebytes\sandbox\windows\bin'
+    New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+    Copy-Item -Force $built (Join-Path $binDir 'cb_box_launcher.exe')
+    Good("box launcher staged into the package bin\")
+}
+
 Write-Host ""
 Write-Host "==> CoreBytes Windows bundle builder" -ForegroundColor Magenta
 Write-Host "    repo:   $Root"
@@ -147,6 +173,7 @@ if ((Test-Path $venvPy) -and (Test-Path $marker) -and -not $Force) {
 Good("build venv ready with pyinstaller + analysis deps")
 
 Build-Engine
+Build-BoxLauncher
 
 if ($WithGui) {
     Step "Adding the GUI wheel set to the build venv"
@@ -171,6 +198,7 @@ Step "Building the corebytes onedir bundle"
 Push-Location $Root
 & $venvPy -m PyInstaller --noconfirm --clean --onedir --name corebytes `
     --add-data "src\corebytes\analysis\static\yara;corebytes\analysis\static\yara" `
+    --add-binary "src\corebytes\sandbox\windows\bin\cb_box_launcher.exe;corebytes\sandbox\windows\bin" `
     --hidden-import=corebytes.config.constants `
     --hidden-import=corebytes.config.env `
     --hidden-import=corebytes.analysis.static.decoders.unicorn_decoder `

@@ -40,6 +40,7 @@ from corebytes.appbox.profile import Profile, ProfileError, load_profile
 from corebytes.appbox.registry import BoxRegistry
 from corebytes.config.constants import OFFICIAL_PROFILES_DIR, USER_PROFILES_DIR
 from corebytes.sandbox.helper_client import HelperClient, HelperError
+from corebytes.sandbox.linux.spawn_env import bwrap_spawn_env
 
 # A spawn function takes the bubblewrap argv and returns the started (but gated)
 # box process together with a callable that releases the gate so it execs the
@@ -234,7 +235,14 @@ def _gated_bwrap_spawn(
 
     wrapper = ["/bin/sh", "-c", _GATE_SCRIPT, "corebytes-box", gate, *argv]
     try:
-        process = subprocess.Popen(wrapper)
+        # Spawn with a scrubbed environment, never CoreBytes' own. The gate
+        # shell execs bwrap in this same pid, so bwrap becomes PID 1 inside the
+        # box; --clearenv scrubs the *app's* env but not bwrap's own, and
+        # /proc/1/environ is readable by the box uid. Inheriting os.environ
+        # here would leak every secret we hold - the VirusTotal / Hybrid
+        # Analysis API keys included - to anything that gets code execution in
+        # the box (invariant 10). Only a PATH to find bwrap survives.
+        process = subprocess.Popen(wrapper, env=bwrap_spawn_env())
     except Exception:
         # Spawn failed: clean up the FIFO before propagating so we leak nothing.
         _remove_gate(gate, gate_dir)

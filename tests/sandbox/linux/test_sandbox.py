@@ -91,6 +91,33 @@ class TestLinuxSandboxRun:
         finally:
             secret.unlink()
 
+    def test_api_keys_do_not_leak_through_proc1_environ(self, monkeypatch):
+        """
+        CoreBytes' own secrets never reach the box via /proc/1/environ.
+
+        bwrap is PID 1 inside the box and --clearenv does not scrub its own
+        environment, so a sample can read /proc/1/environ. The box must be
+        spawned with a scrubbed environment, never CoreBytes' own: otherwise an
+        API key loaded from .env into os.environ (here a canary) would be
+        readable by a detonated sample. Found in the lab: linpeas pulled the
+        real VirusTotal / Hybrid Analysis keys out of /proc/*/environ.
+        """
+        # A stand-in for a real API key, placed where config.env would put one.
+        monkeypatch.setenv("VIRUSTOTAL_API_KEY", "LEAK-CANARY-DO-NOT-ESCAPE")
+        probe = (
+            "import pathlib\n"
+            "data = pathlib.Path('/proc/1/environ').read_bytes()\n"
+            "print('LEAK' if b'LEAK-CANARY' in data else 'CLEAN')\n"
+        )
+        sandbox = LinuxSandbox()
+        result = sandbox.run(
+            Path(PYTHON), ["-c", probe], default_policy("detonate", name="rk")
+        )
+        # The box could read PID 1's environ (same uid) - it simply found no
+        # secret there, because we scrubbed the spawn environment.
+        assert "CLEAN" in result.output
+        assert "LEAK-CANARY" not in result.output
+
     def test_timeout_kills_the_program(self):
         """
         A program that runs too long is killed and flagged as timed out.

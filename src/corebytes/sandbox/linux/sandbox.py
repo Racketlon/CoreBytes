@@ -38,6 +38,7 @@ from corebytes.config.configs import SANDBOX_CONFIG_FOLDER, SANDBOX_TRACE_SYSCAL
 from corebytes.monitoring import MonitorHandler, handler_for_platform
 from corebytes.sandbox.linux import backends, filesystem, limits, seccomp
 from corebytes.sandbox.linux.policy import Policy, resolve_policy
+from corebytes.sandbox.linux.spawn_env import bwrap_spawn_env
 from corebytes.sandbox.result import (
     SandboxLaunchError,
     SandboxResult,
@@ -356,6 +357,14 @@ class LinuxSandbox:
             try:
                 process = subprocess.Popen(
                     command,
+                    # A scrubbed environment, not CoreBytes' own: bwrap is PID 1
+                    # inside the box and --clearenv does not touch its own
+                    # /proc/1/environ, so inheriting os.environ here would hand a
+                    # detonated sample every secret we hold - the VirusTotal /
+                    # Hybrid Analysis API keys among them (invariant 10). Only a
+                    # PATH to find bwrap survives; the sample's own env is set
+                    # via --setenv after --clearenv.
+                    env=bwrap_spawn_env(),
                     # In trace mode the *wrapper's* stdin is the write end
                     # of the trace pipe, so the strace wrapper can send its
                     # syscall stream to /proc/self/fd/0. The wrapper then

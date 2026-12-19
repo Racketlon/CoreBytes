@@ -398,6 +398,54 @@ confinement one.
   nothing offensive entered the repo (§8).
 - **Status**: **PATCHED** (branch `refactor/corebytes-2.0`)
 
+### 6.5 Box leaked CoreBytes' own API keys via `/proc/1/environ`
+
+- **Vulnerability (critical, found in the lab by the maintainer's own
+  red-team run)**: CoreBytes' secrets were readable from **inside** a box. The
+  two bwrap boxes — the app box (`appbox/launcher.py`) and the malware
+  detonation sandbox (`sandbox/linux/sandbox.py`) — were spawned with
+  `subprocess.Popen(...)` and **no `env=`**, so each inherited the full
+  CoreBytes process environment. `config/env.py` loads the user's `.env` into
+  `os.environ`, so that environment holds `VIRUSTOTAL_API_KEY` and
+  `HYBRID_ANALYSIS_API_KEY`. bubblewrap's `--clearenv` scrubs the environment
+  the *sandboxed program* sees, but **not bwrap's own**: the gate shell execs
+  bwrap in the same pid, so bwrap is PID 1 inside the box and `/proc/1/environ`
+  is owned by the box uid and world-readable within the box. A reverse shell
+  obtained through the LFI app box ran `linpeas`, which read `/proc/*/environ`
+  and printed both real API keys (plus the host `USER=remnux`,
+  `PWD=/home/remnux/CoreBytes`). Containment otherwise held — uid 1000, no
+  privesc, host home invisible — but the operator's cloud-service keys leaked
+  to a contained attacker (invariant 10: a sample/intruder must never reach the
+  operator's secrets). The detonation sandbox had the identical hole, so a
+  *detonated sample* could have exfiltrated the same keys.
+- **Patch**: Every box is now spawned with a scrubbed, **allowlist** environment
+  built by `sandbox/linux/spawn_env.bwrap_spawn_env()` — a fixed, identity-free
+  `PATH` (so `bwrap` is still found, never the host `PATH` value which can name
+  the analyst's home) plus only the non-secret operational variables the launch
+  pipeline needs (`XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`, so
+  `systemd-run --user` can reach the user's systemd manager to apply the cgroup
+  caps). Those disclose only the uid, which the sample already runs as. Every
+  secret, `HOME`, `USER` and the host `PATH` are dropped, so `/proc/1/environ`
+  inside the box now holds nothing an attacker can use. Both spawn sites
+  (`appbox/launcher._gated_bwrap_spawn`, `sandbox/linux/sandbox`) pass
+  `env=bwrap_spawn_env()`. Regression tests: a real detonation reads
+  `/proc/1/environ` and a seeded API-key canary is **absent**
+  (`test_api_keys_do_not_leak_through_proc1_environ`); the gated app-box spawn
+  dumps its own environ and shows the scrubbed PATH with no canary
+  (`test_gated_spawn_does_not_leak_host_secrets_to_the_box`); plus allowlist
+  unit tests (`tests/sandbox/linux/test_spawn_env.py`). Verified on the REMnux
+  lab guest: re-running `linpeas` from a box reverse shell no longer surfaces
+  either key.
+- **Status**: **PATCHED** (branch `refactor/corebytes-2.0`)
+- **Follow-up (tracked, not a secret leak)**: `/proc/1/cmdline` still shows the
+  box's real bind paths (e.g. `--bind /home/<user>/.corebytes/boxes/...`), which
+  can reveal the host username — lower-severity, and largely unavoidable while
+  binds use real host paths. Separately, the app-box backend does not yet pass
+  `--disable-userns` (the detonation backend does, via `policy.no_new_userns`);
+  adding it per-profile would shrink the unprivileged-user-namespace LPE surface
+  that `linpeas` flagged, but it breaks apps that need userns (Chromium), so it
+  needs a profile flag and maintainer go-ahead.
+
 ---
 
 **Verdict**: All findings are patched. Rebuild the standalone binary and re-run the PoCs before release.

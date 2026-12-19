@@ -217,6 +217,39 @@ def test_resolve_profile_path_finds_official_and_rejects_unknown() -> None:
         resolve_profile_path("does-not-exist")
 
 
+def test_gated_spawn_does_not_leak_host_secrets_to_the_box(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gated spawn runs the box with a scrubbed env, not CoreBytes' own.
+
+    The gate shell execs bwrap in the same pid, so bwrap is PID 1 inside the
+    box and its /proc/1/environ is readable there; inheriting os.environ would
+    hand the box every secret we hold (an API key from .env among them). The
+    "box argv" here is a harmless command that records its own environment, so
+    we see exactly what the spawned process runs with: the scrubbed PATH, and
+    none of the seeded secret.
+    """
+    from corebytes.appbox.launcher import _gated_bwrap_spawn
+    from corebytes.sandbox.linux.spawn_env import BWRAP_SPAWN_PATH
+
+    # A secret like the ones config.env loads into os.environ from .env.
+    monkeypatch.setenv("VIRUSTOTAL_API_KEY", "LEAK-CANARY-DO-NOT-ESCAPE")
+    dump = tmp_path / "environ.bin"
+    # Stand in for the bwrap argv: dump this process's own environment, which
+    # is exactly what the gate shell exec'd it with.
+    recorder = ["/bin/sh", "-c", f"cat /proc/self/environ > {dump}"]
+
+    process, release = _gated_bwrap_spawn(recorder)
+    release()  # open the gate so the recorder execs and writes its environ
+    assert process.wait(timeout=5) == 0
+
+    captured = dump.read_bytes()
+    assert b"LEAK-CANARY-DO-NOT-ESCAPE" not in captured
+    assert b"VIRUSTOTAL_API_KEY" not in captured
+    # The box is still spawnable: only a secret-free PATH survives.
+    assert f"PATH={BWRAP_SPAWN_PATH}".encode() in captured
+
+
 def test_run_cli_warns_on_x11_but_still_launches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

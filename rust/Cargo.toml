@@ -1,0 +1,36 @@
+# CoreBytes 2.0 Rust workspace.
+#
+# Rust owns the code that reads hostile bytes or touches the OS boundary; it
+# returns parsed *facts* in a versioned schema and never decides a verdict
+# (CLAUDE.md invariants 9 and §3.2). One Cargo.lock for the whole workspace.
+[workspace]
+resolver = "2"
+members = [
+    "corebytes_schema",
+    "corebytes_engine",
+    "corebytes_helper",
+    "corebytes_box_launcher",
+]
+# The eBPF tracer is a self-contained nightly workspace with its own
+# rust-toolchain.toml and bpf-linker requirement (CLAUDE.md §4). It is excluded
+# here so the engine/schema/helper keep building on stable and never pull in the
+# nightly + BPF-target toolchain the tracer needs.
+exclude = ["corebytes_ebpf"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+repository = "https://github.com/Racketlon/CoreBytes"
+
+[workspace.dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+# JSON wire format for the privileged-helper IPC (corebytes_helper). A
+# well-known, audited crate; added for Phase 2's one-object-per-message protocol.
+serde_json = { version = "1.0.145" }
+corebytes_schema = { path = "corebytes_schema" }
+
+# Smaller, faster release artifacts for the bundled extension module.
+[profile.release]
+strip = true
+lto = "thin"

@@ -23,6 +23,34 @@ main(args)
              cache.put(..., blocked=bool(findings))
 ```
 
+```mermaid
+flowchart TD
+  M["run_pipeline(args, path, can_detonate)"] --> H["hash_file → digest, size"]
+  H --> BLK{"cache entry<br/>blocked == True?"}
+  BLK -->|yes| STOP1["show hit + 'Blocked: not executed'<br/>(--no-cache cannot bypass a block)"]
+  BLK -->|no| BG{"--background?"}
+  BG -->|"yes & can_detonate"| BGR["sandbox_stage(background=True)<br/>skip all analysis; nothing cached"]
+  BG -->|no| HIT{"cache hit & not --no-cache?"}
+  HIT -->|yes| HITR["show hit → sandbox_stage →<br/>_sandbox_report; merge-block if stopped"]
+  HIT -->|no| OS["[1] run_osint (VirusTotal)<br/>--no-vt → 'Skipped'"]
+  OS --> VT{"osint_statement:<br/>flagged bucket?"}
+  VT -->|yes| VTSTOP["AI short verdict + cache.put(blocked=True,<br/>stages=['osint']) → STOP"]
+  VT -->|no| ST["[2] run_static_analysis (always)"]
+  ST --> DY["[3] run_dynamic_analysis<br/>--no-ha → skip"]
+  DY --> AI["[4] required_verdict + brief_for_short<br/>→ AI Overview (prose under the verdict)"]
+  AI --> CD{"can_detonate?"}
+  CD -->|no| NODET["static-only: no detonation,<br/>verdict rests on reputation + static"]
+  CD -->|yes| SB["[5] sandbox_stage:<br/>policy panel + y/n gate (unless -y / hit)"]
+  SB --> SR["[6] _sandbox_report"]
+  NODET --> SR
+  SR --> EV["sandbox_evidence(output) → findings"]
+  EV --> F2{"findings?"}
+  F2 -->|yes| REC["recompute required_verdict(+findings)<br/>+ 2nd AI 'Sandbox stopped this file'"]
+  F2 -->|no| KEEP["keep the overview (fallback_ai)"]
+  REC --> PUT["cache.put(blocked=bool(findings))"]
+  KEEP --> PUT
+```
+
 ## The two sequence guarantees
 
 1. **The AI overview exists so the user can decide before anything runs.**

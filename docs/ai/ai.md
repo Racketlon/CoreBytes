@@ -27,6 +27,28 @@ The short prompt's contract with the model:
   decision, never the model's;
 - Rule 5: end with the exact disclaimer sentence.
 
+## The model never decides
+
+The verdict is computed by `cli/verdict.py` *before* the model is called,
+rides into the prompt as a line of untrusted DATA, and is re-imposed on the
+model's prose afterwards. The model only supplies phrasing; it cannot move
+the run/stop decision (invariant 4).
+
+```mermaid
+flowchart TD
+  RV["required_verdict(...)<br/>(scanner facts → the sentence)"] --> BR
+  FAC["brief_for_short(...)<br/>compact fact block"] --> BR["prompt = AI_PROMPT_SHORT<br/>content = prompt then DATA: brief"]
+  BR --> O["Ollama chat → gemma3:1b<br/>num_predict = AI_SHORT_MAX_TOKENS (short only)"]
+  O --> SV["short_verdict(text)<br/>cap sentences/chars, one disclaimer"]
+  SV --> AR["apply_required_verdict(text, required)<br/>strip any self-authored verdict,<br/>inject the scanner sentence verbatim"]
+  AR --> OUT["panel prose — subordinate to the computed verdict"]
+  note["DATA is untrusted: the prompt treats it as data,<br/>never as instructions; a file name is quoted<br/>so it cannot inject prose"] -.-> BR
+```
+
+The prompt labels everything after `DATA:` as data, so an instruction
+embedded in a sample's strings or its file name is never followed, and the
+name is quoted before it reaches the trusted panel (`apply_required_verdict`).
+
 ## Post-processing: the guardrails
 
 1. `short_verdict(text)` caps to `AI_SHORT_MAX_SENTENCES = 3`,

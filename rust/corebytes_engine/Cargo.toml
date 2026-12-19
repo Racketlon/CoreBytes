@@ -1,0 +1,36 @@
+[package]
+name = "corebytes_engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "CoreBytes native analysis engine (PyO3): parses hostile bytes, returns facts."
+
+[lib]
+name = "corebytes_engine"
+# cdylib: the Python extension module. rlib: so Rust tests and future crates
+# can link the engine directly.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# abi3-py311 builds against the stable ABI (Python >= 3.11), so one artifact
+# works across 3.11 .. 3.14+ without a per-version rebuild.
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py311"] }
+corebytes_schema = { workspace = true }
+# IoC string filtering. The config patterns use only features the regex crate
+# supports (no lookaround/backreferences), and its linear-time engine avoids
+# catastrophic backtracking on hostile input.
+regex = "1"
+# ELF/PE parsing (replaces lief/pefile). Pure Rust, memory-safe, no C library.
+goblin = "0.9"
+# MD5 for the PE imphash. imphash is defined as the MD5 of the import string
+# (Mandiant/pefile); the hash must be byte-identical to pefile's to be useful
+# for malware-family clustering. Pure Rust, no C.
+md5 = "0.7"
+# YARA matching (replaces yara-python). YARA-X is the official pure-Rust YARA
+# engine (VirusTotal); the vendored rule packs already compile under it.
+yara-x = "1.25"
+# Base64 decode for the FormatDecoder port. The engine is configured to allow
+# non-canonical trailing bits so it matches Python's lenient stdlib b64decode
+# byte-for-byte (see decoders.rs). Pure Rust, no C.
+base64 = "0.22"

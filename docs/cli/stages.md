@@ -13,6 +13,33 @@ its user-facing panel.
 | `run_ai_assessment(...)` | `context.ai` | the AI overview / "Sandbox stopped" panel |
 | `sandbox_stage(...)` | `engine.sandbox` | policy panel + y/n prompt + live output |
 
+## Each runner, and what it calls
+
+```mermaid
+flowchart LR
+  subgraph stages["cli/stages.py (one engine call each)"]
+    CO["check_os(path)"]
+    RO["run_osint(path)"]
+    RS["run_static_analysis(path)"]
+    RD["run_dynamic_analysis(path)"]
+    RA["run_ai_assessment(...)"]
+    SS["sandbox_stage(path, argv, assume_yes)"]
+  end
+  CO --> ECO["engine.check_os_file_support"]
+  RO --> ERO["engine.osint(path, ai=True)<br/>(VirusTotal)"]
+  RS --> ERS["engine.static_malware_analysis(path, ai=True)<br/>display via verdict.display_static_finding"]
+  RD --> ERD["engine.dynamic_malware_analysis(path, ai=True)<br/>(Hybrid Analysis)"]
+  RA --> EAI["ai.chat → ai.short_verdict →<br/>verdict.apply_required_verdict (scanner sentence wins)"]
+  SS --> POL["display.show_policy (resolved policy panel)"]
+  SS --> GATE["y/n gate unless assume_yes"]
+  SS --> ESB["engine.sandbox(path, argv, trace_consumer)<br/>→ engine.last_sandbox_output"]
+```
+
+Each runner is a thin wrapper: it does not decide order (the pipeline
+does) and it does not decide the verdict — even `run_ai_assessment` ends by
+forcing `apply_required_verdict`, so the model's prose is overwritten with
+the scanner sentence (invariant 4).
+
 ## Static display layer
 
 `run_static_analysis` renders each engine finding with two rewrites applied

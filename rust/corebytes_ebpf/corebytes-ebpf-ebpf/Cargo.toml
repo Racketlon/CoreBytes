@@ -1,0 +1,17 @@
+[package]
+name = "corebytes-ebpf-ebpf"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aya-ebpf = { workspace = true }
+corebytes-ebpf-common = { workspace = true }
+
+# The bin TARGET name must differ from the package name: aya-build uses
+# out/<package-name> as the sub-build's target dir and copies the object to
+# out/<bin-target-name>, so equal names collide (dir vs file). The userspace
+# loader includes the object by this bin name.
+[[bin]]
+name = "corebytes-tracer-bpf"
+path = "src/main.rs"

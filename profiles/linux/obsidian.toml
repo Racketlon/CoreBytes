@@ -1,0 +1,42 @@
+# CoreBytes app-box profile — Obsidian (Linux).
+#
+# Obsidian runs untrusted community plugins (arbitrary code) against your notes,
+# so this box is deliberately tight: no network by default, and the only
+# writable host path is the box home. A real vault folder is added per install
+# (the GUI/CLI asks for it); it is NOT hard-coded here, because a profile must
+# never carry a real user path.
+
+schema_version = 1
+name = "obsidian"
+display_name = "Obsidian"
+binary = "obsidian"
+source = "official"
+
+[filesystem]
+# The box's own writable home is added by the backend (bound in at
+# /home/obsidian). A real vault folder is added per install, not here. read_write
+# lists only extra paths; empty by default so nothing of the real home leaks in.
+read_only = ["/usr", "/etc/fonts"]
+read_write = []
+
+[network]
+# Off by default: community plugins are untrusted code. Sync/plugin updates are
+# an explicit opt-in the user turns on, not a default (same stance as §10).
+mode = "off"
+
+[devices]
+gpu = true
+audio = false
+input = false
+
+[dbus]
+names = ["org.freedesktop.Notifications"]
+
+[limits]
+memory_mb = 2048
+pids = 512
+cpu_percent = 100
+
+[display]
+prefer_wayland = true
+allow_x11 = false

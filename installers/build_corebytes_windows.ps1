@@ -42,6 +42,66 @@ function Bad([string]$msg)  { Write-Host "[!!]  $msg" -ForegroundColor Magenta }
 function Note([string]$msg) { Write-Host "      $msg" -ForegroundColor Gray }
 function Die([string]$msg)  { Write-Host "[FAIL] $msg" -ForegroundColor Red; exit 1 }
 
+# Build the native engine (CoreBytes 2.0) and install its .pyd into the build
+# venv so PyInstaller bundles it. Requires a Rust toolchain + maturin; the
+# refactor build fails rather than silently shipping without the engine. Called
+# after the venv is populated (and again after the GUI wheel step, since the
+# engine is not managed by the offline wheel kit).
+function Build-Engine {
+    Step "Building the native engine (corebytes_engine)"
+    if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+        Die("cargo (Rust toolchain) not found - install rustup on this build host")
+    }
+    $maturin = Join-Path $BuildVenv 'Scripts\maturin.exe'
+    if (-not (Test-Path $maturin)) {
+        & $venvPy -m pip install --no-index --find-links $Wheels maturin
+        if (-not (Test-Path $maturin)) {
+            Die("maturin not available - add its wheel to assets\build-wheels")
+        }
+    }
+    $engineWheels = Join-Path $Root 'rust\target\wheels'
+    # Build from the crate dir so rust\rust-toolchain.toml (stable) applies.
+    Push-Location (Join-Path $Root 'rust\corebytes_engine')
+    & $maturin build --release -i $venvPy --out $engineWheels
+    $rc = $LASTEXITCODE
+    Pop-Location
+    if ($rc -ne 0) { Die("engine build failed (rc=$rc)") }
+    $wheel = Get-ChildItem $engineWheels -Filter 'corebytes_engine-*.whl' |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not $wheel) { Die("engine wheel was not produced") }
+    & $venvPy -m pip install --force-reinstall --no-deps $wheel.FullName
+    if ($LASTEXITCODE -ne 0) { Die("engine wheel install failed") }
+    & $venvPy -c "import corebytes_engine"
+    if ($LASTEXITCODE -ne 0) { Die("corebytes_engine not importable after install") }
+    Good("native engine installed into the build venv")
+}
+
+# Build the Windows box launcher (corebytes_box_launcher) and drop it into the
+# package so PyInstaller bundles it where spawn_env.box_launcher_source() looks
+# (sandbox\windows\bin\). It is the minimal-environment launcher that runs each
+# detonation sample; without it a Windows detonation fails closed rather than
+# launching a sample with an un-scrubbed environment, so the build fails here
+# rather than shipping without it. Windows-only: Linux uses bubblewrap.
+function Build-BoxLauncher {
+    Step "Building the Windows box launcher (cb_box_launcher)"
+    if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+        Die("cargo (Rust toolchain) not found - install rustup on this build host")
+    }
+    # Build from the crate dir so rust\rust-toolchain.toml (stable) applies; the
+    # artifact lands in the shared workspace target\release\.
+    Push-Location (Join-Path $Root 'rust\corebytes_box_launcher')
+    & cargo build --release
+    $rc = $LASTEXITCODE
+    Pop-Location
+    if ($rc -ne 0) { Die("box launcher build failed (rc=$rc)") }
+    $built = Join-Path $Root 'rust\target\release\cb_box_launcher.exe'
+    if (-not (Test-Path $built)) { Die("cb_box_launcher.exe was not produced") }
+    $binDir = Join-Path $Root 'src\corebytes\sandbox\windows\bin'
+    New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+    Copy-Item -Force $built (Join-Path $binDir 'cb_box_launcher.exe')
+    Good("box launcher staged into the package bin\")
+}
+
 Write-Host ""
 Write-Host "==> CoreBytes Windows bundle builder" -ForegroundColor Magenta
 Write-Host "    repo:   $Root"
@@ -112,6 +172,9 @@ if ((Test-Path $venvPy) -and (Test-Path $marker) -and -not $Force) {
 }
 Good("build venv ready with pyinstaller + analysis deps")
 
+Build-Engine
+Build-BoxLauncher
+
 if ($WithGui) {
     Step "Adding the GUI wheel set to the build venv"
     if ($uv) {
@@ -123,6 +186,9 @@ if ($WithGui) {
     & $venvPy -c "import PySide6"
     if ($LASTEXITCODE -ne 0) { Die("PySide6 not importable in the build venv") }
     Good("GUI dependencies ready")
+    # The GUI wheel install above does not disturb the engine, but keep the
+    # build idempotent and the engine present for the GUI bundle.
+    Build-Engine
 }
 
 # ---------------------------------------------------------------------------
@@ -132,6 +198,7 @@ Step "Building the corebytes onedir bundle"
 Push-Location $Root
 & $venvPy -m PyInstaller --noconfirm --clean --onedir --name corebytes `
     --add-data "src\corebytes\analysis\static\yara;corebytes\analysis\static\yara" `
+    --add-binary "src\corebytes\sandbox\windows\bin\cb_box_launcher.exe;corebytes\sandbox\windows\bin" `
     --hidden-import=corebytes.config.constants `
     --hidden-import=corebytes.config.env `
     --hidden-import=corebytes.analysis.static.decoders.unicorn_decoder `
@@ -141,6 +208,7 @@ Push-Location $Root
     --copy-metadata=corebytes `
     --collect-all=unicorn `
     --collect-all=oletools `
+    --collect-all=corebytes_engine `
     --collect-submodules=corebytes.analysis `
     --collect-submodules=corebytes.ai `
     --collect-submodules=corebytes.cli `
@@ -239,6 +307,7 @@ if ($WithGui) {
         --copy-metadata=corebytes `
     --collect-all=unicorn `
     --collect-all=oletools `
+    --collect-all=corebytes_engine `
         --collect-submodules=corebytes.analysis `
         --collect-submodules=corebytes.ai `
         --collect-submodules=corebytes.cli `

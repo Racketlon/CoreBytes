@@ -773,6 +773,20 @@ def test_sandbox_evidence_marker_ignored_for_clean_runs():
     assert sandbox_evidence('10 read(4, "data", 832) = 832\n') == []
 
 
+def test_sandbox_note_is_not_evidence():
+    """
+    An annotate-only monitor's "[sandbox] note:" hint is shown but never counts
+    as sandbox evidence and never makes a run inconclusive (invariant 5): only
+    the trusted "[sandbox] signal:" marker moves the verdict.
+    """
+    text = (
+        '10 read(4, "data", 832) = 832\n'
+        "[sandbox] note: a plugin saw traffic to 10.0.0.5\n"
+    )
+    assert sandbox_evidence(text) == []
+    assert sandbox_inconclusive(text) is False
+
+
 def test_whitelisted_and_error_results_do_not_flag():
     """
     Clean cloud verdicts and API errors are not evidence of malice.
@@ -826,6 +840,25 @@ def test_timeout_marker_is_inconclusive_not_a_finding():
     )
     assert sandbox_inconclusive(text)
     assert sandbox_evidence(text) == []
+
+
+def test_noexec_sample_is_inconclusive_not_clean():
+    """
+    A detonation that could not run the sample (exit 126 not-executable / 127
+    not-found) produced no behaviour, so it is inconclusive, never clean, and
+    the marker is never itself a malicious finding.
+
+    Lab-driven: a freshly extracted real sample that was never made executable
+    detonated to exit 126, which previously read like an uneventful clean run.
+    """
+    for code in (126, 127):
+        text = (
+            "[sandbox] signal: the sandbox could not run the sample "
+            f"(exit {code}, not executable); verdict is inconclusive\n"
+        )
+        assert sandbox_inconclusive(text), code
+        # It is a run-state marker, not something the sample did.
+        assert sandbox_evidence(text) == [], code
 
 
 def test_sample_printed_inconclusive_phrase_is_not_trusted():

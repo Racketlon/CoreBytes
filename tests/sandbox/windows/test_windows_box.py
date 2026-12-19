@@ -164,6 +164,10 @@ class TestIni:
         # execution) and is re-opened read-only instead.
         assert f"ClosedFilePath={Path.home() / 'Downloads'}" in text
         assert f"ClosedFilePath={Path.home() / 'Documents'}" in text
+        # CoreBytes' own home is closed too: ~/.corebytes holds .env with the
+        # API keys, so a detonated sample must not read the operator's secrets
+        # off disk (invariant 10, the disk twin of the environment leak).
+        assert f"ClosedFilePath={Path.home() / '.corebytes'}" in text
         assert f"ClosedFilePath={tmp_path}" not in text
         assert f"ReadFilePath={tmp_path}" in text
         assert "OpenFilePath=" not in text
@@ -433,13 +437,22 @@ class TestHoneypotPlanting:
 class TestCommand:
     def test_start_command_shape(self, tmp_path):
         start = Path(r"C:\Program Files\Sandboxie-Plus\Start.exe")
+        launcher = Path(r"C:\Malware\cb_box_launcher.exe")
+        env_args = ["--set", "SystemRoot=C:\\Windows", "--set", "PATH=C:\\Windows"]
         command = build_start_command(
-            start, "corebytes-x", r"C:\Malware\s.exe", ["--x"]
+            start,
+            "corebytes-x",
+            launcher,
+            r"C:\Malware\s.exe",
+            ["--x"],
+            env_args,
         )
         # No cmd wrapper: cmd quoting plus an output redirection
         # deadlocks the sandboxed console plumbing (verified on the VM
         # with 5.73.8 and 5.74.0); the caller hands Popen the redirect
-        # file handle instead.
+        # file handle instead. The box target is the launcher, not the
+        # sample: it scrubs the registry-rebuilt environment the box
+        # would otherwise hand the sample (see spawn_env).
         assert command[0] == str(start)
         assert "/box:corebytes-x" in command
         # No /wait on purpose: its completion signal wedges for every
@@ -448,8 +461,16 @@ class TestCommand:
         # /listpids instead (see sandbox._run_watched).
         assert "/silent" in command
         assert "/wait" not in command
-        assert r"C:\Malware\s.exe" in command
-        assert "--x" in command
+        # The launcher is the box target (immediately after /silent) and
+        # its --set env args sit before the "--" separator; the sample and
+        # its own argv come strictly after "--", so a sample argument can
+        # never be read as a launcher option.
+        assert command[command.index("/silent") + 1] == str(launcher)
+        sep = command.index("--")
+        assert "--set" in command[:sep]
+        assert "SystemRoot=C:\\Windows" in command[:sep]
+        assert command[sep + 1] == r"C:\Malware\s.exe"
+        assert command[sep + 2] == "--x"
         assert "cmd" not in command and ">" not in command
 
     @pytest.mark.parametrize(

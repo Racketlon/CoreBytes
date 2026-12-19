@@ -121,10 +121,100 @@ THRESHOLD = 4.0
 # Entropy threshold for PE section analysis (PEFileAnalyzer).
 PE_SECTION_HIGH_ENTROPY_THRESHOLD = 5.0
 
+# PE packer heuristic (PEFileAnalyzer.get_packer_hints). These are *hints* only:
+# a match is shown to the human and gives detonation context, but on its own it
+# never moves a verdict (CLAUDE.md invariant 5). Both values are tunable.
+#
+# Section names commonly written by well-known packers (lowercased, compared
+# after stripping trailing NULs). A section named like one of these is a hint
+# that the file may be packed.
+PACKER_SECTION_NAMES = frozenset(
+    {
+        "upx0",
+        "upx1",
+        "upx2",
+        ".upx",
+        ".aspack",
+        ".adata",
+        "aspack",
+        ".nsp0",
+        ".nsp1",
+        ".nsp2",
+        "nsp0",
+        "nsp1",
+        "nsp2",
+        "fsg!",
+        ".fsg",
+        ".petite",
+        "petite",
+        "mpress1",
+        "mpress2",
+        ".mpress",
+        ".boom",
+        ".ccg",
+        ".charmve",
+        "pebundle",
+        "pec1",
+        "pec2",
+        ".pec",
+        ".y0da",
+        ".sforce",
+        "themida",
+        ".themida",
+        ".winlice",
+        ".vmp0",
+        ".vmp1",
+        ".vmp2",
+        ".enigma1",
+        ".enigma2",
+        ".packed",
+        ".rlpack",
+        ".mackt",
+        ".perplex",
+        ".seau",
+    }
+)
+
+# An executable section at or above this entropy is a packing/encryption hint
+# (plain x86 code sits well below; packed/encrypted payloads exceed it). Higher
+# than PE_SECTION_HIGH_ENTROPY_THRESHOLD because a packer hint is a stronger
+# claim than "this one section looks encoded".
+PACKER_EXEC_ENTROPY_THRESHOLD = 7.0
+
+# UPX unpacker (analysis.static.packer_unpacker). When a sample is UPX-packed,
+# CoreBytes unpacks it in a throwaway bubblewrap box and re-runs the static
+# analysers on the real payload. upx parses hostile bytes, so the unpack runs
+# confined, never on the host (CLAUDE.md invariants 1 and 8). Unpacking is
+# preprocessing only: it reveals more bytes for the existing analysers and never
+# moves a verdict by itself (invariant 5). All values below are tunable.
+#
+# The 4-byte magic every UPX-packed file carries, plus the banner UPX writes into
+# its stub. Both must be present to treat a file as UPX-packed, so a stray "UPX!"
+# in unrelated data never triggers an unpack attempt. (Kept with the other packer
+# detection signatures, e.g. PACKER_SECTION_NAMES above.)
+UPX_MAGIC = b"UPX!"
+UPX_BANNER = b"$Info: This file is packed with the UPX"
+# Hard timeout for one confined ``upx -d``. A slower unpack is treated as a
+# failure and the packed bytes are analysed instead (fail closed).
+PACKER_UNPACK_TIMEOUT_SECONDS = 20.0
+# Largest unpacked output accepted. A small packed file that decompresses past
+# this is treated as a decompression bomb and discarded (fail closed). A real
+# unpacked PE/ELF is at most tens of MiB, so this leaves generous headroom.
+PACKER_MAX_UNPACK_BYTES = 256 * 1024 * 1024
+
 # Decoder analysis.
-# Max bytes to decode in brute-force decoders; avoids huge work on large
-# binaries. YARA/entropy/raw extraction still see the full section.
-DECODER_MAX_DECODE_BYTES = 1024 * 1024
+# Window the decoder analyzer passes to the decoders. The native engine decodes
+# the math brute force from a one-time byte histogram (O(256) per key), so a
+# multi-megabyte section is cheap (sub-millisecond on high-entropy data, ~0.1s
+# per MiB on fully decodable text); 8 MiB lets it see far more than the old
+# 1 MiB without hanging. YARA/entropy/raw extraction still see the full section.
+DECODER_MAX_DECODE_BYTES = 8 * 1024 * 1024
+
+# Window the *pure-Python* math brute force decodes when the native engine is
+# unavailable or fell back. The Python path is O(keys * bytes) and would hang on
+# a multi-megabyte buffer, so it re-caps to this smaller window regardless of the
+# analyzer window above. (Kept at the old engine-less bound.)
+DECODER_PY_MAX_DECODE_BYTES = 1024 * 1024
 
 # Math decoder heuristic.
 MATH_DECODER_PRINTABLE_THRESHOLD = 0.4
@@ -375,6 +465,55 @@ IOC_CMD_PATTERNS_WINDOWS = [
 # Analysis cache defaults.
 CACHE_DEFAULT_PATH = Path.home() / ".corebytes" / "analysis-cache.json"
 
+# --- Daemon (per-user background service) ------------------------------------
+# The daemon (``corebytes daemon``) watches these folders for new downloads and
+# runs a *static-only* triage on each, then notifies the user. It never
+# detonates (invariant 2) and never reaches the network (invariant 10): the
+# human still runs the full analysis / detonation from the GUI or CLI. The
+# daemon only reads the watched folders and never writes into them.
+DAEMON_WATCH_FOLDERS: tuple[Path, ...] = (Path.home() / "Downloads",)
+# How often (seconds) the daemon polls the watched folders. Polling keeps the
+# daemon dependency-free and cross-platform; a new or changed file is picked up
+# within this interval. Clamped to a sane floor at load time.
+DAEMON_POLL_INTERVAL_SECONDS: float = 5.0
+# Filename suffixes that mark an in-progress download; the daemon skips a file
+# with one of these until the browser renames the finished file, so a partial
+# download is never triaged.
+DAEMON_SKIP_SUFFIXES: tuple[str, ...] = (
+    ".part",
+    ".crdownload",
+    ".download",
+    ".tmp",
+)
+# Largest file (bytes) the daemon triages inline. Above this it notes the file
+# and leaves it for an explicit, user-driven analysis, bounding the work a huge
+# dropped file can cause in a background service.
+DAEMON_MAX_TRIAGE_BYTES: int = 256 * 1024 * 1024
+# Where the daemon records the digests it has already triaged, so a restart does
+# not re-notify about files already seen. This is the daemon's own small state;
+# it is deliberately separate from the analysis cache so the daemon never writes
+# a partial entry into the shared cache schema.
+DAEMON_SEEN_PATH: Path = Path.home() / ".corebytes" / "daemon" / "seen.json"
+
+# Privileged helper client
+# How long the Python client waits on the helper socket (connect and each read)
+# before giving up and failing closed. The helper answers a single short message
+# per connection, so this only needs to cover a momentarily busy helper, not any
+# real work. Fixed path/version live in constants.py (they are ABI, not tunable).
+HELPER_TIMEOUT_SECONDS: float = 5.0
+
+# App-box profiles (Phase 3)
+# Bounds the profile loader validates resource limits against; a profile asking
+# for anything outside these is rejected (fail closed). These mirror the helper's
+# cgroup bounds (corebytes_schema::helper::limits), expressed in the profile's
+# units (memory in MiB, not bytes) — keep them in step if the helper's change.
+PROFILE_MEMORY_MB_MIN: int = 16
+PROFILE_MEMORY_MB_MAX: int = 64 * 1024
+PROFILE_PIDS_MIN: int = 1
+PROFILE_PIDS_MAX: int = 4096
+PROFILE_CPU_PERCENT_MIN: int = 1
+PROFILE_CPU_PERCENT_MAX: int = 100
+
 # Sandbox monitor
 # Behaviour signals the runtime monitor stops a sample for. Entries pair a
 # regex with the plain-language finding the user sees; the verdict module
@@ -514,6 +653,129 @@ LINUX_SANDBOX_SYSCALLS: list[tuple[str, str, tuple[str, ...]]] = [
         + TRACE_LINE_HEAD
         + r')openat?\([^)]*"/dev/(?:k)?mem',
         "tried to get root or kernel access",
+        ("always",),
+    ),
+]
+
+# Linux eBPF exec signal table (analysis via monitoring.ebpf_monitor).
+#
+# The kernel tracer (rust/corebytes_ebpf) emits one trusted marker line per
+# execve in the watched cgroup:
+#   CB_EXEC pid=<n> uid=<n> cgroup=<n> comm=<caller> file=<exec path>
+# These rows scan that stream the same way the syscall table scans strace, and
+# with the same trust basis: the lines come from the kernel through our tracer,
+# never from the sample's stdout (invariant 3), and the reader only ever reads
+# the tracer's own pipe. Each row anchors at the CB_EXEC line head so a process
+# name or path a sample controls cannot forge a different field.
+#
+# These are high-precision intrusion signals for a watched app box: a service
+# box runs a known program set, so a shell spawned by the web server, a
+# reverse-shell tool, a privilege-escalation recon run, a sudo/su attempt or a
+# compiler is a strong compromise indicator. They are shown and logged as
+# evidence; on their own they never set a static verdict marker (invariant 5),
+# and for an app box a finding is an ALERT, not a detonation verdict.
+_EBPF_HEAD = r"(?m)^CB_EXEC .*"
+# The same anchoring for the outbound-connection marker.
+_EBPF_CONNECT_HEAD = r"(?m)^CB_CONNECT .*"
+# The same anchoring for the namespace-manipulation marker (unshare/setns).
+_EBPF_NS_HEAD = r"(?m)^CB_NS .*"
+LINUX_SANDBOX_EBPF: list[tuple[str, str, tuple[str, ...]]] = [
+    # A web/service process spawning a shell is the classic RCE signature: the
+    # vulnerable server forks a shell to run the injected command.
+    (
+        _EBPF_HEAD
+        + r"\bcomm=(?:apache2|httpd|nginx|php|php-fpm\d*|lighttpd|node|python\d*)\b"
+        + r".*\bfile=\S*/(?:ba|da|z|a)?sh\b",
+        "a web/service process spawned a shell (likely remote code execution)",
+        ("always",),
+    ),
+    # Networking tools commonly used to open a reverse shell or exfiltrate.
+    (
+        _EBPF_HEAD + r"\bfile=\S*/(?:nc|ncat|netcat|socat|telnet)\b",
+        "launched a networking tool often used for a reverse shell",
+        ("always",),
+    ),
+    # Privilege-escalation / enumeration recon scripts.
+    (
+        _EBPF_HEAD
+        + r"(?:\bfile=\S*/|\bcomm=)(?:linpeas|linenum|pspy|les\b|unix-privesc|linux-exploit)",
+        "ran a privilege-escalation reconnaissance tool",
+        ("always",),
+    ),
+    # Direct privilege-escalation attempts.
+    (
+        _EBPF_HEAD + r"\bfile=\S*/(?:sudo|su|pkexec|doas)\b",
+        "attempted a privilege escalation (sudo/su/pkexec)",
+        ("always",),
+    ),
+    # A compiler running inside a service box often means building a local
+    # exploit against the kernel or a setuid helper.
+    (
+        _EBPF_HEAD + r"\bfile=\S*/(?:gcc|cc|clang|g\+\+|cc1)\b",
+        "invoked a compiler inside the box (possible local exploit build)",
+        ("always",),
+    ),
+    # Pulling tooling into the box (a service box has no reason to fetch files).
+    (
+        _EBPF_HEAD + r"\bfile=\S*/(?:wget|curl)\b",
+        "fetched content with wget/curl inside the box",
+        ("always",),
+    ),
+    # Executing a binary out of a world-writable / temp path. A service box runs
+    # its programs from /usr and /bin; a process started from /tmp, /dev/shm or
+    # /var/tmp is the classic dropper/implant pattern -- how a C2 agent (Sliver)
+    # or a pivot tool (Ligolo) lands and runs after an RCE. High-signal: nothing
+    # a legitimate service box does looks like this.
+    (
+        _EBPF_HEAD + r"\bfile=(?:/tmp/|/dev/shm/|/var/tmp/|/run/shm/)\S+",
+        "executed a binary from a writable temp path (dropper/implant)",
+        ("always",),
+    ),
+    # Outbound network connection to a non-loopback host. A served box accepts
+    # inbound connections; it does not normally initiate them. A process in the
+    # box dialling out to a remote address is the shape of a C2 beacon, a reverse
+    # shell, exfiltration or a pivot -- the egress that FS/privilege containment
+    # does not stop when the profile allows network. The negative lookahead right
+    # after dst= passes loopback (127.0.0.0/8, ::1) through unflagged; anything
+    # else is a remote peer. Read from the tracer's CB_CONNECT marker, never a
+    # sample's own output (invariant 3).
+    (
+        _EBPF_CONNECT_HEAD + r"\bdst=(?!127\.|::1\b)[0-9A-Fa-f:.]+\b",
+        "the box opened an outbound network connection (possible C2/exfil/pivot)",
+        ("always",),
+    ),
+    # Namespace/privilege manipulation *tooling*. A service box runs a fixed
+    # program set; `unshare -Ur` (fake root in a new user namespace), `nsenter`,
+    # `setpriv`, `capsh` or a module-loading tool is how an attacker who got code
+    # execution tries to climb out of the box toward the kernel. Cheap exec-level
+    # signal that fires on the binary even before the syscall probe below.
+    (
+        _EBPF_HEAD
+        + r"\bfile=\S*/(?:unshare|nsenter|setns|setpriv|capsh|pivot_root|chroot"
+        + r"|insmod|modprobe|rmmod|kpartx)\b",
+        "ran a namespace/privilege manipulation tool (possible sandbox/kernel escape)",
+        ("always",),
+    ),
+    # Creating a new user/mount/pid namespace via unshare(2). Inside a user
+    # namespace an unprivileged process holds full capabilities, which is the
+    # entrypoint for a large class of kernel privilege escalations - the real
+    # residual risk of a shared kernel. The box's OWN bwrap sets up its
+    # namespaces once at startup, so the comm!=bwrap guard passes that through
+    # and flags any *other* process doing it. Read from the tracer's CB_NS
+    # syscall marker, so it catches a compiled implant calling unshare(2)
+    # directly, not only the `unshare` binary (invariant 3).
+    (
+        _EBPF_NS_HEAD
+        + r"\bcomm=(?!bwrap\b)\S+.*\bop=unshare\b.*\bns=\S*(?:user|mnt|pid)\b",
+        "created a new user/mount/pid namespace (kernel privilege-escalation primitive)",
+        ("always",),
+    ),
+    # Joining an existing namespace via setns(2). bwrap never does this; a
+    # process in the box calling setns is the shape of an `nsenter` container
+    # escape (the attempt is flagged even when the kernel then denies it).
+    (
+        _EBPF_NS_HEAD + r"\bcomm=(?!bwrap\b)\S+.*\bop=setns\b",
+        "joined an existing namespace (possible container/sandbox escape attempt)",
         ("always",),
     ),
 ]
@@ -881,6 +1143,15 @@ SANDBOXIE_CLOSED_PROFILE_PATHS = (
     "AppData",
     ".ssh",
     ".aws",
+    # CoreBytes' own home: ~/.corebytes holds .env (the VirusTotal / Hybrid
+    # Analysis API keys), the analysis cache, policies and instance registry.
+    # Sandboxie reads the host filesystem through the box by default, so without
+    # this a detonated sample could read the operator's keys straight off disk
+    # (invariant 10) - the disk twin of the inherited-environment leak closed by
+    # spawn_env. App/browser boxes are unaffected (these closures are added only
+    # for intent == "detonate"); their own data lives under ~/.corebytes/boxes,
+    # which a detonate run never needs. Verified on the lab guest.
+    ".corebytes",
 )
 
 # Seconds a Windows run may keep an empty box before the sandbox calls
@@ -900,6 +1171,27 @@ SANDBOXIE_POLL_SECONDS = 0.5
 # cadence; raising it trades detection latency for less wevtutil
 # chatter on the analysis VM.
 SYSMON_POLL_SECONDS = 0.4
+
+# How long the detonate settle keeps polling the Sysmon channel after the
+# sample's box has emptied, in seconds. The Windows DNS client flushes its
+# query events (Sysmon event 22) to the Operational channel with a lag of a
+# second or more, so a sample that resolves a phone-home host name and then
+# exits is already gone before its event surfaces. The settle therefore must
+# NOT treat a quiet stream as "done" on a detonate run: it polls the full grace
+# so a late event is still scanned. Measured in the lab (FlareVM, isolated,
+# custom benign DNS payload): a short-lived phone-home surfaced up to ~2 s after
+# the process exited and was caught only ~1 in 6 runs with the old quiet-bail
+# settle; a run kept alive 15 s was caught 4/4. 6 s gives margin over the
+# observed lag without stretching a clean detonate run unduly (it still returns
+# the instant a finding fires, and only applies when the sample exited on its
+# own with no finding yet). Raise it on a slow analysis VM where DNS events lag
+# further. Non-detonate runs keep the short, responsive settle.
+SYSMON_SETTLE_GRACE_SECONDS = 6.0
+
+# The short settle for non-detonate runs (app boxes): a brief quiet-bail catch-up
+# is enough because they are not judged on a late phone-home the way a detonation
+# is, and responsiveness matters more there.
+SYSMON_SETTLE_QUICK_SECONDS = 2.0
 
 # Sysmon must be installed with installers/assets/sysmon-corebytes.xml.
 # A stock `sysmon -i` without config does not record DNS queries (22)
@@ -1176,3 +1468,16 @@ GUI_HOME_INTRO = (
     "Analyse a file first. Detonation is a separate, confirmed step. "
     "Nothing here runs a sample without your approval."
 )
+
+# --- User overrides (Phase 4) ------------------------------------------------
+# Apply the user's ~/.corebytes/settings.json on top of the shipped defaults
+# above. This import is deliberately at the end of the module (not the top): it
+# must run only after every tunable global is defined, and it rebinds a curated,
+# bounded allowlist of them in place. Only values named in config/settings.py's
+# REGISTRY can change here - never a confinement knob - and an invalid or unknown
+# entry is ignored so the shipped default stands (fail closed, invariant 8).
+from corebytes.config.settings import (  # noqa: E402  (must follow the globals)
+    apply_user_overrides as _apply_user_overrides,
+)
+
+_apply_user_overrides(globals())

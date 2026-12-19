@@ -1,0 +1,20 @@
+# Build metadata for the native engine extension module.
+#
+# This is built with maturin and bundled into the CoreBytes executable by the
+# installer scripts; it is never published to PyPI. The CoreBytes application
+# itself stays defined by the top-level pyproject.toml.
+[build-system]
+requires = ["maturin>=1.0,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "corebytes_engine"
+description = "CoreBytes native analysis engine (parses hostile bytes, returns facts)."
+requires-python = ">=3.11"
+license = { text = "GPL-3.0-only" }
+dynamic = ["version"]
+
+[tool.maturin]
+manifest-path = "Cargo.toml"
+# Stable-ABI wheel (matches the abi3-py311 feature in Cargo.toml).
+features = ["pyo3/extension-module"]

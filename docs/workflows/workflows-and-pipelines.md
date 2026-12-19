@@ -20,6 +20,57 @@ verdicts are the same bytes (SHA-256
 
 ---
 
+## Part 0 — The whole journey at a glance
+
+From a file path and CLI arguments to a stored verdict. Every box below is a
+real module; the sections that follow open each one up. The one rule that
+shapes the whole graph: **only observed behaviour or network reputation can
+set "malicious" — static suspicion is shown to the human but never blocks on
+its own** (the two trusted static scanners, a YARA match and a document
+execution indicator, are the only static signals that move the verdict).
+
+```mermaid
+flowchart TD
+    F["file path + CLI args"] --> H["hash_file → SHA-256, size"]
+    H --> C{"cache entry<br/>covers wanted stages?"}
+    C -->|"hit + blocked"| STOP1["show cache panel<br/>refuse: never executed"]
+    C -->|"hit, not blocked"| GATE["policy panel + human y/n gate"]
+    C -->|miss| BG{"--background<br/>re-run?"}
+    BG -->|yes| GATE
+    BG -->|no| OSINT["Stage 1 · OSINT<br/>VirusTotal by MD5"]
+    OSINT --> VT{"VT flagged<br/>malicious?"}
+    VT -->|yes| AISTOP["AI phrases the forced verdict<br/>cache blocked=True → STOP"]
+    VT -->|no| STATIC["Stage 2 · static analysis<br/>Engine 3-pass scan"]
+    STATIC --> DYN["Stage 3 · dynamic<br/>Hybrid Analysis cloud"]
+    DYN --> AIOVER["Stage 4 · AI overview<br/>required_verdict + brief_for_short"]
+    AIOVER --> HUMAN{"Stage 5 · human gate<br/>run in sandbox? y/n"}
+    HUMAN -->|no / cannot detonate| ENDNORUN["no detonation<br/>verdict rests on static + reputation"]
+    HUMAN -->|yes| GATE
+    GATE --> SBX["Stage 6 · sandbox detonation<br/>handler → platform backend"]
+    SBX --> MON["trusted tracer watches the run<br/>strace (Linux) / Sysmon (Windows)"]
+    MON --> EV{"malicious<br/>behaviour seen?"}
+    EV -->|yes| KILL["kill the process group<br/>append [sandbox] signal: reason"]
+    EV -->|no| CLEANRUN["clean run to exit / timeout"]
+    KILL --> REP["_sandbox_report<br/>required_verdict + AI explains the stop"]
+    CLEANRUN --> REP
+    REP --> CACHE["cache.put<br/>blocked = bool(findings)"]
+    CACHE --> OUT["report to the human<br/>CLI panels / GUI cards"]
+    ENDNORUN --> CACHE
+```
+
+The three bold sequence guarantees a contributor must preserve:
+
+1. **The AI overview (Stage 4) is produced before anything executes (Stage 6).**
+   The human decides with the analysis in hand, not after.
+2. **The cache can only *proceed* or *refuse*.** A hit either fast-paths to the
+   detonation gate or, if `blocked`, stops the run — it can never soften a
+   previous verdict, and `--no-cache` cannot resurrect a blocked file.
+3. **The human gate (Stage 5) is never skipped except by an explicit prior
+   decision** (a cache hit the user already ran, or `--background`). There is
+   no auto-yes.
+
+---
+
 ## Part A — The orchestration hierarchy
 
 CoreBytes is three orchestrators, one per layer:

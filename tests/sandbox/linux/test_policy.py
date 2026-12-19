@@ -74,14 +74,24 @@ class TestDetonatePolicy:
     Tests for the sample-specific detonate policy.
     """
 
-    def test_exposes_only_the_sample_file_read_only(self):
+    def test_exposes_only_the_sample_file_read_only(self, tmp_path):
         """
         Only the sample file is readable (not its siblings), and nothing is
         writable (finding #23).
+
+        The sample is created under ``tmp_path`` instead of naming a system
+        binary: ``detonate_policy`` resolves symlinks, and on some hosts (e.g.
+        CI runners that ship uutils) ``/usr/bin/echo`` is a symlink into another
+        directory, so a hard-coded expected path would fail with no change in
+        behaviour. Resolving both sides keeps the check host-independent.
         """
-        policy = detonate_policy(Path("/usr/bin/echo"))
-        assert policy.fs_read == ["/usr/bin/echo"]
-        assert "/usr/bin" not in policy.fs_read
+        sample = tmp_path / "echo"
+        sample.write_bytes(b"\x7fELF")
+        policy = detonate_policy(sample)
+        # Exactly the sample file is bound, by its resolved path - nothing else.
+        assert policy.fs_read == [str(sample.resolve())]
+        # The parent folder itself is never bound (only the file).
+        assert str(tmp_path) not in policy.fs_read
         assert policy.fs_write == []
         assert policy.name == "sample-echo"
 

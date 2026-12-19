@@ -27,6 +27,32 @@ installed, so an execution string hidden in a compressed VBA stream is still
 found; without oletools the module degrades to a raw marker scan and records a
 note (it never crashes or falsely flags).
 
+## Flow: hints vs. the trusted execution indicator
+
+The document inspector is the **second of the two trusted static scanners** (the
+other is YARA). Almost everything it surfaces is a hint shown for context; only a
+command/shell token found in *actionable context* flips `malicious=True`, which
+the engine turns into the trusted `__document_verdict__` marker.
+
+```mermaid
+flowchart TD
+  F["file"] --> DF["detect_format(): pdf / ooxml / ole / rtf / None"]
+  DF -->|None| UNS["unsupported file format (never 'safe')"]
+  DF --> AN["analyze()"]
+  AN --> HINTS["structural features (hints only):<br/>/OpenAction, macro present, remote template, embedded OLE"]
+  AN --> GATE{"execution indicator in<br/>actionable context?"}
+  GATE -->|"VBA macro / DDEAUTO / PDF launch+JS action"| MAL["malicious = True"]
+  GATE -->|"mere mention, no action"| NOT["malicious = False"]
+  HINTS --> PANEL["finding_panels() — shown, never decide alone"]
+  MAL --> MK["engine attaches __document_verdict__<br/>(trusted dict, sample cannot forge)"]
+  NOT --> PANEL
+  MK --> VD["cli/verdict.py reads the marker — a decision"]
+```
+
+YARA keeps scanning the raw bytes upstream, so a real maldoc signature can also
+move the verdict through the YARA marker even when the actionable-context gate
+stays shut.
+
 ## API
 
 - `detect_format(path) -> "pdf" | "ooxml" | "ole" | "rtf" | None`
@@ -83,3 +109,7 @@ embedded object — is **not** flagged, keeping false positives near zero.
 `analyze()` after YARA has run; a recognised document contributes its panel and
 a trusted `__document_verdict__` marker and returns, otherwise the file is
 reported as unsupported.
+
+**Related docs:** [`yara.md`](yara.md) (the other trusted static scanner),
+[`../../core/engine.md`](../../core/engine.md) (where the marker is attached),
+[`../../cli/verdict.md`](../../cli/verdict.md) (how the marker moves the verdict).

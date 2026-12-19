@@ -39,6 +39,7 @@ CLI_FLAGS = {
     "--setup",
     "--version",
     "-v",
+    "--engine-info",
     "-h",
     "--help",
 }
@@ -75,6 +76,7 @@ _LIFTABLE_FLAGS = {
     "--setup",
     "--version",
     "-v",
+    "--engine-info",
 }
 
 
@@ -128,6 +130,12 @@ def build_parser() -> argparse.ArgumentParser:
         dest="version",
         action="store_true",
         help="print the CoreBytes version and exit",
+    )
+    parser.add_argument(
+        "--engine-info",
+        dest="engine_info",
+        action="store_true",
+        help="print whether the native Rust engine is available, then exit",
     )
     parser.add_argument("file", nargs="?", help="path of the file to analyse")
     parser.add_argument(

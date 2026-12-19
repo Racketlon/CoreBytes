@@ -250,6 +250,40 @@ class TestRunAiAssessment:
         assert ai.calls == [(["fact one"], True)]
         assert "Long report." in result
 
+    def test_unreachable_ai_does_not_abort_and_notes_it(self, capture, monkeypatch):
+        """
+        A down/unreachable model never aborts the run: the stage returns a plain
+        notice instead of raising, and the overview still carries the disclaimer.
+        The AI only explains; its absence must not cost the analysis (invariant 4).
+        """
+
+        class FailingAI:
+            def chat(self, data, verbose=False):
+                raise ConnectionError("Failed to connect to Ollama.")
+
+        _install(monkeypatch, ai=FailingAI())
+        capture(stages)
+        result = run_ai_assessment(brief="facts")  # no required -> overview path
+        assert "AI explanation unavailable" in result
+        assert AI_DISCLAIMER in result
+
+    def test_unreachable_ai_still_shows_required_verdict(self, capture, monkeypatch):
+        """
+        Even when the model is unreachable, the authoritative rule-computed
+        verdict still reaches the user through apply_required_verdict.
+        """
+
+        class FailingAI:
+            def chat(self, data, verbose=False):
+                raise ConnectionError("Failed to connect to Ollama.")
+
+        _install(monkeypatch, ai=FailingAI())
+        capture(stages)
+        result = run_ai_assessment(
+            required="I suggest not to run this file.", name="evil.exe"
+        )
+        assert "I suggest not to run this file" in result
+
 
 class TestSandboxStage:
     """

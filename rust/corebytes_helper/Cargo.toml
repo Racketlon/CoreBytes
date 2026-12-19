@@ -1,0 +1,34 @@
+# The privileged helper (CLAUDE.md invariant 11): a fixed menu of typed
+# operations, run as root in the final design. It parses and validates a
+# versioned IPC protocol, authenticates the caller by kernel-reported socket
+# credentials (SO_PEERCRED), and dispatches a small, fixed set of cgroup v2
+# operations. The default stdin binary still refuses every state-changing op;
+# only the Unix-socket server executes.
+[package]
+name = "corebytes_helper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "corebytes_helper"
+path = "src/lib.rs"
+
+[[bin]]
+name = "corebytes-helper"
+path = "src/main.rs"
+
+[dependencies]
+# The shared, versioned request/response menu.
+corebytes_schema = { workspace = true }
+serde = { workspace = true }
+# JSON is the one-object-per-message wire format for the local socket / pipe.
+serde_json = { workspace = true }
+
+# SO_PEERCRED caller authentication needs one getsockopt the std API does not
+# expose on stable (UnixStream::peer_cred is unstable). libc is already in the
+# workspace lock, so this adds no new crate to the supply chain; the single
+# unsafe call is contained and documented in src/auth.rs.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

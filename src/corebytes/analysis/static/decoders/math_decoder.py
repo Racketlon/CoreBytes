@@ -17,9 +17,17 @@ single-byte keys. Multi-byte is left to UnicornDecoder.
 
 import re
 
+from corebytes.analysis.rust_engine import (
+    RustEngineUnavailable,
+    load_engine,
+    run_with_engine_fallback,
+)
 from corebytes.analysis.static.decoders.base_decoder import BaseDecoder
 from corebytes.analysis.static.decoders.decoder_result import DecoderResult
-from corebytes.config.configs import MATH_DECODER_PRINTABLE_THRESHOLD
+from corebytes.config.configs import (
+    DECODER_PY_MAX_DECODE_BYTES,
+    MATH_DECODER_PRINTABLE_THRESHOLD,
+)
 
 # Map every printable byte (visible ASCII plus tab/newline/carriage return)
 # to 0 and everything else to 1, so bytes.translate(...).count(0) yields the
@@ -42,6 +50,12 @@ class MathDecoder(BaseDecoder):
 
     def __init__(self) -> None:
         self.name = "math_decoder"
+        # Native engine (Rust) when available; the pure-Python brute force is the
+        # parity reference and the fail-closed fallback (CLAUDE.md §3.2, inv. 8).
+        try:
+            self._engine = load_engine()
+        except RustEngineUnavailable:
+            self._engine = None
 
     def _printable_ratio(self, data: bytes) -> float:
         """
@@ -190,16 +204,10 @@ class MathDecoder(BaseDecoder):
         printable ASCII output from the encoded shellcode. Printable output
         is what the original shellcode looks like after the encoder is reversed.
 
-        We do not validate patterns here. The caller (Engine) passes the result
-        to IoC extraction and the AI. If the key is wrong, the output has no
-        IoCs and the AI ignores it.
-
-        Methods are tried in order: xor, add, sub, ror, rol. XOR is first
-        because it is the most common encoder in the wild. Within each method,
-        keys are tried 1 to 255 — when ratios are equal, the later key
-        (higher value) replaces the earlier one because 0xFF is more common
-        in real encoders than 0x01. Across methods, only strictly better
-        ratios replace — method order acts as the priority.
+        The brute force dispatches to the native engine when available, else to
+        the pure-Python reference; both return the same ``DecoderResult`` on the
+        parity corpus (§3.2). The ``len < 4`` guard is shared here so the two
+        failure messages ("too small" vs "no transformation") are unchanged.
 
         Args:
             shellcode (bytes): Raw bytes to decode.
@@ -219,6 +227,79 @@ class MathDecoder(BaseDecoder):
                 metadata={},
                 error_message="Shellcode too small",
             )
+
+        if self._engine is not None:
+            # On any engine error, fall back to the Python reference so a decode
+            # still happens (no contract exception here — both return a result).
+            return run_with_engine_fallback(
+                lambda: self._decode_rust(shellcode),
+                lambda: self._decode_python(shellcode),
+                context="math_decode",
+            )
+        return self._decode_python(shellcode)
+
+    def _decode_rust(self, shellcode: bytes) -> DecoderResult:
+        """
+        Brute-force the encoders with the native engine.
+
+        The engine returns the winning method, key, printable ratio and decoded
+        bytes (or ``None``); this wrapper formats them into the same
+        ``DecoderResult`` the Python reference produces — the key as a hex string
+        and the ratio rounded to three places. The printable-ratio threshold is
+        passed from the Python config, never duplicated in Rust (§6).
+
+        Args:
+            shellcode (bytes): Raw bytes to decode (``len >= 4``).
+
+        Returns:
+            DecoderResult: The winning transform, or a failure with
+                "No valid math transformation found".
+
+        """
+        hit = self._engine.math_decode(shellcode, MATH_DECODER_PRINTABLE_THRESHOLD)
+        if hit is None:
+            return DecoderResult(
+                success=False,
+                decoded_data=None,
+                decoder_name=self.name,
+                metadata={},
+                error_message="No valid math transformation found",
+            )
+        return DecoderResult(
+            success=True,
+            decoded_data=hit["decoded"],
+            decoder_name=self.name,
+            metadata={
+                "method": hit["method"],
+                "key": hex(hit["key"]),
+                "printable_ratio": round(hit["printable_ratio"], 3),
+            },
+        )
+
+    def _decode_python(self, shellcode: bytes) -> DecoderResult:
+        """
+        Brute-force the encoders in pure Python (the parity reference).
+
+        Methods are tried in order: xor, add, sub, ror, rol. XOR is first
+        because it is the most common encoder in the wild. Within each method,
+        keys are tried 1 to 255 — when ratios are equal, the later key
+        (higher value) replaces the earlier one because 0xFF is more common
+        in real encoders than 0x01. Across methods, only strictly better
+        ratios replace — method order acts as the priority.
+
+        Args:
+            shellcode (bytes): Raw bytes to decode (``len >= 4``).
+
+        Returns:
+            DecoderResult: The winning transform, or a failure with
+                "No valid math transformation found".
+
+        """
+        # The pure-Python brute force is O(keys * bytes); cap the window so a
+        # large section (passed through from the engine-sized analyzer window)
+        # cannot hang this fallback path. The engine path has no such cap.
+        if len(shellcode) > DECODER_PY_MAX_DECODE_BYTES:
+            shellcode = shellcode[:DECODER_PY_MAX_DECODE_BYTES]
 
         # Methods in order: xor first (most common encoder), then add, sub, ror, rol
         methods = [

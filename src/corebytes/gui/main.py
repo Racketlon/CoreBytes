@@ -1109,6 +1109,10 @@ class Window(QMainWindow):
         self.settings.model.setText(str(settings["ai_model"]))
         index = self.settings.theme.findText(str(settings["theme"]))
         self.settings.theme.setCurrentIndex(index if index >= 0 else 0)
+        # The shared ~/.corebytes tunables and custom monitorings (the GUI view
+        # of `corebytes settings`); kept robust so a missing file is harmless.
+        self.settings.load_tunables()
+        self.settings.refresh_monitors()
 
     def save_settings(self) -> None:
         """
@@ -1145,7 +1149,13 @@ class Window(QMainWindow):
         ):
             if value:
                 env.set_env_key(key, value)
-        self.status_message("Settings saved.")
+        # Persist the shared ~/.corebytes tunables too (same store the CLI
+        # writes). A bounded control makes an error unlikely, but surface one.
+        tunable_errors = self.settings.save_tunables()
+        if tunable_errors:
+            self.status_message("Settings saved (some tunables rejected).")
+        else:
+            self.status_message("Settings saved.")
 
     def dragEnterEvent(self, event) -> None:
         """

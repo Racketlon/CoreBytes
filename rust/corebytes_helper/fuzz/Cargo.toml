@@ -1,0 +1,30 @@
+# Fuzz target for the privileged-helper IPC parser (CLAUDE.md invariant 11 and
+# §5: "Fuzz the helper's IPC parser"; a crash is a security bug). This is a
+# standalone package with its own `[workspace]` table so the main workspace's
+# `cargo build` / `clippy` / `test` never try to compile the fuzz binary, which
+# needs the nightly libFuzzer sanitizer. Build/run with:
+#   cargo +nightly fuzz run request
+[package]
+name = "corebytes_helper-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.corebytes_helper]
+path = ".."
+
+[[bin]]
+name = "request"
+path = "fuzz_targets/request.rs"
+test = false
+doc = false
+bench = false
+
+# Detach from the parent workspace (see the header comment).
+[workspace]

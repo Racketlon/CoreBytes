@@ -47,3 +47,25 @@ PASS2_WRITEUP.local.md
 # Working exploit lab — proof-of-concept payloads kept locally to re-test the
 # fixes. Never committed (CLAUDE.md §8: nothing offensive enters the repo).
 exploits/
+
+# Rust build output (CoreBytes 2.0 engine) — never commit compiled artifacts
+rust/target/
+rust/corebytes_ebpf/target/
+
+# The Windows box launcher is built from rust/corebytes_box_launcher by the
+# Windows build and dropped into the package for bundling; the binary itself
+# is a build artifact, never committed (the Rust source is).
+src/corebytes/sandbox/windows/bin/
+**/*.so
+**/*.pyd
+
+# Benchmark timing output is machine-specific; keep it out of git.
+benchmarks/results/
+
+# Old-glibc (manylinux) release build output
+dist-manylinux/
+
+# Lab-only automated-testing tooling (gate-less detonation runner and friends).
+# NEVER distributed: a gate bypass must not enter the shipped product or history
+# (CLAUDE.md invariant 2 + §8.5). Local lab use inside an isolated VM only.
+lab/

@@ -41,8 +41,54 @@ import sys
 from functools import lru_cache
 
 import corebytes.monitoring as _package
-from corebytes.monitoring.base import Monitor
+from corebytes.config import settings
+from corebytes.monitoring.base import Monitor, MonitorFinding
 from corebytes.monitoring.handler import MonitorHandler
+from corebytes.monitoring.plugins import LoadedMonitor, load_plugins
+
+
+class _SafeMonitor(Monitor):
+    """
+    Wraps a user plugin monitor so a bug in it cannot crash the detonation.
+
+    A built-in monitor is our own trusted code and runs unwrapped (a bug in it
+    should surface in tests, not be swallowed). A user plugin is the user's own
+    code but still arbitrary: if its ``scan`` raises, that exception must not take
+    down the analysis the monitor is meant to observe, so it is caught and read as
+    "no finding" (fail closed, invariant 8). The plugin stays in whichever group
+    (stopping or annotating) its declared authority placed it.
+
+    """
+
+    def __init__(self, inner: Monitor) -> None:
+        """
+        Wrap one plugin monitor instance.
+
+        Args:
+            inner (Monitor): The loaded plugin monitor to guard.
+
+        """
+        self._inner = inner
+
+    def scan(self, tail: str) -> MonitorFinding | None:
+        """
+        Delegate to the plugin's scan, turning any error into no finding.
+
+        Args:
+            tail (str): The trace tail to scan.
+
+        Returns:
+            MonitorFinding | None: The plugin's finding, or None when it found
+                nothing or raised.
+
+        """
+        try:
+            return self._inner.scan(tail)
+        except Exception:
+            # A plugin that throws is treated as finding nothing this scan: the
+            # built-ins and every other monitor keep working (fail closed).
+            return None
+
 
 # Platform folders compiled into the product, used when filesystem
 # discovery comes up empty (frozen bundle). A name stays valid only if
@@ -123,17 +169,56 @@ def detectors_for_platform(
     return tuple(detectors)
 
 
-def handler_for_platform(platform: str, intent: str = "detonate") -> MonitorHandler:
+def _plugin_applies(loaded: LoadedMonitor, platform: str) -> bool:
+    """Whether a user plugin monitor should run on this platform.
+
+    A plugin may optionally declare the platforms it targets with a
+    ``platforms`` attribute (any iterable of lowercase names). Absent, it runs
+    on every platform - most observers (traffic, process) are cross-platform.
+
+    Args:
+        loaded (LoadedMonitor): The loaded plugin monitor.
+        platform (str): The platform being analysed.
+
+    Returns:
+        bool: True if the plugin has no platform restriction, or lists this one.
+    """
+    declared = getattr(loaded.monitor, "platforms", None)
+    if declared is None:
+        return True
+    try:
+        return platform in {str(p).lower() for p in declared}
+    except TypeError:
+        # A malformed 'platforms' attribute fails open to all-platforms: a
+        # plugin's own bug must not silently disable the user's observer.
+        return True
+
+
+def handler_for_platform(
+    platform: str, intent: str = "detonate", instance: str | None = None
+) -> MonitorHandler:
     """
     Assemble the monitor handler a sandbox runner of this OS should carry.
 
-    Shared detectors come first (they are the cheapest and most certain),
-    followed by the platform-specific detectors in declared order. The
-    handler reports the first finding, so order is priority.
+    The built-in detectors come first (cheapest and most certain) in the
+    stopping group, in declared order; the handler reports the first finding, so
+    order is priority. Then the user's own monitor plugins
+    (``~/.corebytes/monitors/<Name>/``) are loaded and, for each one the settings
+    leave enabled for this platform (and instance), added either to the stopping
+    group (it declared ``stop()``) or the annotating group (observe-only).
+
+    Settings resolution is per call, never cached: a user who edits settings or
+    drops in a new plugin between runs sees the change on the next detonation.
+    Any monitor the user disabled is simply left out (and reported as disabled by
+    the CLI/GUI, never silently). A plugin that fails to load is skipped
+    (fail closed); the built-ins always run.
 
     Args:
         platform (str): Lowercase platform name ("linux", "windows", ...).
         intent (str): The policy intent the signal rows are scoped for.
+        instance (str | None): The instance id of this run for per-instance
+            monitor selection, or None for a plain one-shot detonation (global
+            selection only).
 
     Returns:
         MonitorHandler: Aggregated handler for the platform.
@@ -142,4 +227,25 @@ def handler_for_platform(platform: str, intent: str = "detonate") -> MonitorHand
         KeyError: If the platform folder does not exist.
 
     """
-    return MonitorHandler(list(detectors_for_platform(platform, intent)))
+    # Built-in detectors are stopping monitors; they are user-toggleable by their
+    # class name so the user keeps full control of their instance, but default to
+    # enabled so a missing/empty settings file never weakens detection.
+    stopping: list[Monitor] = [
+        detector
+        for detector in detectors_for_platform(platform, intent)
+        if settings.monitor_enabled(type(detector).__name__, instance)
+    ]
+    annotating: list[Monitor] = []
+    for loaded in load_plugins():
+        if not _plugin_applies(loaded, platform):
+            continue
+        if not settings.monitor_enabled(loaded.name, instance):
+            continue
+        # Guard the plugin so its own bug cannot crash the detonation (the
+        # built-ins above run unwrapped - they are our trusted code).
+        guarded = _SafeMonitor(loaded.monitor)
+        if loaded.stops:
+            stopping.append(guarded)
+        else:
+            annotating.append(guarded)
+    return MonitorHandler(stopping, annotating)

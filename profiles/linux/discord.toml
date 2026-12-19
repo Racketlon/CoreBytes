@@ -1,0 +1,37 @@
+# CoreBytes app-box profile — Discord (Linux).
+#
+# A chat/voice client: it needs the network and the microphone (audio), but a
+# boxed Discord keeps its token and cache in the box home
+# (~/.corebytes/boxes/discord), not in the real ~/.config, so a compromised
+# update or a malicious link cannot read the rest of your account. No camera or
+# input-device access by default.
+
+schema_version = 1
+name = "discord"
+display_name = "Discord"
+binary = "discord"
+source = "official"
+
+[filesystem]
+read_only = ["/usr", "/etc/fonts", "/etc/ssl"]
+read_write = []
+
+[network]
+mode = "on"
+
+[devices]
+gpu = true
+audio = true
+input = false
+
+[dbus]
+names = ["org.freedesktop.Notifications"]
+
+[limits]
+memory_mb = 2048
+pids = 512
+cpu_percent = 100
+
+[display]
+prefer_wayland = true
+allow_x11 = false

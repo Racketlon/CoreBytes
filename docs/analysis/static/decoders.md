@@ -5,6 +5,63 @@ reverse the encoding layers between raw section bytes and readable
 shellcode/config strings. It is small by design: three concrete decoders
 built on one ABC, orchestrated by one analyzer.
 
+> **CoreBytes 2.0:** the `MathDecoder` and `FormatDecoder` are ported to the
+> native engine. `corebytes_engine.math_decode(data, threshold)` runs the
+> single-byte brute force and `format_decode(data)` the text-format detection;
+> `decode()` dispatches to them, keeping the pure-Python `_decode_python` as the
+> parity reference and the fail-closed fallback. The printable-ratio threshold
+> is passed from the Python config, never duplicated in Rust. The two paths
+> return the same `DecoderResult` on the parity corpus plus 600 random
+> XOR/base64/hex stress inputs (`tests/parity`); the base64 decoder is
+> configured to allow non-canonical trailing bits so it matches Python's lenient
+> `b64decode` byte-for-byte. Decoders return *facts* only — the caller still
+> judges the output (invariant 9). The format detection is ~3.3× faster.
+>
+> The math brute force uses a **histogram** shortcut: every transform is a
+> bijection on the byte space, so a key's printable ratio is a one-time
+> O(256)-per-key fold over the input's byte histogram, and the order-sensitive
+> letter-run pass runs only for the few keys that clear the ratio gate. This is
+> an exact-parity speedup (same selection) that makes a multi-megabyte section
+> cheap — sub-millisecond on high-entropy data, ~0.1 s/MiB on fully decodable
+> text — so the analyzer window (`DECODER_MAX_DECODE_BYTES`) is raised from 1 MiB
+> to 8 MiB. The pure-Python fallback stays O(keys·bytes), so it re-caps to the
+> old 1 MiB window (`DECODER_PY_MAX_DECODE_BYTES`); `UnicornDecoder` caps its
+> input to its 1 MiB emulated code region.
+>
+> **Engine-then-Python, per call.** Every ported analyser runs the engine and,
+> on *any* unexpected engine error, falls back to the Python reference for that
+> call (`rust_engine.run_with_engine_fallback`) — so a Rust bug degrades to
+> "slower", never to a missing or "clean" result (invariant 9). A genuine
+> parse-error verdict (e.g. `PEFormatError`, "not a valid ELF") is the analyser's
+> contract and propagates from both backends unchanged. `UnicornDecoder` stays
+> in Python (emulation).
+
+## The pipeline
+
+Every decoder runs on the *same* input bytes (truncated to the budget), each in
+its own `try`, and the complete `versions` dict — `None` per failure — is handed
+to the IoC extractor, which picks the richest decode. Nothing short-circuits: the
+pipeline never loses which decoder produced what.
+
+```mermaid
+flowchart TD
+  B["section bytes (capped at MAX_DECODE_BYTES)"] --> MD["MathDecoder<br/>XOR/ADD/SUB/ROL/ROR × 255 keys"]
+  B --> FD["FormatDecoder<br/>Base64 / hex / UTF-16-LE"]
+  B --> UG{"high_entropy OR yara_matched<br/>OR len >= 64 ?"}
+  UG -->|yes| UD["UnicornDecoder (CPU emulation — the arm condition)"]
+  UG -->|no| SK["unicorn_decoder = None"]
+  MD --> V["versions dict<br/>{math_decoder, format_decoder, unicorn_decoder}"]
+  FD --> V
+  UD --> V
+  SK --> V
+  V --> BEST["IOCExtractor.extract_best(versions)<br/>run extract() per version, keep the most IOCs"]
+```
+
+Unicorn arms only on that gate because emulation is the expensive decoder; the
+cheap decoders get first claim and the emulator wakes only when there is reason
+to expect a self-modifying stub. Decoders return *facts* — the caller still
+judges the output (invariant 9).
+
 ## The files
 
 | File | Class | Job |

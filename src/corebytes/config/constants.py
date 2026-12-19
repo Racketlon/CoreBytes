@@ -42,6 +42,17 @@ MIB = 1024 * 1024
 # consumers and never run there).
 RUNTIME_DIR = f"/run/user/{os.getuid()}" if hasattr(os, "getuid") else None
 
+# --- Privileged helper IPC (must stay in step with the Rust side) ---
+# The wire-protocol version the Python client speaks to the Rust helper. It
+# MUST equal corebytes_schema::helper::HELPER_PROTOCOL_VERSION; a mismatch is a
+# parse error and the client fails closed (invariant 9), never "run anyway".
+HELPER_PROTOCOL_VERSION = 1
+
+# The Unix socket the root helper (corebytes-helper --serve) listens on. A
+# fixed, structural OS path matching the systemd unit in packaging/linux/;
+# the helper's own DEFAULT_CGROUP_ROOT lives on the Rust side.
+HELPER_SOCKET_PATH = "/run/corebytes/helper.sock"
+
 # Where CoreBytes keeps everything that is neither a config file nor a
 # cache: per-app sandbox home folders (persistent home_mode) and the
 # honeypot seed folder. Everything CoreBytes owns lives under ~/.corebytes
@@ -52,6 +63,82 @@ APPS_DIR = Path(
     os.environ.get(
         "CORE_BYTES_APPS_DIR",
         Path.home() / ".corebytes" / "apps",
+    )
+)
+
+# Per-app-box persistent data (Phase 3). Each app box keeps its home and state
+# under ~/.corebytes/boxes/<profile>/ so a box's writes never touch the real
+# home folder. Overridable for tests. Separate from APPS_DIR (malware-analysis
+# sandbox homes) because an app box is an everyday, persistent environment.
+BOXES_DIR = Path(
+    os.environ.get(
+        "CORE_BYTES_BOXES_DIR",
+        Path.home() / ".corebytes" / "boxes",
+    )
+)
+
+# The app-box profile schema version the loader understands. Profiles are
+# untrusted data; a profile whose schema_version differs is rejected (fail
+# closed), never guessed at. Bumped only on an incompatible format change.
+PROFILE_SCHEMA_VERSION = 1
+
+# The hostname set inside every app box. A new UTS namespace (from
+# --unshare-all) still inherits the host's hostname, so bwrap is told an
+# explicit, neutral name. Without this the real host name leaks to anything
+# running in the box -- observed in the lab as the host's name showing up in
+# `uname`/`hostname` and in a C2 implant's check-in. Deliberately generic: it
+# names neither the host nor the box's purpose.
+BOX_HOSTNAME = "sandbox"
+
+# The delegated cgroup v2 base the helper manages app-box instances under. Must
+# equal the Rust helper's DEFAULT_CGROUP_ROOT and the systemd unit's
+# --cgroup-root; the launcher writes a box's bwrap pid into
+# <HELPER_CGROUP_ROOT>/<name>/cgroup.procs (which the helper delegated).
+HELPER_CGROUP_ROOT = "/sys/fs/cgroup/corebytes.slice"
+
+# Where app-box profiles are looked up, user profiles first. User profiles live
+# under ~/.corebytes/profiles/<os>/; the official ones ship with CoreBytes. The
+# official location is overridable (the installer copies them to a system path);
+# the fallback resolves the repo's profiles/ when running from a source tree.
+USER_PROFILES_DIR = Path(
+    os.environ.get(
+        "CORE_BYTES_USER_PROFILES_DIR",
+        Path.home() / ".corebytes" / "profiles",
+    )
+)
+OFFICIAL_PROFILES_DIR = Path(
+    os.environ.get(
+        "CORE_BYTES_PROFILES_DIR",
+        Path(__file__).resolve().parents[3] / "profiles",
+    )
+)
+
+# User settings (Phase 4). A single JSON file under ~/.corebytes holds the
+# user's overrides for the tunable values in configs.py (entropy level, Hybrid
+# Analysis timeout, which monitorings are on, ...). It is *user* configuration,
+# read at startup and never from a sample; only the curated allowlist in
+# config/settings.py may be overridden, and never a confinement knob. Overridable
+# for tests so a run never touches the real user's settings.
+SETTINGS_PATH = Path(
+    os.environ.get(
+        "CORE_BYTES_SETTINGS_PATH",
+        Path.home() / ".corebytes" / "settings.json",
+    )
+)
+
+# Extensible monitor plugins (Phase 4). A folder the user can drop their OWN
+# runtime Monitor plugins into: one subfolder per monitor,
+# ``~/.corebytes/monitors/<Name>/`` containing a Python module that defines a
+# ``monitoring.base.Monitor`` subclass. CoreBytes auto-loads each at analysis
+# start (see ``monitoring/plugins.py``). These are the user's own local code
+# (like a policy or profile they authored), run in-process - NOT downloaded data
+# and never a sample's bytes. Loading is fail-closed: a plugin that cannot import
+# or instantiate is skipped (the error is surfaced to the CLI/GUI), never
+# crashing analysis. Overridable for tests.
+MONITORS_DIR = Path(
+    os.environ.get(
+        "CORE_BYTES_MONITORS_DIR",
+        Path.home() / ".corebytes" / "monitors",
     )
 )
 
@@ -110,6 +197,17 @@ SANDBOX_LAUNCH_FAILURE_PATTERNS = (
     "setting up uid map failed",
     "New namespace failed",
 )
+
+# Exit codes that mean the SAMPLE itself never ran, even though the sandbox
+# backend started cleanly: 126 is "found but not executable / permission denied"
+# - the common case for a freshly downloaded sample that was never made
+# executable - and 127 is "command not found". A detonation that ends on one of
+# these produced NO behavioural evidence (the sample never executed), so it must
+# read as inconclusive, never clean (see sandbox.run, which appends the trusted
+# inconclusive marker the verdict layer reads). These are fixed POSIX shell/exec
+# conventions, so they live here next to the backend launch-failure patterns
+# rather than in the tunable config.
+SANDBOX_SAMPLE_NOEXEC_CODES = (126, 127)
 
 # The Sysmon event channel is a provider path, not a setting: the name
 # follows from how sysmon64.exe registers its manifest, exactly like the
@@ -242,6 +340,27 @@ TRACE_PREFIX = f"[{TRACE_TOOL}] "
 # characters.
 BOX_PREFIX = "corebytes_"
 BOX_NAME_MAX = 32
+
+# App boxes (Phase 3/4, Windows) get a distinct Sandboxie box-name prefix so a
+# persistent app box can never collide with a disposable detonation box of the
+# same underlying name. Same section-name charset rule as BOX_PREFIX above.
+APP_BOX_PREFIX = "corebytesapp_"
+
+# The in-box minimal-environment launcher (corebytes_box_launcher, Rust). A
+# detonation sample is not launched directly: Sandboxie rebuilds a *directly*
+# launched process's environment from the registry (HKLM/HKCU\Environment), so a
+# sample launched directly still reads the analyst's registry PATH/OneDrive/etc.
+# (an identity residual). Instead CoreBytes launches this tiny binary as the box
+# target; Sandboxie rebuilds *its* environment (which it discards) and the
+# launcher re-execs the real sample with only the explicit, identity-free env
+# CoreBytes passes it on the command line - the Windows twin of bwrap's
+# --clearenv + --setenv. The launcher must run from a ReadFilePath'd, non-closed
+# folder, so it is copied beside the sample (whose parent the detonate box
+# re-opens read-only) for each run and removed afterwards. The file ships inside
+# the package under sandbox/windows/bin/ (built from rust/corebytes_box_launcher,
+# never committed); _BOX_LAUNCHER_DIR names that packaged location.
+WINDOWS_BOX_LAUNCHER_NAME = "cb_box_launcher.exe"
+_BOX_LAUNCHER_DIR = "bin"
 
 # Private dispatch variable for the detached worker, used only by the
 # frozen POSIX build: _spawn_background starts a second copy of corebytes

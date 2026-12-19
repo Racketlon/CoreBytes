@@ -1,0 +1,6 @@
+# The CoreBytes engine and schema crates build on stable Rust (CLAUDE.md §4).
+# A later phase adds the eBPF crate, which needs nightly and pins its own
+# toolchain file; it does not change this one.
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy"]

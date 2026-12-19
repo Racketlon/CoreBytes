@@ -1,0 +1,183 @@
+name: CI
+
+# Phase 0 groundwork (TODO.md): the refactor branch builds and tests itself.
+# Linux runs the full gated suite + formatters + the Rust checks; Windows only
+# proves the native engine builds and imports (the .pyd path), which is the
+# fragile cross-platform piece. No sample is ever run here - CI builds and
+# tests, nothing detonates.
+
+on:
+  push:
+    branches: [master, "refactor/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-linux:
+    name: Python suite + formatters (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+
+      - name: Install the Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      # bubblewrap gives the sandbox tests a real backend (they skipif it is
+      # missing); the Qt libraries let PySide6 import under the offscreen
+      # platform the GUI tests select.
+      - name: System libraries for sandbox + GUI tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bubblewrap libegl1 libgl1 libxkbcommon0 libdbus-1-3 \
+            libfontconfig1 libglib2.0-0
+
+      - name: Sync Python dependencies
+        run: uv sync --extra cli --extra analysis --extra gui
+
+      # Build the native engine and install it into the venv so the engine
+      # loader tests exercise the real module instead of skipping. --no-sync
+      # everywhere after this keeps uv from pruning the engine (it is not a
+      # locked dependency).
+      - name: Build + install the native engine
+        run: |
+          uv pip install maturin
+          ( cd rust/corebytes_engine \
+              && "$GITHUB_WORKSPACE/.venv/bin/maturin" build --release \
+                 --out "$GITHUB_WORKSPACE/rust/target/wheels" )
+          uv pip install --reinstall-package corebytes_engine \
+            "$(ls -t rust/target/wheels/corebytes_engine-*.whl | head -1)"
+
+      - name: Run the gated test suite (no network)
+        run: |
+          uv run --no-sync pytest \
+            tests/sandbox tests/cli tests/core tests/security tests/gui \
+            tests/daemon tests/appbox tests/config \
+            tests/analysis/test_rust_engine.py \
+            -m "not network" -q
+
+      # Python-vs-Rust parity. Cases skip until an analyser is ported, so this
+      # is green today and becomes a hard gate as each port lands.
+      - name: Run the parity harness
+        run: uv run --no-sync pytest tests/parity -q
+
+      - name: Check formatting (black)
+        run: uv run --no-sync black --check src tests scripts benchmarks
+
+      - name: Lint unused imports/names (ruff)
+        run: |
+          uv pip install ruff
+          uv run --no-sync ruff check src tests scripts benchmarks \
+            --select F401,F811,F841
+
+  rust:
+    name: Rust checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      # pyo3 (extension-module) needs a Python interpreter available at build
+      # time to resolve its config; the runner's system python3 is enough.
+      - name: Ensure a Python interpreter is present
+        run: python3 --version
+
+      - name: cargo fmt
+        working-directory: rust
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        working-directory: rust
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: cargo test
+        working-directory: rust
+        run: cargo test
+
+  fuzz:
+    name: Fuzz parsers (short)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # cargo-fuzz needs the nightly libFuzzer sanitizer; the fuzz crate is a
+      # standalone package (own [workspace]) so this never touches the main build.
+      - name: Install the nightly Rust toolchain
+        uses: dtolnay/rust-toolchain@nightly
+
+      # pyo3 (extension-module) needs a Python interpreter at build time.
+      - name: Ensure a Python interpreter is present
+        run: python3 --version
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
+
+      # A crash is a security bug (CLAUDE.md §5), so a find fails the build.
+      # Each parser target runs briefly from its synthetic seed corpus - a
+      # smoke-level guard per push, not an exhaustive campaign; a longer run
+      # belongs in a scheduled job.
+      - name: Fuzz each parser target briefly
+        working-directory: rust/corebytes_engine
+        run: |
+          for t in elf pe decoders; do
+            echo "::group::fuzz $t"
+            # First dir is the writable corpus (gitignored, must pre-exist); the
+            # seeds dir is read-only input, so the curated synthetic seeds are
+            # never mutated.
+            mkdir -p "fuzz/corpus/$t"
+            cargo +nightly fuzz run "$t" "fuzz/corpus/$t" "fuzz/seeds/$t" \
+              -- -max_total_time=30 -timeout=10
+            echo "::endgroup::"
+          done
+
+      # The privileged helper's IPC parser is fuzzed too (invariant 11, §5): a
+      # crash in the code that reads bytes off the root socket is a security bug.
+      - name: Fuzz the helper IPC parser briefly
+        working-directory: rust/corebytes_helper
+        run: |
+          echo "::group::fuzz request"
+          mkdir -p fuzz/corpus/request
+          cargo +nightly fuzz run request fuzz/corpus/request fuzz/seeds/request \
+            -- -max_total_time=30 -timeout=10
+          echo "::endgroup::"
+
+  engine-windows:
+    name: Native engine build + import (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+
+      # Windows runners ship the MSVC toolchain, so the engine builds abi3
+      # against CPython's own ABI with no extra linker setup.
+      - name: Install the Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build + install + import the native engine
+        shell: pwsh
+        run: |
+          uv venv
+          uv pip install maturin
+          Push-Location rust/corebytes_engine
+          & "$env:GITHUB_WORKSPACE\.venv\Scripts\maturin.exe" build --release --out "$env:GITHUB_WORKSPACE\rust\target\wheels"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          $wheel = Get-ChildItem rust/target/wheels/corebytes_engine-*.whl | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          uv pip install --reinstall-package corebytes_engine $wheel.FullName
+          uv run --no-sync python -c "import corebytes_engine as e; print(e.info()); assert e.schema_version() == 1"

@@ -18,6 +18,23 @@ run_osint → engine.osint(path)
         └─ panel text — the panel the pipeline prints before the static stage
 ```
 
+```mermaid
+flowchart TD
+  F["file"] --> NET{"internet?"}
+  NET -->|no| NI["['No Internet'] → re-checked next run, never cached"]
+  NET -->|yes| MD5["MD5(file) → GET /files/&lt;md5&gt; (lookup only, never upload)"]
+  MD5 --> R{"response"}
+  R -->|"malicious > 0 or suspicious > 0"| MAL["[label, category] → verdict flips → stop"]
+  R -->|"stats all 0"| CLEAN["['Clean']"]
+  R -->|NotFoundError| UNK["['Unknown or Unseen'] → re-checked next run"]
+```
+
+A VirusTotal hit **does move the verdict**: both the known-malicious and the
+suspicious buckets are read as scanner facts by `cli/verdict.py` (unlike raw
+static suspicion, which never convicts alone). The volatile answers — `No
+Internet` and `Unknown or Unseen` — deliberately claim no cache stage, so they
+are re-checked rather than frozen.
+
 ## Why MD5-first matters here
 
 VirusTotal's indexed size by *hash* is far larger than by *upload* (samples

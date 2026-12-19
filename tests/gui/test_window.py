@@ -139,9 +139,12 @@ def test_worker_result_is_delivered_and_released(app, monkeypatch):
     window.run_worker(
         lambda: 42, on_finished=seen.append, label="test", log_to_output=False
     )
+    # Wait for both the result AND the worker's release from active_workers: the
+    # release runs on the thread's finished signal, which can fire just after
+    # on_finished delivers the result, so breaking on `seen` alone races.
     for _ in range(100):
         app.processEvents()
-        if seen:
+        if seen and not window.active_workers:
             break
         time.sleep(0.01)
     assert seen == [42]

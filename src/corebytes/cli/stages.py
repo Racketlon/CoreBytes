@@ -30,6 +30,7 @@ from corebytes.cli.verdict import (
     osint_statement,
 )
 from corebytes.config.configs import (
+    AI_DISCLAIMER,
     SANDBOX_BACKGROUND_LOG_NAME,
     SANDBOX_RUN_LOG_NAME,
 )
@@ -431,6 +432,40 @@ def run_dynamic_analysis(path: Path):
     return result
 
 
+def _ai_unavailable_notice(exc: Exception, add_disclaimer: bool) -> str:
+    """
+    Build the fallback text shown when the local AI model cannot be reached.
+
+    The AI is an explainer, not a decider: when it is unavailable the analysis
+    still finishes and the authoritative, rule-computed verdict is still shown.
+    This notice makes the absence explicit so the user is never left thinking the
+    plain-language summary was skipped silently.
+
+    Args:
+        exc (Exception): The error raised while consulting the model (used only
+            for a short, bounded reason; never trusted as content).
+        add_disclaimer (bool): Append the CoreBytes disclaimer, for the callers
+            (the pre-run overview) that do not pass a required verdict through
+            ``apply_required_verdict`` (which would add it otherwise).
+
+    Returns:
+        str: A short Markdown notice.
+
+    """
+    # Keep the reason short and on one line so it cannot blow up the panel; the
+    # exception text is diagnostic only, never parsed or trusted.
+    reason = " ".join(str(exc).split())[:160] or exc.__class__.__name__
+    notice = (
+        "**AI explanation unavailable.** The local model (Ollama) could not be "
+        "reached, so this assessment is shown without the plain-language "
+        "summary. CoreBytes' own rules still produced the verdict below - the AI "
+        f"never decides it.\n\n_Reason: {reason}_"
+    )
+    if add_disclaimer:
+        notice = f"{notice}\n\n{AI_DISCLAIMER}"
+    return notice
+
+
 def run_ai_assessment(
     verbose: bool = False,
     brief: str | None = None,
@@ -462,12 +497,22 @@ def run_ai_assessment(
 
     """
     payload = collected_data if verbose else (brief or collected_data)
-    with Status("[bold blue]Consulting AI...", spinner="dots"):
-        response = ai.chat(payload, verbose=verbose)
-
-    content = response["message"]["content"]
-    if not verbose:
-        content = short_verdict(content, with_disclaimer=with_disclaimer)
+    try:
+        with Status("[bold blue]Consulting AI...", spinner="dots"):
+            response = ai.chat(payload, verbose=verbose)
+        content = response["message"]["content"]
+        if not verbose:
+            content = short_verdict(content, with_disclaimer=with_disclaimer)
+    except Exception as exc:  # noqa: BLE001 - the AI explains, it never gates
+        # The AI only phrases a verdict the rules already decided (invariant 4);
+        # it must never be able to abort the analysis. If the local model is
+        # unreachable (Ollama not running or no model pulled) or errors, the run
+        # MUST still complete - the sandbox detonation and the authoritative
+        # verdict do not depend on it. Degrade to a plain notice; the required
+        # verdict and the findings below still reach the user. A broad except is
+        # deliberate here: no failure of a non-deciding explainer may cost the
+        # user their security analysis (fail safe for the analysis, invariant 8).
+        content = _ai_unavailable_notice(exc, with_disclaimer and not required)
     # The scanner verdict is authoritative in every mode, including --long-ai.
     if required:
         content = apply_required_verdict(

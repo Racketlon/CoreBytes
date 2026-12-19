@@ -69,6 +69,18 @@ ollama pull gemma3:1b      # the model CoreBytes asks for
 No Ollama running? The pipeline still works - only the AI panels tell you
 so and the user-visible verdicts stay correct.
 
+**upx (optional) - unpacking packed executables.** If `upx` is installed,
+CoreBytes unpacks UPX-packed PE/ELF files inside a bubblewrap box before static
+analysis, so the scanners read the real payload instead of a compressed blob.
+Without it that step fails closed and the packed bytes are analysed as-is, so
+upx only ever adds detail - it never relaxes a verdict. The installer offers it
+as a selectable component; to add it by hand:
+
+```bash
+sudo apt install upx-ucl     # Debian/Ubuntu/Kali (the package is upx-ucl)
+sudo pacman -S upx           # Arch/CachyOS   (dnf / zypper / apk: upx)
+```
+
 ## 5. Internet reputation APIs (optional)
 
 The OSINT stage asks VirusTotal for the file hash and the dynamic tests ask
@@ -107,3 +119,29 @@ uv run corebytes --help
 ```
 
 (or `corebytes --help` after `source .venv/bin/activate`).
+
+## 7. The native engine (CoreBytes 2.0, optional)
+
+The static analysers run in a compiled Rust engine (`corebytes_engine`) for
+speed, with the pure-Python implementation as an automatic fallback: if the
+engine is absent, or any single call into it fails, CoreBytes uses the Python
+path for that step — same result, slower. Confirm which is active with
+`corebytes --engine-info`.
+
+Installed builds (any installer archive / `CoreBytes.msi`) bundle the engine, so
+it is always present there. In a **source checkout** the engine needs a Rust
+toolchain and is built out-of-band, so it is *not* a uv-managed package — a plain
+`uv sync` / `uv run` prunes it from `.venv`, and `--engine-info` then reports the
+Python fallback. Build it (needs [rustup](https://rustup.rs) + `maturin`):
+
+```bash
+uv pip install maturin
+cd rust/corebytes_engine && maturin develop --release   # installs into the active venv
+```
+
+`maturin develop` installs into the **active** virtualenv. If you work in a
+global `~/.venv`, build there — but do not run `uv sync` against it (it prunes
+anything outside the project's deps, which is what strips `maturin`); for the
+full installer build from a non-project venv, use
+`COREBYTES_SKIP_SYNC=1 ./installers/build_corebytes.sh`. See the README's *The
+native engine* section for details.

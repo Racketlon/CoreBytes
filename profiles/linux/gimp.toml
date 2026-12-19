@@ -1,0 +1,38 @@
+# CoreBytes app-box profile — GIMP image editor (Linux).
+#
+# An offline image editor: no network by default (it does not need one, and a
+# malicious plugin or a crafted image file should have no way out). Images to
+# edit are bound in per install (the GUI/CLI asks for the folder), never
+# hard-coded here, so the editor only ever sees the box home plus what you grant.
+
+schema_version = 1
+name = "gimp"
+display_name = "GIMP"
+binary = "gimp"
+source = "official"
+
+[filesystem]
+read_only = ["/usr", "/etc/fonts"]
+read_write = []
+
+[network]
+# Off: an image editor has no reason to reach the network; keeping it off
+# contains a malicious plugin or a crafted file (same stance as Obsidian).
+mode = "off"
+
+[devices]
+gpu = true
+audio = false
+input = false
+
+[dbus]
+names = ["org.freedesktop.Notifications"]
+
+[limits]
+memory_mb = 4096
+pids = 512
+cpu_percent = 100
+
+[display]
+prefer_wayland = true
+allow_x11 = false

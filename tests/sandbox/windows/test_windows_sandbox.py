@@ -85,6 +85,11 @@ def wiring(monkeypatch, tmp_path):
     """
     Faked box plumbing: Popen, box calls and reinstallations.
     """
+    # The detonate settle polls a multi-second grace so a laggy phone-home
+    # event is not missed (see TestSettleGraceCatchesLaggyPhoneHome). The
+    # run-loop tests do not exercise that lag, so shrink the grace to keep the
+    # fake-tail clean-exit runs from each sleeping it out for real seconds.
+    monkeypatch.setattr(sandbox_module, "SYSMON_SETTLE_GRACE_SECONDS", 0.02)
     monkeypatch.setattr(
         sandbox_module.box,
         "find_start_exe",
@@ -97,6 +102,14 @@ def wiring(monkeypatch, tmp_path):
         "SANDBOXIE_COPY_ROOT_CANDIDATES",
         (tmp_path / "Sandbox",),
     )
+    # The run stages the box launcher beside the sample (copyfile from the
+    # packaged bin/). That binary is a Windows build artifact absent from a
+    # Linux test tree, so point the source at a dummy file in a subdir (not the
+    # sample's own folder, or copyfile would hit its own staged destination).
+    launcher_src = tmp_path / "pkgbin" / "cb_box_launcher.exe"
+    launcher_src.parent.mkdir()
+    launcher_src.write_bytes(b"MZ")
+    monkeypatch.setattr(sandbox_module, "box_launcher_source", lambda: launcher_src)
     calls: dict[str, list[str]] = {"terminate": [], "delete": [], "pids": []}
     monkeypatch.setattr(
         sandbox_module.box,
@@ -384,3 +397,84 @@ class TestRunLoop:
         )
         assert result.exit_code == 0
         assert result.stopped is False
+
+
+class LaggyTail:
+    """
+    A tail whose evidence surfaces only after several empty polls.
+
+    Models the Windows DNS client flushing a query event (Sysmon event 22)
+    to the channel a beat after the call: the stream is quiet for a while,
+    then the phone-home line appears.
+    """
+
+    def __init__(self, line: str, empty_polls: int):
+        self.poll_seconds = 0.0
+        self._line = line
+        self._empty_polls = empty_polls
+        self._polls = 0
+        self.stopped = False
+
+    def start(self):
+        return 0
+
+    def poll_lines(self):
+        self._polls += 1
+        if self._polls <= self._empty_polls:
+            return []
+        if self._line is None:
+            return []
+        out, self._line = [self._line], None
+        return out
+
+    def stop(self):
+        self.stopped = True
+
+
+class TestSettleGraceCatchesLaggyPhoneHome:
+    """
+    A detonate settle must wait the full grace, not bail on a quiet stream:
+    a phone-home's Sysmon DNS event can arrive after several silent polls.
+    """
+
+    _DNS = (
+        'sysmon_dns_query(image="C:\\\\Temp\\\\s.exe", '
+        'query_name="sync.corebytes-lab.internal", query_status="9701")'
+    )
+
+    def test_full_grace_catches_an_event_after_quiet_polls(self):
+        # The event surfaces only on the 4th poll - past the two-empty-round
+        # mark the old quiet-bail stopped at. The detonate grace keeps polling
+        # and catches it.
+        monitor = FakeMonitor(
+            "tried to resolve a remote host name (phone-home attempt)",
+            trigger="sysmon_dns_query(",
+        )
+        sandbox = WindowsSandbox(monitor=monitor)
+        tail = LaggyTail(self._DNS, empty_polls=3)
+        reason = sandbox._settle_trace(
+            tail,
+            [],
+            None,
+            grace=sandbox_module.SYSMON_SETTLE_GRACE_SECONDS,
+        )
+        assert reason == "tried to resolve a remote host name (phone-home attempt)"
+
+    def test_quick_grace_bails_on_quiet_and_would_miss_it(self):
+        # The short, non-detonate grace keeps the quiet-bail: it stops after
+        # two empty rounds, before the laggy event (4th poll) ever arrives -
+        # the exact behaviour a detonation must NOT have. This pins why the
+        # detonate path uses the full grace.
+        monitor = FakeMonitor(
+            "tried to resolve a remote host name (phone-home attempt)",
+            trigger="sysmon_dns_query(",
+        )
+        sandbox = WindowsSandbox(monitor=monitor)
+        tail = LaggyTail(self._DNS, empty_polls=3)
+        reason = sandbox._settle_trace(
+            tail,
+            [],
+            None,
+            grace=sandbox_module.SYSMON_SETTLE_QUICK_SECONDS,
+        )
+        assert reason is None

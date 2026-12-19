@@ -1,0 +1,44 @@
+# Fuzz targets for the hostile-byte parsers (CLAUDE.md §5: every Rust parser
+# gets a cargo-fuzz target; a crash is a security bug). This is a standalone
+# package with its own `[workspace]` table so the main workspace's
+# `cargo build` / `clippy` / `test` never try to compile the fuzz binaries,
+# which need the nightly libFuzzer sanitizer. Build/run with:
+#   cargo +nightly fuzz run elf
+[package]
+name = "corebytes_engine-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.corebytes_engine]
+path = ".."
+
+[[bin]]
+name = "elf"
+path = "fuzz_targets/elf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pe"
+path = "fuzz_targets/pe.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decoders"
+path = "fuzz_targets/decoders.rs"
+test = false
+doc = false
+bench = false
+
+# Detach from the parent workspace (see the header comment).
+[workspace]

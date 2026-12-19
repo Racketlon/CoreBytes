@@ -114,5 +114,37 @@ else
   fi
 fi
 
+# ---------------------------------------------------------------------------
+# upx (optional): lets CoreBytes unpack UPX-packed executables inside a
+# bubblewrap box before static analysis, so the scanners see the real payload
+# instead of a compressed blob. Without it that step fails closed and the
+# packed bytes are analysed as-is. Debian/Ubuntu ship it as 'upx-ucl'; most
+# other distros as 'upx'.
+# ---------------------------------------------------------------------------
+if command -v upx >/dev/null 2>&1; then
+  echo "upx already installed."
+else
+  echo
+  read -r -p "Install upx to unpack UPX-packed samples before analysis? (y/N): " answer
+  if [[ "${answer}" =~ ^[Yy]$ ]]; then
+    if command -v apt-get >/dev/null 2>&1; then
+      sudo apt-get update -qq && sudo apt-get install -y upx-ucl
+    elif command -v pacman >/dev/null 2>&1; then
+      sudo pacman -Sy --noconfirm upx
+    elif command -v dnf >/dev/null 2>&1; then
+      sudo dnf install -y upx
+    elif command -v zypper >/dev/null 2>&1; then
+      sudo zypper install -y upx
+    elif command -v apk >/dev/null 2>&1; then
+      sudo apk add upx
+    else
+      echo "Could not detect a package manager. Install upx manually"
+      echo "  (Debian/Ubuntu: upx-ucl; Arch/Fedora/openSUSE/Alpine: upx)."
+    fi
+  else
+    echo "Skipping upx; UPX-packed samples will be analysed without unpacking."
+  fi
+fi
+
 echo
 exec "${LIB_DIR}/corebytes" --setup

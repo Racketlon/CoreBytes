@@ -16,6 +16,11 @@ Supported formats:
 import base64
 import re
 
+from corebytes.analysis.rust_engine import (
+    RustEngineUnavailable,
+    load_engine,
+    run_with_engine_fallback,
+)
 from corebytes.analysis.static.decoders.base_decoder import BaseDecoder
 from corebytes.analysis.static.decoders.decoder_result import DecoderResult
 
@@ -31,6 +36,12 @@ class FormatDecoder(BaseDecoder):
 
     def __init__(self) -> None:
         self.name = "format_decoder"
+        # Native engine (Rust) when available; the pure-Python detector is the
+        # parity reference and the fail-closed fallback (CLAUDE.md §3.2, inv. 8).
+        try:
+            self._engine = load_engine()
+        except RustEngineUnavailable:
+            self._engine = None
 
     def _is_base64(self, data: bytes) -> bool:
         """
@@ -107,6 +118,64 @@ class FormatDecoder(BaseDecoder):
     def decode(self, shellcode: bytes) -> DecoderResult:
         """
         Decode text-encoded shellcode back to raw bytes.
+
+        Dispatches to the native engine when available, else to the pure-Python
+        reference; both return the same ``DecoderResult`` on the parity corpus
+        (§3.2).
+
+        Args:
+            shellcode (bytes): The encoded shellcode bytes
+
+        Returns:
+            DecoderResult: Result with decoded_data on success, or
+                error_message describing which format was not found
+
+        """
+        if self._engine is not None:
+            # On any engine error, fall back to the Python reference so detection
+            # still happens (no contract exception — both return a result).
+            return run_with_engine_fallback(
+                lambda: self._decode_rust(shellcode),
+                lambda: self._decode_python(shellcode),
+                context="format_decode",
+            )
+        return self._decode_python(shellcode)
+
+    def _decode_rust(self, shellcode: bytes) -> DecoderResult:
+        """
+        Detect and reverse a text encoding with the native engine.
+
+        The engine returns the detected ``encoder_type`` and decoded bytes (or
+        ``None``); this wrapper formats them into the same ``DecoderResult`` the
+        Python reference produces.
+
+        Args:
+            shellcode (bytes): The encoded shellcode bytes.
+
+        Returns:
+            DecoderResult: The decode, or a failure with "No known format
+                detected".
+
+        """
+        hit = self._engine.format_decode(shellcode)
+        if hit is None:
+            return DecoderResult(
+                success=False,
+                decoded_data=None,
+                decoder_name=self.name,
+                metadata={},
+                error_message="No known format detected",
+            )
+        return DecoderResult(
+            success=True,
+            decoded_data=hit["decoded"],
+            decoder_name=self.name,
+            metadata={"encoder_type": hit["encoder_type"]},
+        )
+
+    def _decode_python(self, shellcode: bytes) -> DecoderResult:
+        """
+        Detect and reverse a text encoding in pure Python (the parity reference).
 
         Tries each format in order (Hex -> Base64 -> Unicode).
         Hex is tried before Base64 because every hex string is also a valid

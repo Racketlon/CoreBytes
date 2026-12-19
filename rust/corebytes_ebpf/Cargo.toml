@@ -1,0 +1,52 @@
+# CoreBytes eBPF tracer -- a self-contained nightly workspace.
+#
+# This is the Phase 4 "kernel-level tracer" for Linux (CLAUDE.md §3.2, TODO.md).
+# It is deliberately NOT a member of rust/Cargo.toml's stable workspace: the
+# kernel-side crate compiles to the `bpfel-unknown-none` target with bpf-linker
+# and needs nightly + rust-src, which the engine/schema/helper must never pull
+# in. See ../Cargo.toml `exclude`.
+#
+# Three crates, the standard aya split:
+#   corebytes-ebpf-common  no_std fact types shared kernel<->userspace
+#   corebytes-ebpf-ebpf    the BPF programs that run in the kernel
+#   corebytes-ebpf         the userspace loader/reader (built by default)
+#
+# Like every other Rust crate here it returns FACTS only: event lines on stdout
+# for the Python monitoring layer to scan. It computes no verdict and sets no
+# trusted marker on its own initiative (invariant 9).
+[workspace]
+resolver = "2"
+members = [
+    "corebytes-ebpf",
+    "corebytes-ebpf-common",
+    "corebytes-ebpf-ebpf",
+]
+# `cargo build` here builds the userspace loader (which, via its build.rs, builds
+# the kernel crate for the BPF target). The kernel crate is left out of the
+# default set so a plain host-target build never tries to compile it directly.
+default-members = ["corebytes-ebpf", "corebytes-ebpf-common"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+
+[workspace.dependencies]
+aya = { version = "0.13.1", default-features = false }
+aya-build = { version = "0.1.2", default-features = false }
+aya-ebpf = { version = "0.1.1", default-features = false }
+corebytes-ebpf-common = { path = "corebytes-ebpf-common" }
+anyhow = { version = "1.0", default-features = false, features = ["std"] }
+tokio = { version = "1.41", default-features = false, features = [
+    "macros",
+    "rt",
+    "signal",
+    # AsyncFd (tokio::io::unix) is gated behind the net feature; the reader
+    # wraps the ring buffer's fd in it to block in the runtime.
+    "net",
+] }
+
+# Optimised, debuggable BPF object (the kernel verifier likes one codegen unit).
+[profile.release.package.corebytes-ebpf-ebpf]
+debug = 2
+codegen-units = 1

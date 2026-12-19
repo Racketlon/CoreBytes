@@ -108,3 +108,61 @@ else the intent default; the engine's `--show-policy` panel and the
 policy editor (`--policy`) read exactly the resolved sheet
 (`describe()` returns the human view). Integrity is maintained by
 round-trip rules: whatever the editor saves, `load_policy` parses back.
+
+The resolution path is where **invariant 8 (fail closed)** lives: a
+companion TOML only takes effect when a `.trusted` marker proves a human
+approved *these exact bytes* (the marker stores the file's SHA256). A
+companion with no matching marker — the way a sample would try to smuggle
+in a softer sheet by sharing a name — is clamped field-by-field back to
+the hard detonate sheet, not rejected. Either way the sample's own folder
+is re-granted read-only last, because something has to be executable.
+
+```mermaid
+flowchart TD
+  F["resolve_policy(file_path)"] --> C{"companion_policy_path:<br/>&lt;stem&gt;.toml exists?"}
+  C -->|no| D["detonate_policy(file)<br/>hard default, no network,<br/>tmpfs home, trace on"]
+  C -->|yes| L["load_policy(companion)<br/>reject unknown keys"]
+  L --> T{"is_policy_trusted?<br/>&lt;stem&gt;.trusted marker<br/>binds this file's sha256"}
+  T -->|"no marker / hash mismatch /<br/>legacy marker without hash"| CLAMP["CLAMP every field to detonate:<br/>intent=detonate, network=none,<br/>fs_read/fs_write=[], home=tmpfs,<br/>gui/audio/dbus off, seccomp=denylist,<br/>trace=on, caps = POLICY_DETONATE_*"]
+  T -->|"marker matches bytes"| KEEP["keep the companion's granted sheet"]
+  D --> G
+  CLAMP --> G
+  KEEP --> G{"intent == detonate?"}
+  G -->|yes| SELF["append the sample file itself to fs_read<br/>(only the file, never its parent — finding #23)"]
+  G -->|no| R["resolved Policy"]
+  SELF --> R
+```
+
+The `Policy` dataclass the resolver returns — one flat permission sheet,
+grouped by what each field governs:
+
+```mermaid
+flowchart LR
+  subgraph identity["identity / class"]
+    N["name"]
+    I["intent: detonate / app / browser"]
+  end
+  subgraph reach["reach"]
+    NET["network: none / host"]
+    FR["fs_read[]"]
+    FW["fs_write[]"]
+    HM["home_mode: tmpfs / persistent"]
+  end
+  subgraph session["session plumbing"]
+    GU["gui"]
+    AU["audio"]
+    DB["dbus"]
+    DT["dbus_talk[]"]
+  end
+  subgraph kernel["kernel fences"]
+    SC["seccomp: off / denylist / allowlist"]
+    TR["trace (strace watcher)"]
+    UN["no_new_userns"]
+  end
+  subgraph caps["resource caps"]
+    ME["memory_mb"]
+    PI["pids_max"]
+    CP["cpu_percent"]
+    TO["timeout"]
+  end
+```

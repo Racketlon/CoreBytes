@@ -95,51 +95,93 @@ add_path "${HOME}/.zshrc"
 add_path "${HOME}/.profile"
 export PATH="${BIN_DIR}:${PATH}"
 
-# bubblewrap is the actual confinement backend; strace alone cannot sandbox.
+# --- dependency components -------------------------------------------------
+# bubblewrap and strace are REQUIRED: without them CoreBytes cannot confine or
+# trace a sample, so they install unconditionally (and warn hard, never continue
+# silently without the sandbox backend). ollama and upx are OPTIONAL and the
+# user selects them. A non-interactive install sets COREBYTES_COMPONENTS to
+# "all", "none" or a comma list (e.g. "ollama,upx").
+
+# Install one package by its per-distro name, trying whichever manager exists.
+# Args: human label, then the apt / pacman / dnf / zypper / apk package names.
+pkg_install() {
+  local label="$1" apt_pkg="$2" pac_pkg="$3" dnf_pkg="$4" zyp_pkg="$5" apk_pkg="$6"
+  if command -v apt-get >/dev/null 2>&1; then
+    sudo apt-get update -qq && sudo apt-get install -y "${apt_pkg}"
+  elif command -v pacman >/dev/null 2>&1; then
+    sudo pacman -Sy --noconfirm "${pac_pkg}"
+  elif command -v dnf >/dev/null 2>&1; then
+    sudo dnf install -y "${dnf_pkg}"
+  elif command -v zypper >/dev/null 2>&1; then
+    sudo zypper install -y "${zyp_pkg}"
+  elif command -v apk >/dev/null 2>&1; then
+    sudo apk add "${apk_pkg}"
+  else
+    echo "Install ${label} manually (apt/pacman/dnf/zypper/apk)."
+    return 1
+  fi
+}
+
+echo
+echo "CoreBytes components:"
+echo "  [required] bubblewrap - run every untrusted sample inside the real sandbox"
+echo "  [required] strace     - record the syscalls a detonated sample makes"
+echo "  [optional] ollama     - local AI that explains findings in plain words (~1 GB)"
+echo "  [optional] upx        - unpack UPX-packed executables before static analysis"
+
+# Which optional components to install. Interactive default is the recommended
+# set; the user may decline or type a comma list. This is provisioning only, so
+# a choice here weakens no confinement boundary (invariant 2 concerns detonation,
+# not dependency install).
+WANT="${COREBYTES_COMPONENTS:-}"
+if [ -z "${WANT}" ]; then
+  read -r -p "Install the optional components? [ollama,upx] (Y/n, or a comma list): " ans
+  case "${ans}" in
+    ""|[Yy]*) WANT="ollama,upx" ;;
+    [Nn]*)    WANT="" ;;
+    *)        WANT="${ans}" ;;
+  esac
+fi
+case "${WANT}" in all) WANT="ollama,upx" ;; none) WANT="" ;; esac
+want() { case ",${WANT}," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
+
+# Required: bubblewrap (confinement) and strace (tracing).
 if command -v bwrap >/dev/null 2>&1; then
   echo "bubblewrap already installed."
-elif command -v apt-get >/dev/null 2>&1; then
-  sudo apt-get update -qq && sudo apt-get install -y bubblewrap
-elif command -v pacman >/dev/null 2>&1; then
-  sudo pacman -Sy --noconfirm bubblewrap
-elif command -v dnf >/dev/null 2>&1; then
-  sudo dnf install -y bubblewrap
-elif command -v zypper >/dev/null 2>&1; then
-  sudo zypper install -y bubblewrap
-elif command -v apk >/dev/null 2>&1; then
-  sudo apk add bubblewrap
 else
-  echo "Install bubblewrap manually (apt/pacman/dnf/zypper/apk): the sandbox needs it."
+  pkg_install "bubblewrap" bubblewrap bubblewrap bubblewrap bubblewrap bubblewrap \
+    || echo "WARNING: bubblewrap is missing - CoreBytes cannot sandbox until it is installed."
 fi
-
-# The sandbox monitor needs strace; both interfaces use it for detonations.
 if command -v strace >/dev/null 2>&1; then
   echo "strace already installed."
-elif command -v apt-get >/dev/null 2>&1; then
-  sudo apt-get update -qq && sudo apt-get install -y strace
-elif command -v pacman >/dev/null 2>&1; then
-  sudo pacman -Sy --noconfirm strace
-elif command -v dnf >/dev/null 2>&1; then
-  sudo dnf install -y strace
-elif command -v zypper >/dev/null 2>&1; then
-  sudo zypper install -y strace
-elif command -v apk >/dev/null 2>&1; then
-  sudo apk add strace
 else
-  echo "Install strace manually (apt/pacman/dnf/zypper/apk): sandbox tracing needs it."
+  pkg_install "strace" strace strace strace strace strace \
+    || echo "WARNING: strace is missing - detonation tracing will be degraded."
 fi
 
-# Ollama is optional; both the CLI verdicts and the GUI Investigation use it.
-if command -v ollama >/dev/null 2>&1; then
-  echo "Ollama already installed."
-else
-  read -r -p "Install Ollama for local AI verdicts? (y/N): " answer
-  if [[ "${answer}" =~ ^[Yy]$ ]]; then
+# Optional: upx. The packer unpacker runs 'upx -d' inside a bubblewrap box to
+# reveal a packed sample's real payload for static analysis; without upx that
+# step fails closed and the packed bytes are analysed as-is. On Debian/Ubuntu
+# the package is 'upx-ucl'; elsewhere it is 'upx'.
+if want upx; then
+  if command -v upx >/dev/null 2>&1; then
+    echo "upx already installed."
+  else
+    pkg_install "upx" upx-ucl upx upx upx upx \
+      || echo "Skipping upx; UPX-packed samples will be analysed without unpacking."
+  fi
+fi
+
+# Optional: ollama (local AI verdict writer; both the CLI and the GUI use it).
+if want ollama; then
+  if command -v ollama >/dev/null 2>&1; then
+    echo "Ollama already installed."
+  else
     curl -fsSL https://ollama.com/install.sh | sh
     ollama pull gemma3:1b
-  else
-    echo "Skipping Ollama; install it later with: curl -fsSL https://ollama.com/install.sh | sh"
   fi
+elif ! command -v ollama >/dev/null 2>&1; then
+  echo "Skipping Ollama; install it later with: curl -fsSL https://ollama.com/install.sh | sh"
 fi
 
 echo

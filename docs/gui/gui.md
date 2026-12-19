@@ -10,6 +10,43 @@ Entry point: `corebytes-gui` (script from `pyproject.toml`, bundled as
 `corebytes-gui.exe` / `corebytes-gui` in the dev archives and as `main.exe`
 in the Windows MSI, where a `corebytes` shim also launches the terminal CLI).
 
+```mermaid
+flowchart TD
+  subgraph shell["gui/main.py — window + tray + worker wiring"]
+    direction LR
+    HO["Home"]
+    AN["Analysis"]
+    RE["Report"]
+    CA["Cache"]
+    PO["Policies"]
+    PR["Profiles"]
+    PC["Processes"]
+    IN["AI Investigation"]
+    SE["Settings"]
+    HE["Help"]
+  end
+  shell --> SVC["gui/service.py (no Qt)"]
+  IN --> INV["ai/investigation.py"]
+  SVC --> PROF["sandbox/profiles.py<br/>(shared with the CLI)"]
+  SVC --> CORE["core/engine.py · sandbox/handler.py<br/>cli/verdict.py · core/analysis_cache.py"]
+  PROF --> CORE
+  INV --> CORE
+  CORE --> DEC["the SAME confinement + verdict decisions as the CLI"]
+
+  classDef svc fill:#eef;
+  class SVC,PROF,CORE,INV svc;
+```
+
+The GUI is a **view**: every tab routes through `gui/service.py` (Qt-free,
+testable) into the exact services the CLI calls — the sandbox, the monitor
+chain, the verdict rules and the shared cache. It adds presentation (reports,
+themes, an action log) and one interaction — the policy-confirmation dialog
+before a detonation — but it never reimplements a security decision. That is
+**invariant 6 (CLI is the source of truth; GUI is a view)**: a `blocked`
+cache entry refuses to detonate in the GUI exactly as in the CLI, and the
+`.trusted` marker, profiles and policies are the one shared set
+(`sandbox/profiles.py`) behind both interfaces.
+
 ## Tabs
 
 - **Home** — the command centre: drop a file anywhere in the window, pick a

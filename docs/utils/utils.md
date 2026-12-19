@@ -1,5 +1,33 @@
 # utils: hashing, JSON, network probe
 
+Three small, single-purpose helpers the pipeline leans on at the edges —
+identity (hashing), parsing the remote scanners' JSON (json_formatter), and the
+reachability probe that lets the remote scanners fail soft. Durable `0o600`
+state is written by its owner (the cache in `core/analysis_cache.py`), not here.
+
+```mermaid
+flowchart LR
+  subgraph H["utils/hashing.py — Hashing"]
+    SHA["get_sha256"]
+    MD5["get_md5"]
+  end
+  subgraph J["utils/json_formatter.py — JSONFormatter"]
+    JF["virustotal_format / hybrid_analysis_format<br/>get_data (parse the API JSON into Engine facts)"]
+  end
+  subgraph N["utils/network.py — Network"]
+    NET["check_internet_access(host, port, timeout)"]
+  end
+
+  SHA --> CACHE["core analysis-cache key"]
+  SHA --> HA["Hybrid Analysis submission"]
+  SHA --> TRUST[".trusted marker (bytes-bound)"]
+  MD5 --> VT["VirusTotal lookup (MD5-keyed index)"]
+  JF --> ENGF["Engine OSINT / dynamic facts"]
+  NET --> VT
+  NET --> HA
+  NET -.->|"raise → 'no service', run continues without the stage"| SOFT["fail-soft, never a crash"]
+```
+
 ## `utils/hashing.py` — `Hashing`
 
 Static methods over stream-chunked reads (MD5 uses
@@ -14,13 +42,22 @@ so a multi-gigabyte sample cannot OOM the analyst):
 MD5 stays in the front-row functions because VT's index is MD5-keyed —
 nothing here trusts MD5 for storage; the cache key is always SHA-256.
 
-## `utils/json_utils.py` — `JSONUtils`
+## `utils/json_formatter.py` — `JSONFormatter`
 
-`load_from_file` / `save_to_file` with the zero-config write path: files
-get written `0o600` (mode set before first byte) and configured to not
-create dotfiles (`JSON-safe pretty print with indent=2`) — the cache
-(`docs/core/analysis-cache.md`) and the policy files
-(`docs/sandbox/policy.md`) share this write discipline.
+A *parser*, not a file writer: it turns the raw JSON the remote scanners
+return into the structured shape the `Engine` consumes.
+
+| Method | Turns | Into |
+|---|---|---|
+| `get_data(file, section)` | a stored/returned JSON blob | one section (or the whole object) |
+| `virustotal_format(resp)` | a VirusTotal response | `[name, stats, …, file_type, hash, categories]` |
+| `hybrid_analysis_format(resp)` | a Hybrid Analysis report | `[av_detect, vx_family, threat_score, verdict, signatures]` |
+
+Durable JSON state is written by whoever owns it, with the `0o600` discipline in
+one place: the analysis cache (`core/analysis_cache.py`) does an atomic
+`tmp.write_text(json.dumps(..., indent=2, sort_keys=True))` then replace — see
+[`../core/analysis-cache.md`](../core/analysis-cache.md). `JSONFormatter` never
+touches the disk.
 
 ## `utils/network.py` — `Network`
 

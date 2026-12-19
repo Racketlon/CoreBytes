@@ -1,16 +1,66 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"   # repo root (script lives in installers/)
+# Build into the active virtualenv when one is set (e.g. your global ~/.venv),
+# otherwise the project's own .venv. Building into a non-project venv is only
+# safe with COREBYTES_SKIP_SYNC=1: a plain `uv sync` resolves the *project's*
+# dependency set and prunes everything else from the target env, which is why a
+# global venv "loses maturin" (and anything else you installed there). With
+# SKIP_SYNC the script leaves your env's packages alone and only builds+installs
+# the engine and runs PyInstaller from it, so make sure that env already has the
+# cli+analysis deps, maturin and pyinstaller.
+TARGET_VENV="${VIRTUAL_ENV:-${ROOT}/.venv}"
+VENV_PY="${TARGET_VENV}/bin/python"
+MATURIN="${TARGET_VENV}/bin/maturin"
+PYINSTALLER="${TARGET_VENV}/bin/pyinstaller"
+ENGINE_WHEELS="${ROOT}/rust/target/wheels"
+
+# Build the native engine (CoreBytes 2.0) and install it into the build venv so
+# PyInstaller bundles the compiled extension. The refactor build requires a Rust
+# toolchain + maturin; fail loudly rather than silently shipping without it. A
+# plain `uv sync` removes packages it does not manage, so this is re-run after
+# every sync, before the matching PyInstaller step.
+build_and_install_engine() {
+  echo "Building the native engine (corebytes_engine)..."
+  command -v cargo >/dev/null 2>&1 || {
+    echo "cargo (Rust toolchain) not found - install rustup" >&2
+    exit 1
+  }
+  [ -x "${MATURIN}" ] || uv pip install maturin >/dev/null
+  # Build from the crate directory so rust/rust-toolchain.toml (stable) applies.
+  ( cd "${ROOT}/rust/corebytes_engine" \
+      && "${MATURIN}" build --release -i "${VENV_PY}" --out "${ENGINE_WHEELS}" )
+  local wheel
+  wheel="$(ls -t "${ENGINE_WHEELS}"/corebytes_engine-*.whl 2>/dev/null | head -1)"
+  [ -n "${wheel}" ] || { echo "engine wheel was not produced" >&2; exit 1; }
+  uv pip install --reinstall-package corebytes_engine "${wheel}"
+}
+
 echo "Building standalone CoreBytes executable..."
 # The analysis extra (lief/pefile/unicorn/yara/oletools) plus the default dev
 # group (which carries pyinstaller) make a from-source checkout buildable; this
-# sync never mutates pyproject.
-uv sync --extra cli --extra analysis
-uv run --no-sync pyinstaller --version >/dev/null 2>&1 || {
-  echo "pyinstaller not available in the build env (dev group)" >&2
+# sync never mutates pyproject. COREBYTES_SKIP_SYNC=1 leaves a pre-populated
+# venv alone - used by the manylinux build, which syncs CLI-only because the
+# dev group's PySide6 has no wheel for an old glibc baseline.
+# Guard the destructive case: `uv sync` resolves the project's deps and prunes
+# anything else from the target env. That is fine for the project .venv, but it
+# would gut a global/active venv (removing maturin and your other tools). Refuse
+# unless the caller opted into SKIP_SYNC and manages that env themselves.
+if [ "${TARGET_VENV}" != "${ROOT}/.venv" ] && [ "${COREBYTES_SKIP_SYNC:-}" != "1" ]; then
+  echo "Active venv ${TARGET_VENV} is not the project .venv; 'uv sync' would prune it." >&2
+  echo "Re-run with COREBYTES_SKIP_SYNC=1 (ensure cli+analysis deps, maturin and pyinstaller are installed there first)." >&2
+  exit 1
+fi
+if [ "${COREBYTES_SKIP_SYNC:-}" != "1" ]; then
+  uv sync --extra cli --extra analysis
+fi
+build_and_install_engine
+"${PYINSTALLER}" --version >/dev/null 2>&1 || {
+  echo "pyinstaller not found in ${TARGET_VENV} (dev group / installer extra)" >&2
   exit 1
 }
-uv run pyinstaller --noconfirm --onedir --name corebytes \
+"${PYINSTALLER}" --noconfirm --onedir --name corebytes \
   --add-data "src/corebytes/analysis/static/yara:corebytes/analysis/static/yara" \
   --hidden-import=corebytes.config.constants \
   --hidden-import=corebytes.config.env \
@@ -21,6 +71,7 @@ uv run pyinstaller --noconfirm --onedir --name corebytes \
   --copy-metadata=corebytes \
   --collect-all=unicorn \
   --collect-all=oletools \
+  --collect-all=corebytes_engine \
   --collect-submodules=corebytes.analysis \
   --collect-submodules=corebytes.ai \
   --collect-submodules=corebytes.cli \
@@ -32,7 +83,7 @@ uv run pyinstaller --noconfirm --onedir --name corebytes \
   --collect-submodules=corebytes.security \
   --collect-submodules=corebytes.utils \
   --collect-data=corebytes \
-  src/corebytes/cli/main.py
+  src/corebytes/cli/entry.py
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # The collected package must never ship the developer's dotenv: the user's
@@ -49,8 +100,13 @@ echo "Installer archive: dist/corebytes-installer.tar.gz"
 # stays CLI-only; this produces a separate dev archive.
 if [[ "${1:-}" == "--gui" ]]; then
   echo "Building standalone CoreBytes GUI executable..."
-  uv sync --extra cli --extra analysis --extra gui --extra dev
-  uv run pyinstaller --noconfirm --onedir --name corebytes-gui \
+  # The GUI needs PySide6, which pins a newer glibc; a --gui build is therefore
+  # not attempted on the old-glibc baseline. SKIP_SYNC still honoured for parity.
+  if [ "${COREBYTES_SKIP_SYNC:-}" != "1" ]; then
+    uv sync --extra cli --extra analysis --extra gui --extra dev
+  fi
+  build_and_install_engine
+  "${PYINSTALLER}" --noconfirm --onedir --name corebytes-gui \
     --add-data "Logo:Logo" \
     --add-data "src/corebytes/analysis/static/yara:corebytes/analysis/static/yara" \
     --hidden-import=corebytes.config.constants \
@@ -62,6 +118,7 @@ if [[ "${1:-}" == "--gui" ]]; then
     --copy-metadata=corebytes \
     --collect-all=unicorn \
     --collect-all=oletools \
+    --collect-all=corebytes_engine \
     --collect-submodules=corebytes.analysis \
     --collect-submodules=corebytes.ai \
     --collect-submodules=corebytes.cli \

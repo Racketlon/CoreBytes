@@ -1,0 +1,8 @@
+# cargo-fuzz build output and run state. The committed synthetic seeds live in
+# seeds/; the live corpus/ (fuzzer-generated mutations) and everything else here
+# is regenerable and not tracked.
+/target
+/artifacts
+/coverage
+/corpus
+Cargo.lock

@@ -14,7 +14,17 @@ from pathlib import Path
 
 import lief
 
+from corebytes.analysis.rust_engine import (
+    RustEngineUnavailable,
+    load_engine,
+    run_with_engine_fallback,
+)
+
 from .entropy import Entropy
+
+# Section entropy at or above this is flagged as potentially encoded. Defined
+# once here (CLAUDE.md §6) and used by both the native and the LIEF paths.
+_HIGH_ENTROPY_THRESHOLD = 5.0
 
 
 @dataclass
@@ -66,26 +76,134 @@ class ELFAnalyzer:
         self.sections: dict[str, SectionInfo] = {}
         self.imports: list[str] = []
         self.libraries: list[str] = []
+        # Native parser (goblin) when available; the LIEF path is the parity
+        # reference and the fallback (fail closed, CLAUDE.md invariant 8).
+        try:
+            self._engine = load_engine()
+        except RustEngineUnavailable:
+            self._engine = None
 
     def parse(self) -> None:
         """
         Parse the ELF file and extract section information.
 
-        Reads the ELF file via LIEF and extracts:
-        - Sections with permissions, addresses, and entropy
-        - Dynamic symbols (imported API calls)
-        - Linked libraries (NEEDED entries)
+        Extracts sections (permissions, addresses, entropy), dynamic symbols
+        (imported API calls) and linked libraries (NEEDED entries). Dispatches
+        to the native engine when available, falling back to the LIEF reference
+        otherwise; both produce the same sections/imports/libraries on the
+        parity corpus.
 
-        Why sections and not program headers? Sections map 1:1 to
-        PE sections, which the decoder pipeline already handles.
-        Program headers are available via LIEF if needed later.
+        Why sections and not program headers? Sections map 1:1 to PE sections,
+        which the decoder pipeline already handles. Stripped binaries with no
+        sections fall back to LOAD segments.
+
+        Raises:
+            ValueError: If the file is not a valid (little-endian) ELF.
 
         """
         raw = self.file_path.read_bytes()
 
+        # Reset per-file state. ``self.sections`` is filled additively by the
+        # parse paths below, so a reused analyser (the GUI, or a batch run over
+        # several files) would otherwise leak a previous file's sections into
+        # this one. imports/libraries are reassigned below, but clearing them
+        # here also means a parse that raises leaves no stale data behind.
+        self.sections = {}
+        self.imports = []
+        self.libraries = []
+
         if len(raw) < 4 or raw[:4] != b"\x7fELF":
             raise ValueError("Not a valid ELF file")
 
+        if self._engine is not None:
+            # A genuine "not a valid ELF" verdict (ValueError) propagates from
+            # both backends; any other engine error falls back to LIEF so parsing
+            # still completes (CLAUDE.md invariant 9).
+            run_with_engine_fallback(
+                lambda: self._parse_rust(raw),
+                lambda: self._parse_python(raw),
+                context="parse_elf",
+                reraise=(ValueError,),
+            )
+        else:
+            self._parse_python(raw)
+
+    def _section_from_fields(
+        self,
+        name: str,
+        data: bytes,
+        virtual_address: int,
+        raw_offset: int,
+        is_executable: bool,
+    ) -> SectionInfo:
+        """
+        Build a ``SectionInfo``, deriving entropy and the encoded flag.
+
+        Entropy and ``is_encoded`` are computed in Python (from the section
+        bytes) for both the native and the LIEF paths, so the threshold lives in
+        one place and the engine returns facts only (invariant 9).
+
+        Args:
+            name (str): Section (or ``[segment N]``) name.
+            data (bytes): Section/segment bytes.
+            virtual_address (int): Load address.
+            raw_offset (int): File offset.
+            is_executable (bool): Whether it is executable.
+
+        Returns:
+            SectionInfo: The populated section record.
+        """
+        entropy = self.entropy.calculate_shannon_entropy(data)
+        return SectionInfo(
+            name=name,
+            data=data,
+            size=len(data),
+            entropy=entropy,
+            virtual_address=virtual_address,
+            raw_offset=raw_offset,
+            is_executable=is_executable,
+            is_encoded=entropy > _HIGH_ENTROPY_THRESHOLD,
+        )
+
+    def _parse_rust(self, raw: bytes) -> None:
+        """
+        Populate sections/imports/libraries via the native engine.
+
+        Args:
+            raw (bytes): The ELF file bytes.
+
+        Raises:
+            ValueError: If the engine rejects the file (invalid or big-endian).
+        """
+        facts = self._engine.parse_elf(raw)
+        self.imports = list(facts["imports"])
+        self.libraries = list(facts["libraries"])
+        # Sections when present; otherwise the LOAD-segment fallback - exactly
+        # the choice the LIEF path makes (segments only when no sections).
+        chosen = facts["sections"] or facts["load_segments"]
+        for section in chosen:
+            self.sections[section["name"]] = self._section_from_fields(
+                name=section["name"],
+                data=section["data"],
+                virtual_address=section["virtual_address"],
+                raw_offset=section["raw_offset"],
+                is_executable=section["is_executable"],
+            )
+
+    def _parse_python(self, raw: bytes) -> None:
+        """
+        Populate sections/imports/libraries via LIEF (the parity reference).
+
+        This is what the native engine is checked against on the parity corpus;
+        it must keep producing the same facts. Do not change it to call the
+        engine.
+
+        Args:
+            raw (bytes): The ELF file bytes.
+
+        Raises:
+            ValueError: If LIEF cannot parse the file, or it is big-endian.
+        """
         elf = lief.ELF.parse(list(raw))
         if elf is None:
             raise ValueError("Not a valid ELF file")
@@ -142,7 +260,7 @@ class ELFAnalyzer:
                 # Bitwise check: is the EXECINSTR flag set?
                 is_executable=bool(section.flags & exec_flag),
                 # Flag sections with entropy > 5.0 as potentially encoded
-                is_encoded=entropy > 5.0,
+                is_encoded=entropy > _HIGH_ENTROPY_THRESHOLD,
             )
             self.sections[name] = sec
 
@@ -163,7 +281,7 @@ class ELFAnalyzer:
                     virtual_address=seg.virtual_address,
                     raw_offset=seg.file_offset,
                     is_executable=bool(seg.flags & lief.ELF.Segment.FLAGS.X),
-                    is_encoded=entropy > 5.0,
+                    is_encoded=entropy > _HIGH_ENTROPY_THRESHOLD,
                 )
 
     def get_executable_sections(self) -> dict[str, SectionInfo]:

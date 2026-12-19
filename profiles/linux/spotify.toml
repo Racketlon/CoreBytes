@@ -1,0 +1,42 @@
+# CoreBytes app-box profile — Spotify (Linux).
+#
+# An everyday, online, persistent box: Spotify needs the network and audio, but
+# nothing of the real home folder. Its writable state lives only under the box's
+# own home (~/.corebytes/boxes/spotify, bound in by the backend). This profile
+# is DATA: the loader validates and resolves every field before it is used.
+
+schema_version = 1
+name = "spotify"
+display_name = "Spotify"
+binary = "spotify"
+source = "official"
+
+[filesystem]
+# Read-only system paths the app needs to start. The box's own writable home is
+# added by the backend (bound in at /home/spotify); it is deliberately NOT
+# listed here, so a profile can never point writes at the real home folder.
+# read_write lists only *extra* paths a box needs (none for Spotify).
+read_only = ["/usr", "/etc/fonts", "/etc/ssl"]
+read_write = []
+
+[network]
+mode = "on"
+
+[devices]
+gpu = true
+audio = true
+input = false
+
+[dbus]
+# Only what a music player legitimately needs: notifications and MPRIS media
+# keys. No access to the session bus at large.
+names = ["org.freedesktop.Notifications", "org.mpris.MediaPlayer2.spotify"]
+
+[limits]
+memory_mb = 4096
+pids = 512
+cpu_percent = 100
+
+[display]
+prefer_wayland = true
+allow_x11 = false

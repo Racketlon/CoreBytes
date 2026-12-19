@@ -241,6 +241,25 @@ def main() -> None:
 
         console.print(f"CoreBytes {__version__}")
         sys.exit(0)
+    if getattr(args, "engine_info", False):
+        # Diagnostic only: report whether the bundled native engine loads and
+        # passes its schema gate. It never changes analysis behaviour, so it is
+        # printed and the process exits, like --version.
+        from corebytes.analysis import rust_engine
+
+        try:
+            engine = rust_engine.load_engine()
+            console.print(
+                f"CoreBytes native engine: present "
+                f"(version {engine.engine_version()}, "
+                f"schema {engine.schema_version()})"
+            )
+        except rust_engine.RustEngineUnavailable as exc:
+            console.print(
+                "CoreBytes native engine: not available, using the "
+                f"pure-Python path ({exc})"
+            )
+        sys.exit(0)
     if getattr(args, "profiles", False):
         from corebytes.cli.profiles import list_profiles
 

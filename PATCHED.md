@@ -30,6 +30,11 @@ before the release.
 - **Patch**: `strace` injects `EPERM` for `kill`/`tgkill` into tracees; a lost or empty trace emits a trusted inconclusive marker instead of a clean verdict. Regression test: a sample killing its parent cannot get a clean verdict.
 - **Status**: **PATCHED**
 
+- **Vulnerability**: A detonation that never ran the sample read like a clean run. When bubblewrap started correctly but the **sample itself** could not be executed — exit `126` (found but not executable, the common case for a freshly downloaded sample that was never made executable) or `127` (not found) — the run returned normally as `stopped=False, timed_out=False` with just `Sandbox result: 126`. No `[sandbox] signal:` marker was appended, so `sandbox_inconclusive()` saw nothing and the verdict rested on an *absence of behaviour the sample never had the chance to show*; a sample with no static/reputation signal would then read as clean. Found in the lab by detonating a real x86-64 MalwareBazaar sample (a UPX/crypto-miner family) that had not been made executable: the backend reported exit 126 and the run looked uneventful. (The existing `SANDBOX_LAUNCH_FAILURE_PATTERNS` check only catches *backend* failures — bwrap refusing to start — not a sample the backend launched but the kernel refused to exec.)
+- **Patch**: `sandbox.run` now appends a trusted inconclusive marker — `[sandbox] signal: the sandbox could not run the sample (exit N, not executable); verdict is inconclusive` — when the exit code is one of `constants.SANDBOX_SAMPLE_NOEXEC_CODES` (`126`, `127`) and the run was neither stopped by a behaviour finding nor lost its tracer. The marker carries the established `verdict is inconclusive` phrase, so `cli/verdict.sandbox_inconclusive()` already treats it as inconclusive (never clean, never a malicious finding), exactly like the timeout and lost-tracer cases (invariant 8, fail closed). Verified live on the REMnux lab guest: the same non-executable sample now emits the marker and the run is inconclusive. Regression test `test_noexec_sample_is_inconclusive_not_clean` (`tests/cli/test_verdict.py`).
+- **Status**: **PATCHED**
+- **Follow-up (tracked, not yet done)**: CoreBytes still does not *make* a non-executable sample runnable inside the sandbox, so for such a file the dynamic analysis is honestly-reported-but-empty. The fuller fix — running the sample as a victim would (e.g. exec a `+x` copy inside the sandbox's own tmpfs, leaving the host artifact untouched, without perturbing the strace monitor's process view) — is a security-sensitive sandbox-exec change deferred to a focused, separately-reviewed pass.
+
 ---
 
 ## 2. Platform specific — Windows (sandbox: Sandboxie-Plus box / Sysmon)
@@ -190,6 +195,10 @@ before the release.
 - **Patch**: Strict type checking and failure-closed logic in `ELFAnalyzer` and `DecoderAnalyzer`.
 - **Status**: **PATCHED**
 
+- **Vulnerability**: Native-engine panic on a crafted PE (CoreBytes 2.0). The CI parser fuzzer found that a PE whose TLS data directory describes a raw-data span far larger than the file makes `goblin` 0.9 slice `bytes[offset..offset + size]` with no upper bound (`pe/tls.rs`), panicking the Rust engine. Unhandled, that is a denial-of-service on the static stage and a panic across the PyO3 boundary — which invariant 9 forbids (a Rust panic must be a fail-closed parse error, never a crash or "clean").
+- **Patch**: `corebytes_engine`'s PE parser neutralises the TLS data-directory entry before `goblin` parses (the engine surfaces no TLS fact, and the entry lives in the optional header, so no section/imphash/overlay/Authenticode fact changes), removing the panic path at source; `parse_facts` keeps a `catch_unwind` backstop that maps any *other* dependency panic to `PeError::NotValid` (fail closed). The crashing input is kept as a synthetic fuzz seed (`fuzz/seeds/pe/tls_overflow`) and drives Rust regression tests (`raw_goblin_panics_on_the_tls_overflow_seed`, `tls_overflow_seed_parses_without_panic`, `strip_tls_directory_zeroes_a_set_entry`); the `fuzz` CI job runs each parser per push so a future panic fails the build.
+- **Status**: **PATCHED**
+
 - **Vulnerability**: Detection gap for installer-class droppers. A dropper that writes an MSI and spawns `msiexec` stayed inside the setup behaviour envelope and escaped detection until its custom actions ran.
 - **Patch**: Two detonate-only signal rows in the Windows syscall table: `msiexec` spawn after a dropped installer package, and DNS query phone-home attempts. The run stops at the first matched row.
 - **Status**: **PATCHED**
@@ -241,6 +250,313 @@ before the release.
 - **Vulnerability**: Detached worker skipped the standing-block check. The background worker is a non-interactive entry point (reached directly via the `COREBYTES_WORKER` environment variable in the frozen build). `run_worker()` resolved the policy and detonated without consulting the cache, so a file whose bytes already carried a malicious verdict was executed anyway - the interactive pipeline's block refusal did not apply on this path.
 - **Patch**: `run_worker()` now hashes the sample and refuses to detonate when the cache holds a `blocked` entry for those bytes: it records a terminal `refused` meta status and returns without building the sandbox, exactly as the interactive pipeline refuses a known-malicious file. A new `refused` lifecycle status is added to `TERMINAL_STATUSES`. Regression test `test_worker_refuses_a_blocked_sample`.
 - **Status**: **PATCHED**
+
+## 6. CoreBytes 2.0 native engine (Rust port — hardening loop)
+
+- **Vulnerability**: Detection regression — a structural ELF parse error discarded an already-computed YARA verdict. In `Engine.static_malware_analysis` the trusted YARA scan runs *before* the ELF/PE structural parse. The Rust `goblin` port uses the all-or-nothing `Elf::parse`, which rejects malformed-but-runnable ELFs (stripped or corrupt section headers, a corrupt symbol/note table) that LIEF parses; `_parse_rust` re-raises that `ValueError` instead of falling back. The exception aborted the whole static stage, throwing away the YARA marker that had already been computed. Found running live MalwareBazaar Linux samples through CoreBytes 2.0 static analysis in the lab (REMnux, host-only, no detonation): of 27 samples, 8 ELFs `goblin` rejected while LIEF parsed all 8; **3 of them carried malicious YARA matches that were silently lost** (`SUSP_XORed_Mozilla_Oct19` ×2, `PUA_Crypto_Mining_CommandLine_Indicators_Oct21`). The Python/LIEF reference on `master` convicts them, so the port regressed detection 8/27 → 5/27 and breaks the §7 parity merge gate. Raw static suspicion still never convicted on its own (§2.5 held); the defect was specifically a dropped *trusted scanner* verdict (invariants 5 & 9).
+- **Patch**: (A) `static_malware_analysis` wraps each structural analyser (PE and ELF): a parse exception keeps the YARA marker and the OS entry, appends a visible "structure unavailable" finding, and returns — fail closed on the structural facts, never on the detection, so a real YARA/document verdict stands and the human sees the gap. (B) The Rust ELF parser gained a tolerant second tier (`parse_facts_tolerant`): when the strict `Elf::parse` fails it re-parses the header and the program/section-header tables independently, emptying only the table that failed, matching LIEF's "parse what you can" and the LOAD-segment fallback. `goblin` bounds every read and the crate keeps `#![forbid(unsafe_code)]`, so no panic or OOB; a non-ELF header or a big-endian ELF still fails closed. (C) Regression coverage: `test_static_parse_error_keeps_yara_verdict` (Python), `strict_failure_falls_back_to_segments` / `tolerant_extracts_load_segment_directly` / `tolerant_rejects_big_endian` (Rust), a synthetic `elf_malformed_sections` added to the parity corpus (LIEF == tolerant tier) and a matching fuzz seed. **Lab re-run on the same real samples: 5/27 → 8/27 convictions, 8 → 0 parse errors** — the 3 lost detections restored, detection parity with `master` recovered. Samples stayed in the gitignored `Malware/`, were never executed, and nothing offensive entered the repo (§8).
+- **Status**: **PATCHED** (branch `refactor/corebytes-2.0`)
+
+### 6.1 Fact-parity: ELF section/segment content past EOF
+
+- **Finding (fact parity, not a verdict defect)**: A Python-vs-Rust static comparison added to the benchmark (`scripts/bench_samples.py`) was run over the same 27 live MalwareBazaar ELFs (REMnux, host-only, no detonation). **Verdicts were identical Python-vs-Rust on all 27** (the port decides the same on real malware), but the supporting *hint* findings diverged on 9: the native ELF parser emitted a spurious `Plain data section: .bss` (or `[segment N]`) that LIEF never produced. Root cause: `clamped()` truncated a content read to the file end and returned the partial tail, where LIEF does an **all-or-nothing** read for a *section* (empty when `sh_offset + sh_size` exceeds the file) but **truncates** a *segment* to the stream (LIEF logs "content will be truncated with the stream size"). The synthetic parity corpus had no past-EOF section/segment, so it did not catch this. These are §2.5 hints (high-entropy / plain-data markers) that never move a verdict, so detection was never affected — but it breaks the §3.2 / §7 "identical facts" goal.
+- **Patch**: the single `clamped` reader was split to mirror LIEF's two behaviours — `section_bytes` (all-or-nothing: empty when the range runs past EOF, with checked arithmetic for crafted `sh_size`) and `segment_bytes` (truncate the LOAD-segment fallback to EOF; empty only when the offset itself is past EOF). Well-formed within-file content is unchanged, so happy-path parity holds. Two parity fixtures lock the split: `elf_nobits_past_eof` (a valid section table with a `.bss` sized past EOF → empty on both sides) and `elf_segment_past_eof` (a stripped ELF whose `PT_LOAD` over-declares its file size → truncated on both sides), plus `section_bytes_are_all_or_nothing` / `segment_bytes_truncate_to_eof` unit tests (incl. a u64-overflow case). PE's `clamped` is left as-is: it mirrors pefile, not LIEF, and showed no divergence. **Lab re-run: hint-finding parity 18/27 → 26/27, verdicts still 27/27.**
+- **Known residual (accepted)**: one flagged sample (`6096166d…`) still differs by a single cosmetic `Plain data section: [segment 2]` hint. There LIEF *empties* a past-EOF LOAD segment ("Failed to access segment content") instead of truncating it, with no rule that distinguishes it from the segments LIEF truncates. The verdict is identical (the YARA conviction stands) and the hint cannot move a verdict (§2.5), so this one LIEF-internal inconsistency is accepted rather than matched with a fragile per-sample heuristic. Tracked for the §7 merge gate as a single known, non-verdict-moving residual.
+- **Status**: **PATCHED** (fact parity restored except the one accepted residual above; branch `refactor/corebytes-2.0`)
+
+### 6.2 App boxes (Phase 3): cgroup placement and the host userns requirement
+
+- **Finding (design gap, caught in the lab, not a shipped vuln)**: End-to-end
+  validation of the Phase 3 app-box launcher on REMnux (Ubuntu 24.04, kernel
+  6.8, host-only, **no sample** — a trusted-app sandbox, not a detonation) showed
+  the launch failing in the child's `preexec_fn`. The original design had the
+  privileged helper *delegate* the box cgroup to the user (chown its membership
+  files) and the unprivileged child write its own pid to `cgroup.procs`. But
+  cgroup v2 forbids an unprivileged process from migrating a task **across the
+  hierarchy** — from the caller's `user.slice` into the box cgroup under
+  `corebytes.slice` — without write access to their common ancestor, the root
+  cgroup, which the box user does not have (kernel `cgroup-v2.rst`, "Delegation
+  Containment"). Delegation alone could never place the process; the app would
+  have run **outside** its resource cap (or, as observed, not at all — fail
+  closed). The helper + the limits + delegation were all correct and verified on
+  a real cgroupfs (dir and `cgroup.procs` owned by the box uid, `memory.max` /
+  `pids.max` / `cpu.max` root-owned so the owner can place tasks but never raise
+  caps); only the *who performs the migration* was wrong.
+- **Patch**: a new helper op **`attach_process(instance, pid)`** (invariant 11:
+  one more typed, bounded menu entry — an instance id and a non-zero pid, never a
+  path or command line). The root helper performs the cross-hierarchy move, but
+  only after confirming the pid belongs to the calling uid, read from the
+  kernel's `/proc/<pid>` owner (never the request) so a box user can never pull
+  another user's task into its capped cgroup. The launcher now spawns the box's
+  top process **gated** — it execs `/bin/sh`, which blocks on a one-shot FIFO
+  before it execs bubblewrap — asks the helper to attach that pid, then releases
+  the gate, so bubblewrap and every child it forks are capped from the first
+  instruction with no uncapped window. Coverage: Rust `attach_writes_pid_…`,
+  `dispatcher_attaches_a_caller_owned_process`,
+  `dispatcher_refuses_attaching_a_process_the_caller_does_not_own`,
+  `attach_with_pid_zero_is_invalid_argument`; Python
+  `test_attach_process_sends_pid_and_returns_ok` and the launcher's
+  attach-before-release ordering + fail-closed teardown tests. **Lab re-run: the
+  box launches, the helper logs `start_sandbox → attach_process → stop_sandbox`,
+  and the in-box report confirms confinement** (private `/home/<box>`, read-only
+  system, `/etc/shadow` denied, caps dropped) and the network stance (host-only
+  interface visible with network on, `lo`-only with network off).
+- **Host requirement (documented, fail-closed, not a CoreBytes defect)**: on a
+  kernel that caps-strips unprivileged user namespaces — Ubuntu 23.10+ with
+  `kernel.apparmor_restrict_unprivileged_userns=1` and no bubblewrap AppArmor
+  profile (REMnux's default) — bubblewrap cannot write a uid map (needs
+  CAP_SETUID) or bring up an isolated loopback (needs CAP_NET_ADMIN), so a box
+  **fails to start** rather than running unconfined. The full flow above was
+  confirmed by temporarily relaxing that host sysctl **and restoring it to `1`**;
+  the requirement is now documented (`docs/architecture.md`) and a userns
+  preflight that turns the cryptic bubblewrap error into a clear message is
+  tracked. The malware-detonation backend is unaffected (it shares the host
+  network namespace with `--share-net`).
+- **Status**: **PATCHED** (helper `attach` + gated launch; host requirement
+  documented; branch `refactor/corebytes-2.0`)
+
+### 6.3 Windows detonation bring-up (FlareVM hardening loop)
+
+Both found while bringing up the Phase 4 Windows detonation validation on
+FlareVM (Sandboxie-Plus + Sysmon, VM on an isolated internal network, **custom
+benign C# payload only**, no real sample, no network) — the run aborted *before*
+the sandbox stage twice, each time for a different robustness defect, not a
+confinement one.
+
+- **Vulnerability (analysis availability / trust boundary)**: a down or
+  unreachable local model aborted the whole analysis. `run_ai_assessment` called
+  `ai.chat` unguarded, so when Ollama was not running (as on a fresh FlareVM) the
+  `ConnectionError` propagated out of the pipeline and killed the run **at the AI
+  stage, which precedes the sandbox** — losing the detonation and the
+  authoritative, rule-computed verdict. The AI only *phrases* a verdict the rules
+  already decided (invariant 4); it must never be able to *gate* or abort the
+  security analysis. An attacker who could make the model unreachable (or a user
+  who simply never installed it) would get no sandbox run at all.
+- **Patch**: `run_ai_assessment` wraps the model call; any failure degrades to a
+  visible "AI explanation unavailable" notice and the pipeline continues. The
+  required verdict and the sandbox findings still reach the user through
+  `apply_required_verdict`, so the authoritative verdict is unaffected by the
+  explainer's absence (invariant 4, and fail-safe-for-the-analysis under
+  invariant 8). The broad catch is deliberate and scoped to the non-deciding
+  explainer. Regression tests `test_unreachable_ai_does_not_abort_and_notes_it`
+  and `test_unreachable_ai_still_shows_required_verdict`.
+- **Status**: **PATCHED** (cross-platform; branch `refactor/corebytes-2.0`)
+
+- **Vulnerability (Windows output robustness)**: CoreBytes crashed rendering its
+  own banner on a legacy Windows console. With output redirected
+  (`corebytes file.exe > log.txt`) or on a cp1252 code page, rich's legacy
+  Windows renderer raised `UnicodeEncodeError` on the banner's box-drawing
+  characters and aborted the run before any analysis — a denial of the whole
+  pipeline from a pure display-layer defect.
+- **Patch**: the executable reconfigures stdout/stderr to UTF-8 with
+  `errors="replace"` on Windows, immediately after the sandbox-worker re-exec
+  check (the worker pipes raw trace bytes and is deliberately left untouched), so
+  a cp1252 console or redirect yields at worst a substituted glyph instead of a
+  crash. Best-effort and fail-safe: a no-op off Windows and whenever a stream
+  refuses reconfiguration. Regression tests `TestForceUtf8Stdio`.
+- **Status**: **PATCHED** (branch `refactor/corebytes-2.0`)
+
+### 6.4 Windows detonation: short-lived DNS phone-home evaded the monitor
+
+- **Vulnerability (detection gap, measured in the lab)**: a sample that resolved
+  a remote host name and then exited quickly escaped the Windows phone-home
+  detector most of the time. End-to-end validation on FlareVM (Sandboxie-Plus +
+  Sysmon, VM on an isolated internal network, **custom benign C# payload** that
+  calls `Dns.GetHostEntry("sync.corebytes-lab.internal")` then exits, no real
+  sample, no network) showed the box containing the call correctly (Sysmon event
+  22 logged with blocked status `9701`, exactly as `windows/policy.py` expects)
+  **yet CoreBytes reported the run clean**. Root cause: the Windows DNS client
+  flushes its query events to the `Microsoft-Windows-Sysmon/Operational` channel
+  with a lag of a second or more, and CoreBytes reads the channel by polling
+  `wevtutil`, not a synchronous pipe like the Linux strace box. When the sample
+  exited, the post-exit catch-up (`_settle_trace`) bailed after two consecutive
+  **empty** poll rounds (~0.8 s of silence) — but that silence was not "the run
+  is judged", it was the gap *before* the laggy DNS event surfaced. The trusted
+  evidence existed and matched the `sysmon_dns_query` signal row; the tail simply
+  stopped reading before it arrived. Measured catch rate on the short payload:
+  **1 in 6**. A payload kept alive 15 s (so the event surfaced mid-run, caught by
+  the main loop rather than the settle) was caught **4/4**, isolating the cause
+  as the end-of-run window, not the rule, the focus filter or the box. A sample
+  that phones home and exits is the common case, so this was a real evasion of a
+  high-signal detector (invariant 8: the sandbox must fail *toward* detection).
+- **Patch**: the detonate settle now polls a full, bounded grace window
+  (`SYSMON_SETTLE_GRACE_SECONDS`, tunable, default 6 s) and **never bails on a
+  quiet stream** — because some evidence is latency-bound, not order-bound, a
+  silent gap is not proof the run is judged. It still returns the instant a
+  finding fires, and only runs when the sample exited on its own with no finding
+  yet, so a caught sample pays nothing and only a clean quick-exit detonation
+  waits the grace. Non-detonate runs (app boxes) keep the short, responsive
+  quiet-bail (`SYSMON_SETTLE_QUICK_SECONDS`), as they are not judged on a late
+  phone-home. Both constants live in `configs.py` (tunable, invariant 7). Nothing
+  about confinement, policy resolution or the verdict rules changed; the fix only
+  widens the observation window so the trusted Sysmon stream is read to
+  completion. Regression tests `TestSettleGraceCatchesLaggyPhoneHome`
+  (a tail whose event surfaces only after several empty polls is caught on the
+  full grace and, by contrast, missed under the quiet-bail grace). **Lab re-run
+  on the same short payload: 1/6 → 6/6 caught**, each kill firing at ~6.5 s when
+  the DNS event finally surfaced. The custom payload stayed in the lab and
+  nothing offensive entered the repo (§8).
+- **Status**: **PATCHED** (branch `refactor/corebytes-2.0`)
+
+### 6.5 Box leaked CoreBytes' own API keys via `/proc/1/environ`
+
+- **Vulnerability (critical, found in the lab by the maintainer's own
+  red-team run)**: CoreBytes' secrets were readable from **inside** a box. The
+  two bwrap boxes — the app box (`appbox/launcher.py`) and the malware
+  detonation sandbox (`sandbox/linux/sandbox.py`) — were spawned with
+  `subprocess.Popen(...)` and **no `env=`**, so each inherited the full
+  CoreBytes process environment. `config/env.py` loads the user's `.env` into
+  `os.environ`, so that environment holds `VIRUSTOTAL_API_KEY` and
+  `HYBRID_ANALYSIS_API_KEY`. bubblewrap's `--clearenv` scrubs the environment
+  the *sandboxed program* sees, but **not bwrap's own**: the gate shell execs
+  bwrap in the same pid, so bwrap is PID 1 inside the box and `/proc/1/environ`
+  is owned by the box uid and world-readable within the box. A reverse shell
+  obtained through the LFI app box ran `linpeas`, which read `/proc/*/environ`
+  and printed both real API keys (plus the host `USER=remnux`,
+  `PWD=/home/remnux/CoreBytes`). Containment otherwise held — uid 1000, no
+  privesc, host home invisible — but the operator's cloud-service keys leaked
+  to a contained attacker (invariant 10: a sample/intruder must never reach the
+  operator's secrets). The detonation sandbox had the identical hole, so a
+  *detonated sample* could have exfiltrated the same keys.
+- **Patch**: Every box is now spawned with a scrubbed, **allowlist** environment
+  built by `sandbox/linux/spawn_env.bwrap_spawn_env()` — a fixed, identity-free
+  `PATH` (so `bwrap` is still found, never the host `PATH` value which can name
+  the analyst's home) plus only the non-secret operational variables the launch
+  pipeline needs (`XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`, so
+  `systemd-run --user` can reach the user's systemd manager to apply the cgroup
+  caps). Those disclose only the uid, which the sample already runs as. Every
+  secret, `HOME`, `USER` and the host `PATH` are dropped, so `/proc/1/environ`
+  inside the box now holds nothing an attacker can use. Both spawn sites
+  (`appbox/launcher._gated_bwrap_spawn`, `sandbox/linux/sandbox`) pass
+  `env=bwrap_spawn_env()`. Regression tests: a real detonation reads
+  `/proc/1/environ` and a seeded API-key canary is **absent**
+  (`test_api_keys_do_not_leak_through_proc1_environ`); the gated app-box spawn
+  dumps its own environ and shows the scrubbed PATH with no canary
+  (`test_gated_spawn_does_not_leak_host_secrets_to_the_box`); plus allowlist
+  unit tests (`tests/sandbox/linux/test_spawn_env.py`). Verified on the REMnux
+  lab guest: re-running `linpeas` from a box reverse shell no longer surfaces
+  either key.
+- **Status**: **PATCHED** (branch `refactor/corebytes-2.0`)
+- **Follow-up (tracked, not a secret leak)**: `/proc/1/environ` also carried
+  `PWD=/home/<user>/CoreBytes` (the launcher's cwd) — now fixed by spawning both
+  boxes at `cwd="/"` (commit `dd7202b`); verified `PWD=/` on the box. What
+  remains is `/proc/1/cmdline`, which still shows the box's real bind paths
+  (e.g. `--bind /home/<user>/.corebytes/boxes/...`): lower-severity and largely
+  unavoidable while binds use real host paths. Separately, the app-box backend
+  does not yet pass `--disable-userns` (the detonation backend does, via
+  `policy.no_new_userns`); adding it per-profile would *prevent* the
+  unprivileged-user-namespace LPE surface that `linpeas` flagged, but it breaks
+  apps that need userns (Chromium), so it needs a profile flag and maintainer
+  go-ahead. Until then the eBPF tracer now *detects* that surface (§6.6).
+
+### 6.6 eBPF tracer was blind to namespace-escape primitives
+
+- **Finding (hardening loop, Kali→REMnux round 3 against the fixed build)**: the
+  kernel tracer watched `execve` and `connect`, so it caught the RCE shell, the
+  reverse shell, egress/exfil and the dropper — but it was blind to the real
+  residual escape surface of a shared kernel. From inside the box, `unshare -Ur`
+  returned **`uid=0`**: an unprivileged process gains full capabilities inside a
+  fresh user namespace, the entrypoint for a whole class of kernel LPEs, and
+  `nsenter` (a `setns` container-escape attempt) likewise produced **zero
+  alerts**. A compiled implant calling `unshare(2)`/`setns(2)` directly would not
+  even exec the tooling binary, so an exec rule alone is insufficient.
+- **Patch**: a namespace-manipulation probe (commit `8921753`) mirroring the
+  connect probe. The kernel programs tracepoint `sys_enter_unshare` and
+  `sys_enter_setns`, cgroup-scoped, and emit a trusted `CB_NS` marker carrying
+  the `CLONE_NEW*` flags (decoded to namespace names in userspace). Config rules:
+  a new user/mount/pid namespace via `unshare` is flagged **unless** `comm` is
+  `bwrap` (the box's own one-time startup, so no false positive), any `setns`
+  from the box is flagged as a container-escape attempt, and a cheap `CB_EXEC`
+  rule flags the tooling (`unshare`/`nsenter`/`setpriv`/`capsh`/`modprobe`…).
+  Facts from the kernel, Python decides (invariant 9); read from the trusted
+  `CB_NS` marker, so a direct syscall is caught, not just the binary (invariant
+  3). Validated live on REMnux vs Kali: `unshare -Ur`/`-Urm` now raise the
+  user/mount-namespace alert, `nsenter` raises the setns alerts, both via the
+  exec rule too, and `bwrap`'s own namespace setup raised nothing. Regression
+  tests include the `comm=bwrap` non-alert and the net-only-unshare non-alert.
+  This is **detection/visibility** of the escape attempt, not prevention — a
+  kernel exploit remains the documented shared-kernel residual risk on both
+  platforms; the tracer now makes the attempt loud instead of silent.
+- **Status**: **PATCHED** (branch `refactor/corebytes-2.0`)
+
+### 6.7 Windows box leaked CoreBytes' API keys through the inherited environment
+
+- **Finding (Windows twin of 6.5, confirmed live on FlareVM)**: the Sandboxie
+  sample-launch `subprocess.Popen` carried no `env=`, so `Start.exe` inherited
+  CoreBytes' full `os.environ` — including the VirusTotal and Hybrid Analysis
+  API keys that `config/env.py` loads from `.env`. Sandboxie isolates the
+  filesystem, registry and kernel objects but **not** the process environment,
+  so a detonated sample could read the keys with a plain
+  `GetEnvironmentVariable` (invariant 10). Proven on the lab guest: a boxed
+  `set` dump showed `VIRUSTOTAL_API_KEY`, `HYBRID_ANALYSIS_API_KEY`, a launcher
+  canary, and the analyst's `USERNAME`/`USERPROFILE`/`COMPUTERNAME`/`APPDATA`.
+- **Patch**: `sandbox/windows/spawn_env.sandbox_spawn_env()` — a default-deny
+  **allowlist** environment (the Windows cousin of Linux's `--clearenv` +
+  curated `--setenv`): `SystemRoot`/`windir`, a *fixed* system `PATH` built from
+  `SystemRoot` (never the host's user-bearing one), `COMSPEC`/`PATHEXT`/`OS`, a
+  neutral `TEMP`/`TMP` under the Windows root, and the machine/OS facts
+  (`PROCESSOR_*`, `ProgramFiles*`, …) — and nothing else. Wired into the
+  box-launch `Popen` as `env=`. Re-running the boxed `set` dump: the two API
+  keys, the canary and the per-session identity vars are **gone**; a real
+  detonation still launches and runs normally (box up, 8.5 s, exit 0). Unit
+  tests pin the allowlist contract (no secret, no identity, fixed PATH, neutral
+  TEMP, fail-safe without `SystemRoot`).
+- **Identity residual — now also closed (6.7 follow-up)**: the `env=` scrub
+  governs only what the launcher hands the box, and Sandboxie *additionally*
+  rebuilds a **directly launched** process's environment from the registry
+  (`HKLM` and `HKCU\Environment`: `PATH`, `TEMP`, user-defined vars). Measured on
+  FlareVM, a directly launched sample still saw the analyst's home —
+  `OneDrive=C:\Users\slanp\...`, a `PATH` naming `C:\Users\slanp\.cargo\bin` etc.,
+  `PSModulePath`, `TOOL_LIST_DIR` — an identity disclosure (never a secret), the
+  Windows cousin of the Linux `/proc/1/cmdline` residual. Attempts to scrub it
+  from the launcher failed (Sandboxie *overrides* the launcher's `PATH`/`TEMP`
+  with the registry values) and a `cmd`-wrapper intermediary could not even run
+  the sample in a `ClosedFilePath`-hardened detonate box (only Start.exe's
+  *direct* launch target runs there — all verified on the guest).
+- **Fix**: a tiny Rust **box launcher** (`rust/corebytes_box_launcher`,
+  `#![forbid(unsafe_code)]`). The registry rebuild hits only the *directly*
+  launched process, so CoreBytes launches the launcher as the box target;
+  Sandboxie rebuilds *its* environment (discarded) and the launcher
+  `env_clear()`s and re-execs the real sample with only the
+  `spawn_env.sandbox_spawn_env()` allowlist, passed on its command line by
+  `launcher_env_args()` (Sandboxie does not rewrite a command line; the policy is
+  not duplicated into Rust). A child spawned with an explicit env block gets no
+  registry injection. The launcher rides in the sample's own folder (which the
+  detonate box already re-opens read-only via `ReadFilePath`), so no box-config
+  change is needed; it is staged per run and removed afterwards, fails closed if
+  it cannot be staged, and never overwrites a sample that shares its name.
+  Verified end-to-end on FlareVM: the real pipeline detonation runs clean (exit
+  0, 9.2 s, the Sysmon oracle sees the sample), and the **real detonate box's**
+  sample environment is the nine fixed allowlist vars plus generic machine facts
+  — `OneDrive`, the user `PATH`, `PSModulePath`, `TOOL_LIST_DIR` all gone, zero
+  `slanp`, zero secret. Unit tests pin the `--set` rendering and the launcher's
+  own argument parsing (`cargo test`).
+- **Status**: **PATCHED** (secret leak *and* identity residual) on branch
+  `refactor/corebytes-2.0`
+
+### 6.8 Windows box could read CoreBytes' API keys off disk (`~/.corebytes/.env`)
+
+- **Finding (disk twin of 6.7, confirmed live on FlareVM)**: fixing the
+  *environment* leak (6.7) still left the keys reachable on **disk**. Sandboxie
+  shows the whole host filesystem read-only through the box by default, and the
+  detonate box's `ClosedFilePath` list (`SANDBOXIE_CLOSED_PROFILE_PATHS`) closed
+  the user's data folders, `.ssh` and `.aws` but **not** `~/.corebytes`, where
+  `config/env.py` keeps `.env` (the VirusTotal / Hybrid Analysis API keys), the
+  analysis cache, policies and the instance registry. Proven on the guest: a
+  compiled reader run as the box target read a canary placed in `~/.corebytes`
+  (`CANARY_DISK_LEAK_9ZZ`) straight out of the box — so a detonated sample could
+  read the operator's keys with a plain `fopen` (invariant 10).
+- **Patch**: add `.corebytes` to `SANDBOXIE_CLOSED_PROFILE_PATHS`
+  (`config/configs.py`), so `box.ensure_box` emits
+  `ClosedFilePath=<home>\.corebytes` for every detonate box — the same treatment
+  `.ssh`/`.aws` already get. Only detonate boxes close it; app/browser boxes are
+  untouched (their data lives under `~/.corebytes/boxes`, which a detonate run
+  never needs). Re-running the reader after the fix: the canary **and** the real
+  `.env` both come back as the blocked marker (unreadable from the box).
+  Regression test pins the `ClosedFilePath=<home>\.corebytes` line
+  (`tests/sandbox/windows/test_windows_box.py`). Linux is unaffected — bubblewrap
+  binds an allowlist and never maps `~/.corebytes` into the box.
+- **Status**: **PATCHED** on branch `refactor/corebytes-2.0`
 
 ---
 

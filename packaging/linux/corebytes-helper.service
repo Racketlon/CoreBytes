@@ -1,0 +1,65 @@
+# CoreBytes privileged sandbox helper (CLAUDE.md invariant 11).
+#
+# Runs the fixed-menu helper as a local root service. It manages cgroup v2
+# resource limits for sandbox instances and answers a local Unix socket. The
+# ONLY callers it acts for are the uids in the SO_PEERCRED allowlist below
+# (COREBYTES_ALLOW_UID); every other caller is refused inside the helper.
+#
+# It must run as root because creating and configuring cgroups requires it, but
+# it runs with group "corebytes" so the socket it creates is reachable by
+# desktop users in that group (the credential allowlist is the real gate; the
+# group is defense in depth).
+#
+# VALIDATE ON THE TARGET: the hardening directives below are correct for a
+# cgroup v2 manager in principle, but systemd sandboxing interacts with cgroup
+# access in version-specific ways. Per CLAUDE.md section 7 this unit is part of
+# the lab validation before any merge - confirm the helper can still create and
+# write cgroups on the actual target before trusting it.
+
+[Unit]
+Description=CoreBytes privileged sandbox helper
+Documentation=https://github.com/Racketlon/CoreBytes
+# cgroup v2 only; refuse to start on a legacy (v1) hierarchy.
+ConditionPathExists=/sys/fs/cgroup/cgroup.controllers
+
+[Service]
+Type=simple
+User=root
+Group=corebytes
+
+# Create /run/corebytes (root:corebytes, 0750) for the socket to live in.
+RuntimeDirectory=corebytes
+RuntimeDirectoryMode=0750
+
+# The installer writes COREBYTES_ALLOW_UID=<desktop uid> here.
+EnvironmentFile=/etc/corebytes/helper.conf
+
+ExecStart=/usr/lib/corebytes/corebytes-helper --serve \
+    --socket /run/corebytes/helper.sock \
+    --allow-uid ${COREBYTES_ALLOW_UID} \
+    --cgroup-root /sys/fs/cgroup/corebytes.slice
+
+Restart=on-failure
+RestartSec=2
+
+# --- Hardening (the helper needs root for cgroups and nothing else) ---
+NoNewPrivileges=true
+ProtectHome=true
+# strict keeps /sys writable (an API filesystem), so cgroup writes still work;
+# everything else is read-only. Do NOT add ProtectKernelTunables or
+# ProtectControlGroups here - either one makes /sys/fs/cgroup read-only and
+# breaks the helper.
+ProtectSystem=strict
+ReadWritePaths=/sys/fs/cgroup
+PrivateTmp=true
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

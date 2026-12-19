@@ -1,0 +1,10 @@
+[package]
+name = "corebytes_schema"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Versioned fact types shared between the CoreBytes Rust engine and Python."
+
+[dependencies]
+serde = { workspace = true }

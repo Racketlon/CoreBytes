@@ -1,4 +1,4 @@
-# Sandbox: backends (`sandbox/linux/bwrap.py`)
+# Sandbox: backends (`sandbox/linux/backends.py`)
 
 One backend: **bubblewrap** — a setuid-root container binary that CoreBytes
 only *drives*, compiled with the distribution's hardening. Unlike
@@ -35,6 +35,38 @@ arguments of a real run).
 The assembled list is what the engine logs when asked for a trace print:
 "the sandbox IS its command line" (nothing hides behind a config file
 with sane defaults).
+
+```mermaid
+flowchart TD
+  P["build_bwrap_command(policy, binary, argv)"] --> NS["namespaces first:<br/>--unshare-all --unshare-user<br/>--die-with-parent --new-session<br/>--clearenv (empty environment)"]
+  NS --> BASE["private kernel surfaces:<br/>--proc /proc  --dev /dev<br/>--tmpfs /dev/shm  --tmpfs /tmp"]
+  BASE --> NET{"policy.network == host?"}
+  NET -->|yes| SHARE["--share-net"]
+  NET -->|no| NONET["(no net namespace shared)"]
+  SHARE --> UNS
+  NONET --> UNS{"policy.no_new_userns?"}
+  UNS -->|yes| DIS["--disable-userns<br/>(block nested userns escape)"]
+  UNS -->|no| CAP
+  DIS --> CAP["--cap-drop ALL"]
+  CAP --> RT["_bwrap_runtime_view:<br/>--ro-bind-try each SANDBOX_RUNTIME_ROOTS<br/>(/usr /lib /lib64 /bin /sbin)<br/>+ --ro-bind-try /etc/&lt;name&gt; × SANDBOX_ETC_ALLOW"]
+  RT --> HOME["--tmpfs /home then<br/>--dir /home/corebytes (tmpfs) or<br/>--bind real home (persistent);<br/>honeypot decoys ro on a traced detonate"]
+  HOME --> GRANTS["--ro-bind-try each policy.fs_read<br/>--bind-try each policy.fs_write"]
+  GRANTS --> FAKE["fake passwd/group bound LAST<br/>(later mount wins → shadows real /etc)"]
+  FAKE --> SESS["optional: --dev-bind /dev/dri + X11/Wayland (gui),<br/>audio sockets, --ro-bind dbus proxy socket"]
+  SESS --> SEC{"seccomp_path set?"}
+  SEC -->|yes| SECFD["--seccomp @SECCOMP_FD@<br/>(engine substitutes the open fd)"]
+  SEC -->|no| ENV
+  SECFD --> ENV["--setenv K V for each env var"]
+  ENV --> TRC{"policy.trace?"}
+  TRC -->|yes| SHIM["wrap in sh -c strace -f -q -s 128<br/>-o /proc/self/fd/0 … exec the sample 0&lt;/dev/null<br/>then -- binary argv"]
+  TRC -->|no| DIRECT["-- binary argv"]
+```
+
+The order is load-bearing: namespaces and `--cap-drop ALL` come before
+any bind, the fake `/etc/passwd`/`group` are bound *after* the real `/etc`
+so the later mount shadows them, and `--seccomp` is wired before the `--`
+so the filter is in force at the first instruction (see
+`docs/sandbox/seccomp.md`).
 
 ## What bwrap does *not* cover
 

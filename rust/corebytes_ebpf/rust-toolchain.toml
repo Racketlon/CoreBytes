@@ -1,0 +1,6 @@
+# The eBPF tracer builds on nightly: the kernel crate targets bpfel-unknown-none
+# and needs build-std, so rust-src must be installed. This pin applies only to
+# this subtree (CLAUDE.md §4) and never changes the stable pin the engine uses.
+[toolchain]
+channel = "nightly"
+components = ["rust-src", "rustfmt", "clippy"]

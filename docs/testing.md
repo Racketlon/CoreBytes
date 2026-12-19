@@ -29,6 +29,14 @@ The full GUI/CLI suite currently reports **540 passed**. A few analysis
 suites need built sample fixtures at `/tmp/test_*.exe`; see the notes in
 their headers before enabling them.
 
+One test is marked `network` (`tests/core/test_engine.py::test_osint_clean_file`):
+it asks the live VirusTotal API whether a benign file is clean, so it needs
+connectivity and an API key and can answer "Unknown or Unseen" on its own.
+Run everything else with `-m "not network"`; CI
+(`.github/workflows/ci.yml`) does exactly that, since runners have no API key.
+On the refactor branch CI also builds the native engine and runs the Rust
+checks (`cargo fmt`/`clippy`/`test`).
+
 Windows path helpers are exercised on Linux too. On Linux a string like
 `C:\Sandbox` is an ordinary relative path, so the decoy planter would create
 a literal folder of that name in the checkout. `tests/conftest.py` redirects
@@ -40,7 +48,7 @@ user's downloads folder to clean up tests.
 
 - **policy round-trip**: `Policy.save` → `Policy.load` → deep-equal to
   defaults (`tests/sandbox/test_policy.py`);
-- **argv trace**: `tests/sandbox/test_bwrap_args.py` snapshots the full
+- **argv trace**: `tests/sandbox/linux/test_backends.py` snapshots the full
   bwrap argv — any change must be a deliberate diff, and the test asserts
   the *complete list* (order included), not a "contains" subset;
 - **verdict pins**: `tests/cli/test_verdict.py` pins `required_verdict` per

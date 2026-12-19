@@ -29,12 +29,16 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from corebytes.config.constants import SANDBOX_LAUNCH_FAILURE_PATTERNS
+from corebytes.config.constants import (
+    SANDBOX_LAUNCH_FAILURE_PATTERNS,
+    SANDBOX_SAMPLE_NOEXEC_CODES,
+)
 
 from corebytes.config.configs import SANDBOX_CONFIG_FOLDER, SANDBOX_TRACE_SYSCALLS
 from corebytes.monitoring import MonitorHandler, handler_for_platform
 from corebytes.sandbox.linux import backends, filesystem, limits, seccomp
 from corebytes.sandbox.linux.policy import Policy, resolve_policy
+from corebytes.sandbox.linux.spawn_env import BWRAP_SPAWN_CWD, bwrap_spawn_env
 from corebytes.sandbox.result import (
     SandboxLaunchError,
     SandboxResult,
@@ -353,6 +357,18 @@ class LinuxSandbox:
             try:
                 process = subprocess.Popen(
                     command,
+                    # A scrubbed environment, not CoreBytes' own: bwrap is PID 1
+                    # inside the box and --clearenv does not touch its own
+                    # /proc/1/environ, so inheriting os.environ here would hand a
+                    # detonated sample every secret we hold - the VirusTotal /
+                    # Hybrid Analysis API keys among them (invariant 10). Only a
+                    # PATH to find bwrap survives; the sample's own env is set
+                    # via --setenv after --clearenv.
+                    env=bwrap_spawn_env(),
+                    # Spawn at a neutral "/" so the analyst's project dir does
+                    # not leak via PWD / /proc/1/cwd into the box (the sample
+                    # binary is already resolved to an absolute path above).
+                    cwd=BWRAP_SPAWN_CWD,
                     # In trace mode the *wrapper's* stdin is the write end
                     # of the trace pipe, so the strace wrapper can send its
                     # syscall stream to /proc/self/fd/0. The wrapper then
@@ -497,6 +513,20 @@ class LinuxSandbox:
                     "\n[sandbox] signal: sample still running at the policy "
                     "timeout; verdict is inconclusive\n"
                 )
+            elif code in SANDBOX_SAMPLE_NOEXEC_CODES and not stopped and not trace_lost:
+                # The backend started, but the SAMPLE itself never ran: its exec
+                # was refused (126, found but not executable - the common case
+                # for a freshly downloaded sample that was never made
+                # executable) or the program was not found (127). There is no
+                # behavioural evidence because the sample never executed, so the
+                # run is inconclusive, never clean - a detonation that could not
+                # run the file must not read like one that ran and did nothing
+                # (the verdict then rests on static and reputation evidence,
+                # invariant 8, exactly like the timeout and lost-tracer cases).
+                output += (
+                    "\n[sandbox] signal: the sandbox could not run the sample "
+                    f"(exit {code}, not executable); verdict is inconclusive\n"
+                )
             # Drain the trace stream the same way: after the process dies
             # the tracer stops writing, so the reader reaches EOF quickly.
             while trace_r_fd >= 0 and select.select([trace_r_fd], [], [], 0.1)[0]:
@@ -519,6 +549,24 @@ class LinuxSandbox:
                     os.close(trace_w_fd)
                 except OSError:
                     pass
+
+        # Annotate-only plugin monitors (user plugins without stop authority)
+        # observe the same trusted trace but never stop the run. Their findings
+        # are appended as non-evidence "[sandbox] note:" hints AFTER every
+        # sample-controlled byte was sanitized (strip_kill_markers above removed
+        # any marker a sample printed), so a sample can neither forge a note nor,
+        # because the verdict layer reads only "[sandbox] signal:", turn one into
+        # evidence (invariant 5). notes() is a no-op when no annotating monitor
+        # is configured.
+        notes = getattr(self.monitor, "notes", None)
+        if callable(notes):
+            note_tail = (
+                b"".join(trace_chunks).decode("utf-8", errors="replace")
+                if trace_chunks
+                else ""
+            )
+            for note in notes(note_tail):
+                output += f"\n[sandbox] note: {note.reason}\n"
 
         duration = time.monotonic() - start
 

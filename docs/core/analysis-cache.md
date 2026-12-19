@@ -5,6 +5,29 @@ is the reason a second run of the same sample costs neither time nor
 reputation: stage coverage is tracked per hash, and the pipeline skips
 exactly the stages already covered.
 
+## Lookup flow
+
+```mermaid
+flowchart TD
+  F["file bytes"] --> H["SHA-256 (utils/hashing, streamed)"]
+  H --> G["get(digest, want)"]
+  G --> LD{"store parses as a dict?"}
+  LD -->|"corrupt / missing"| EMPTY["empty cache = MISS (fail closed on read)"]
+  LD -->|yes| E{"entry for digest?"}
+  E -->|no| MISS["MISS → run the wanted stages"]
+  E -->|yes| BL{"blocked?"}
+  BL -->|yes| REFUSE["return entry → REFUSE,<br/>any stage selection (even --no-vt)"]
+  BL -->|no| COV{"want ⊆ covered stages?"}
+  COV -->|yes| HIT["HIT → print stored lines, skip those stages"]
+  COV -->|no| MISS
+```
+
+A `blocked` entry never re-runs and never has to re-earn its flag through stage
+coverage — the flag already decided the fate of these bytes; `--no-cache` is the
+only way to force a fresh look. A corrupt store reads as empty (a safe miss), but
+a *mutation* copies the unparseable bytes to a `.corrupt-*` sidecar first so a
+standing block is never silently wiped (fail closed, §2.8).
+
 ## Keying and write-wrapping
 
 - key = SHA-256 over the full file bytes — hashed by the shared utils
@@ -46,3 +69,6 @@ engine reports >2 GB samples as "too large to cache"), because the cache is
 part of the protective workflow (files this big are scanned by hand instead)
 and is never itself the trust boundary — that role stays with per-run
 `required_verdict` + sandbox reality.
+
+**Related docs:** [`engine.md`](engine.md) (the stages the cache records),
+[`../cli/verdict.md`](../cli/verdict.md) (where the `blocked` flag is re-derived).

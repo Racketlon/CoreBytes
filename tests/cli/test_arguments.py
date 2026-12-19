@@ -122,6 +122,15 @@ class TestParseArgs:
         assert parse_args(["sample.elf", "--version"]).version is True
         assert parse_args(["sample.elf"]).version is False
 
+    def test_engine_info_flag(self):
+        """
+        ``--engine-info`` sets its destination, in any position (it is lifted
+        ahead of the file path like the other store-true flags).
+        """
+        assert parse_args(["--engine-info"]).engine_info is True
+        assert parse_args(["sample.elf", "--engine-info"]).engine_info is True
+        assert parse_args(["sample.elf"]).engine_info is False
+
 
 class TestSampleArguments:
     """

@@ -200,3 +200,12 @@ subclass, or whose monitor cannot be constructed is skipped — the built-ins an
 every other valid plugin still run (invariant 8). `corebytes settings monitors`
 reports which folders failed and why; a plugin can never crash the analysis it is
 meant to observe.
+
+## Related docs
+
+- [User monitor plugins](plugins.md) — the standalone deep dive on the plugin
+  contract, discovery and the additive-only registration.
+- [eBPF tracer](ebpf.md) — the Linux kernel evidence stream (aya) that is
+  being built to replace `strace` as the trusted trace source.
+- [Sandbox overview](../sandbox/sandbox.md) and [Windows box](../sandbox/windows.md)
+  — the detonation stacks whose streams this package judges.

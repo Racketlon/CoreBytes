@@ -12,32 +12,67 @@ structures that cross module boundaries.
 | deepest dive, the Windows box (Sandboxie/Sysmon) | `docs/workflows/full-trip-windows.md` |
 | tools/projects this is built on | `docs/references.md` |
 
+### Subsystem deep-dives
+
+One doc per package; this map links them and says how they fit.
+
+| Area | Docs |
+|---|---|
+| Orchestration | [pipeline](cli/pipeline.md) · [stages](cli/stages.md) · [verdict](cli/verdict.md) · [entry/modes](cli/entry.md) · [engine](core/engine.md) · [cache](core/analysis-cache.md) |
+| Static analysis | [parsers](analysis/static/parsers.md) · [entropy](analysis/static/entropy.md) · [decoders](analysis/static/decoders.md) · [YARA](analysis/static/yara.md) · [IoC](analysis/static/ioc-extractor.md) · [OS detect](analysis/static/detect-os.md) · [documents](analysis/static/document-analyzer.md) · [packers](analysis/static/packers.md) |
+| Reputation / cloud | [VirusTotal](osint/virustotal.md) · [Hybrid Analysis](analysis/dynamic/hybrid-analysis.md) |
+| Sandbox / confinement | [overview](sandbox/sandbox.md) · [policy](sandbox/policy.md) · [backends](sandbox/backends.md) · [filesystem](sandbox/filesystem.md) · [seccomp](sandbox/seccomp.md) · [limits](sandbox/limits.md) · [Windows box](sandbox/windows.md) · [privileged helper](sandbox/helper.md) |
+| Monitoring / evidence | [monitor contract](monitoring/monitoring.md) · [user plugins](monitoring/plugins.md) · [eBPF tracer](monitoring/ebpf.md) |
+| Rust core | [engine + Py↔Rust boundary](rust/rust-engine.md) |
+| App boxes & daemon | [app boxes](appbox/app-boxes.md) · [daemon + background worker](daemon/daemon.md) |
+| AI | [verdict writer](ai/ai.md) · [investigation](ai/investigation.md) |
+| Interfaces | [GUI](gui/gui.md) · [human gate](security/human-gate.md) |
+| Config | [configs (tunable) + constants (ABI)](config/configs.md) · [user settings](config/settings.md) |
+| Cross-cutting | [utils](utils/utils.md) · [security audit log](security/audit.md) · [testing](testing.md) |
+
 ---
 
 ## Package map
 
 ```
-corebytes/
-├── ai/                local Ollama verdict writer (never the decider)
+corebytes/                         (Python application — owns every decision)
+├── ai/                local Ollama verdict writer (never the decider);
+│                      ai.py phrases the verdict, investigation.py assists a dig
 ├── analysis/
+│   ├── rust_engine.py the Python↔Rust loader + version gate (fail-closed)
 │   ├── static/        offline scanner: OS detect, ELF/PE parsers, entropy,
-│   │                  YARA, decoder pipeline, IoC extraction, document
-│   │                  inspection (PDF/OOXML/OLE/RTF — hints only)
+│   │                  YARA, decoder pipeline, IoC extraction, confined UPX
+│   │                  unpacker, document inspection (PDF/OOXML/OLE/RTF — hints)
 │   └── dynamic/       Hybrid Analysis (Falcon Sandbox) cloud client
+├── appbox/            persistent, profile-defined sandboxes for everyday apps
+│                      (profile loader, Linux/Windows backends, gated launcher,
+│                      status registry, advisory preflight)
 ├── cli/               mode dispatch (entry.py: gui/daemon/helper/run or the
-│                      default analysis CLI), pipeline orchestration, verdict rules
+│                      default analysis CLI), pipeline orchestration, verdict
+│                      rules, and the subcommands (--ps, --profiles, settings …)
 ├── config/            central tuning (configs.py) + fixed ABI (constants.py)
+│                      + the user settings override layer (settings.py)
 ├── core/              the Engine and the analysis cache
-├── gui/               PySide6 shell (optional extra, not wired yet)
+├── daemon/            unprivileged per-user triage service (watch → static
+│                      triage → notify; never detonates, never decides)
+├── gui/               PySide6 shell + tabs/ (a view over the same services)
 ├── osint/             VirusTotal client
-├── monitoring/        runtime detector package (Monitor contract,
-│                      per-OS syscall trace tables via
-│                      syscall_signals_for_platform)
-├── sandbox/           the offline detonation stack, dispatched to the
-│                      platform folder matching DetectOS (linux/ bwrap+seccomp,
-│                      windows/ Sandboxie+Sysmon+cb_box_launcher)
+├── monitoring/        runtime detector package (Monitor contract, per-OS
+│                      signal tables, honeypot, user plugins, eBPF monitor)
+├── sandbox/           the offline detonation stack, dispatched to the platform
+│                      folder matching DetectOS (linux/ bwrap+seccomp, windows/
+│                      Sandboxie+Sysmon+cb_box_launcher); background worker;
+│                      helper_client (talks to the privileged Rust helper)
 ├── security/          the human gate
 └── utils/             hashing, JSON formatting, network probe
+
+rust/                              (Rust core — reads hostile bytes / the OS boundary)
+├── corebytes_schema/       versioned serde fact types shared with Python
+├── corebytes_engine/       PyO3 extension: parsers, entropy, strings/IoC, YARA-X
+├── corebytes_helper/        privileged fixed-menu helper (cgroups/limits)
+├── corebytes_box_launcher/  Windows minimal-env box launcher (plain cargo bin)
+└── corebytes_ebpf/          aya eBPF tracer (nightly; excluded from the workspace)
+profiles/                          declarative app-box profiles (TOML): linux/ + windows/
 ```
 
 Both platform backends are live: `corebytes/sandbox/linux/` (bubblewrap +
@@ -92,6 +127,9 @@ the model may only rephrase.
 
 ## The native engine (Python ↔ Rust)
 
+> Deep dive: [`docs/rust/rust-engine.md`](rust/rust-engine.md) — the full crate
+> map, the PyO3 function surface, the schema and the version gate.
+
 The static analysers run in a compiled Rust extension, `corebytes_engine`
 (PyO3), for speed; everything that decides — pipeline, verdict rules, policy,
 the human gate, the AI — stays in Python. The boundary is deliberately coarse:
@@ -145,6 +183,9 @@ lives on the `refactor/corebytes-2.0` branch.
 
 ## The privileged helper (Phase 2, Rust)
 
+> Deep dive: [`docs/sandbox/helper.md`](sandbox/helper.md) — the typed-op menu,
+> the `SO_PEERCRED` caller check and the fail-closed Python client.
+
 The helper is the only component that will ever run as root. Invariant 11 makes
 it **a fixed menu, not a shell**: it accepts only the typed operations defined in
 `corebytes_schema::helper` and never builds a command line from caller or sample
@@ -190,6 +231,9 @@ still to come.
 
 ## The daemon (Phase 2, Python)
 
+> Deep dive: [`docs/daemon/daemon.md`](daemon/daemon.md) — the watch→triage→
+> notify loop, the `--background` detonation worker and `--ps` read-back.
+
 `corebytes daemon` is the **unprivileged** per-user background service
 (`corebytes/daemon/`). It polls the configured folders (default `~/Downloads`)
 for new files and runs a **static-only triage** on each, then surfaces the
@@ -213,6 +257,9 @@ the notification always points back at the sandbox. The systemd user unit that
 starts the daemon, and richer scheduling, are later steps.
 
 ## App boxes (Phase 3, Python + the helper)
+
+> Deep dive: [`docs/appbox/app-boxes.md`](appbox/app-boxes.md) — the TOML profile
+> schema, the gated launch pipeline and the launched-vs-tested registry states.
 
 An app box runs an everyday app (Spotify, Obsidian) in a persistent,
 profile-defined sandbox. The package `corebytes/appbox/` owns the Python side:

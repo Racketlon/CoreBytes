@@ -42,6 +42,7 @@ from corebytes.sandbox.linux.spawn_env import BWRAP_SPAWN_CWD, bwrap_spawn_env
 from corebytes.sandbox.result import (
     SandboxLaunchError,
     SandboxResult,
+    inconclusive_marker,
     strip_control_codes,
     strip_kill_markers,
 )
@@ -141,7 +142,12 @@ class LinuxSandbox:
             )
         except (SandboxLaunchError, RuntimeError) as error:
             print(f"[sandbox] {error}")
-            self.last_output = ""
+            # A run that never started has observed no behaviour, so it must
+            # not read as clean (invariant 8). Emit the trusted inconclusive
+            # marker instead of an empty transcript: the verdict layer reads
+            # it and refuses to clear the file, exactly like the other
+            # inconclusive endings this backend already marks.
+            self.last_output = inconclusive_marker(str(error))
             self.last_result = None
             return -1
 

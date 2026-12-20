@@ -354,6 +354,80 @@ class TestRunLoop:
         # The wrapper's exit code rides along on the clean end path;
         # the sandbox never turns a program exit into an error.
         assert result.exit_code == 2
+
+    def test_run_sandbox_marks_a_launch_failure_inconclusive_not_clean(
+        self, wiring, tmp_path, monkeypatch
+    ):
+        """
+        A detonation that never started must not read as a clean run: the
+        public entry point leaves the trusted inconclusive marker in its
+        output, so the verdict layer refuses to clear the file (invariant 8).
+        """
+        from corebytes.cli.verdict import sandbox_evidence, sandbox_inconclusive
+
+        monkeypatch.setattr(sandbox_module, "SANDBOXIE_LAUNCH_WINDOW_SECONDS", 0.2)
+        monkeypatch.setattr(sandbox_module, "SANDBOXIE_POLL_SECONDS", 0.0)
+        monkeypatch.setattr(
+            sandbox_module, "_build_tail", lambda _path, _box: FakeTail()
+        )
+        sandbox = WindowsSandbox(monitor=FakeMonitor())
+        wiring["set_process"](FakeProcess(exit_after=1, code=2))
+        wiring["calls"]["pids_result"] = []
+        # run_sandbox swallows the SandboxLaunchError and returns -1, but the
+        # captured output must carry the inconclusive marker (never empty).
+        code = sandbox.run_sandbox(
+            _sample(tmp_path), policy=Policy(name="z", trace=False)
+        )
+        assert code == -1
+        assert sandbox_inconclusive(sandbox.last_output)
+        # Inconclusive is not a behaviour finding, so it never flags the file.
+        assert sandbox_evidence(sandbox.last_output) == []
+
+    def test_non_elevated_detonation_fails_closed_with_admin_message(
+        self, wiring, tmp_path, monkeypatch
+    ):
+        """
+        Without an administrator token the box cannot be configured, so the
+        run must refuse before anything launches and name the fix, rather than
+        silently run a half-built or absent box (invariants 1 and 8).
+        """
+        from corebytes.cli.verdict import sandbox_inconclusive
+
+        monkeypatch.setattr(sandbox_module, "_is_elevated", lambda: False)
+        sandbox = WindowsSandbox(monitor=FakeMonitor())
+        wiring["set_process"](FakeProcess(exit_after=1, code=0))
+        with pytest.raises(SandboxLaunchError) as excinfo:
+            sandbox.run(_sample(tmp_path), policy=Policy(name="e", trace=False))
+        assert "administrator" in str(excinfo.value).lower()
+        # Through the public entry point the refusal becomes an inconclusive
+        # result, never a clean one.
+        code = sandbox.run_sandbox(
+            _sample(tmp_path), policy=Policy(name="e", trace=False)
+        )
+        assert code == -1
+        assert sandbox_inconclusive(sandbox.last_output)
+        assert "administrator" in sandbox.last_output.lower()
+
+    def test_a_single_empty_listpids_blip_does_not_end_the_run(
+        self, wiring, tmp_path, monkeypatch
+    ):
+        """
+        /listpids is reliable but not the sole "run over" oracle: a single
+        empty read while the sample still runs must not cut the detonation
+        short. The run ends only after consecutive empties.
+        """
+        monkeypatch.setattr(sandbox_module, "SANDBOXIE_POLL_SECONDS", 0.0)
+        sandbox = WindowsSandbox(monitor=FakeMonitor())
+        wiring["set_process"](FakeProcess(exit_after=10**9, code=0))
+        # Alive, a one-tick blip, alive again, then genuinely empty. Without
+        # the debounce the run would end at the first empty read (two pid
+        # calls); with it, the blip is tolerated and the sample is re-read.
+        wiring["calls"]["pids_results"] = [[4242], [], [4242]]
+        result = sandbox.run(_sample(tmp_path), policy=Policy(name="d", trace=False))
+        assert result.backend == "sandboxie"
+        # The run survived the blip: it read the box again after the empty
+        # tick (far more than the two reads an end-on-first-empty would make).
+        assert len(wiring["calls"]["pid_calls"]) >= 4
         assert result.stopped is False
 
     def test_live_launcher_without_a_surfaced_pid_is_not_a_launch_failure(

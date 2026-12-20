@@ -86,6 +86,37 @@ KILL_MARKER = "[sandbox] signal:"
 NOTE_MARKER = "[sandbox] note:"
 
 
+def inconclusive_marker(reason: str = "") -> str:
+    """
+    Build the trusted "inconclusive" kill-marker line.
+
+    A run the sandbox could not observe to completion - the box never
+    started, the tracer was lost, or the sample outran the policy
+    timeout - must never read as clean: an un-observed run has seen no
+    behaviour, so it cannot clear a file (invariant 8, fail closed). The
+    verdict layer (:func:`corebytes.cli.verdict.sandbox_inconclusive`)
+    recognises this exact phrase and refuses to clear the file instead
+    of letting a pre-detonation "clean" overview stand. The sandbox
+    writes the line itself, after stripping any sample-forged marker, so
+    the line is trusted exactly like a real stop marker; only a backend
+    (never a sample) ever calls this.
+
+    Args:
+        reason (str): A short human reason, shown in logs only. The
+            phrase "verdict is inconclusive" is always present so the
+            verdict layer recognises the line whatever the reason says;
+            only the first line of ``reason`` is kept so the marker is
+            always a single, unforgeable line.
+
+    Returns:
+        str: One trusted ``KILL_MARKER`` line.
+
+    """
+    first = reason.splitlines()[0].strip() if reason else ""
+    suffix = f" ({first})" if first else ""
+    return f"{KILL_MARKER} verdict is inconclusive{suffix}"
+
+
 # Control characters a sample must never be able to send to the analyst's
 # terminal. ESC (0x1b) begins ANSI escape sequences that can move the cursor,
 # clear the screen, rewrite an earlier line (forging a verdict) or exploit a

@@ -147,7 +147,14 @@ if ((Test-Path $venvPy) -and (Test-Path $marker) -and -not $Force) {
     Note("build venv already populated - reusing (-Force to redo)")
 } else {
     if ($uv) {
-        & $uv venv --python $BuildPy $BuildVenv
+        # --seed puts pip into the venv: Build-Engine installs the engine wheel
+        # (and, if needed, maturin) with "$venvPy -m pip", which a bare uv venv
+        # lacks. Without it the uv path fails where the python -m venv fallback
+        # (which seeds pip via ensurepip) would not. --clear recreates an
+        # existing venv in place, so a -Force rebuild actually re-seeds pip
+        # instead of failing "virtual environment already exists" and leaving a
+        # pip-less venv behind.
+        & $uv venv --seed --clear --python $BuildPy $BuildVenv
         if (-not (Test-Path $venvPy)) { Die("build venv python missing") }
     } else {
         Note("uv not available - falling back to python -m venv + pip")
@@ -168,6 +175,14 @@ if ((Test-Path $venvPy) -and (Test-Path $marker) -and -not $Force) {
     if ($LASTEXITCODE -ne 0) { Die("wheel install failed (rc=$LASTEXITCODE)") }
     & $venvPy -c "import PyInstaller, lief, pefile, unicorn, yara, oletools.olevba, ollama, rich, requests"
     if ($LASTEXITCODE -ne 0) { Die("bundle dependencies not all importable in the build venv") }
+    # Install corebytes itself, metadata only (no deps): PyInstaller's
+    # --copy-metadata=corebytes needs a discoverable corebytes dist-info, exactly
+    # as the Linux build gets from its `uv sync`. The engine and third-party
+    # deps are installed separately; this is offline (--no-index) and builds the
+    # metadata with the setuptools backend already in the kit (--no-build-
+    # isolation). Editable keeps imports resolving to src\, like --paths src.
+    & $venvPy -m pip install --no-index --no-build-isolation --no-deps -e $Root
+    if ($LASTEXITCODE -ne 0) { Die("corebytes metadata install failed (rc=$LASTEXITCODE)") }
     Set-Content -Path $marker -Value "ok"
 }
 Good("build venv ready with pyinstaller + analysis deps")
@@ -198,6 +213,7 @@ Step "Building the corebytes onedir bundle"
 Push-Location $Root
 & $venvPy -m PyInstaller --noconfirm --clean --onedir --name corebytes `
     --add-data "src\corebytes\analysis\static\yara;corebytes\analysis\static\yara" `
+    --add-data "profiles;profiles" `
     --add-binary "src\corebytes\sandbox\windows\bin\cb_box_launcher.exe;corebytes\sandbox\windows\bin" `
     --hidden-import=corebytes.config.constants `
     --hidden-import=corebytes.config.env `
@@ -210,6 +226,7 @@ Push-Location $Root
     --collect-all=oletools `
     --collect-all=corebytes_engine `
     --collect-submodules=corebytes.analysis `
+    --collect-submodules=corebytes.appbox `
     --collect-submodules=corebytes.ai `
     --collect-submodules=corebytes.cli `
     --collect-submodules=corebytes.config `
@@ -221,7 +238,7 @@ Push-Location $Root
     --collect-submodules=corebytes.utils `
     --collect-data=corebytes `
     --paths src `
-    src\corebytes\cli\main.py
+    src\corebytes\cli\entry.py
 $rc = $LASTEXITCODE
 Pop-Location
 if ($rc -ne 0 -or -not (Test-Path (Join-Path $PyInstallerDir 'corebytes.exe'))) {
@@ -299,6 +316,7 @@ if ($WithGui) {
         --icon "Logo\Logo.ico" `
         --add-data "Logo;Logo" `
         --add-data "src\corebytes\analysis\static\yara;corebytes\analysis\static\yara" `
+        --add-data "profiles;profiles" `
         --add-binary "src\corebytes\sandbox\windows\bin\cb_box_launcher.exe;corebytes\sandbox\windows\bin" `
         --hidden-import=corebytes.config.constants `
         --hidden-import=corebytes.config.env `

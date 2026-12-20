@@ -7,12 +7,42 @@ tests pin that a sample cannot impersonate the runtime by printing that
 shape first.
 """
 
+from corebytes.cli.verdict import sandbox_evidence, sandbox_inconclusive
 from corebytes.sandbox.result import (
     KILL_MARKER,
     SandboxResult,
+    inconclusive_marker,
     strip_control_codes,
     strip_kill_markers,
 )
+
+
+class TestInconclusiveMarker:
+    """
+    The marker a backend writes when a run could not be observed.
+
+    It must read as inconclusive (fail closed) and never as a behaviour
+    finding, and it must be a single, unforgeable trusted line.
+    """
+
+    def test_marker_reads_as_inconclusive_not_as_a_finding(self):
+        line = inconclusive_marker("sandboxie failed to start the sample")
+        assert line.startswith(KILL_MARKER)
+        assert sandbox_inconclusive(line) is True
+        # An un-observed run is not a behaviour finding, so it never flags.
+        assert sandbox_evidence(line) == []
+
+    def test_reason_is_collapsed_to_one_line(self):
+        # A multi-line error must not break the single-line marker shape a
+        # sample could otherwise exploit by smuggling a second marker line.
+        line = inconclusive_marker("first line\nsecond line")
+        assert "\n" not in line
+        assert "second line" not in line
+        assert sandbox_inconclusive(line) is True
+
+    def test_empty_reason_still_reads_inconclusive(self):
+        line = inconclusive_marker()
+        assert sandbox_inconclusive(line) is True
 
 
 class TestHoneypotReporting:

@@ -14,6 +14,7 @@ from corebytes.config import configs
 from corebytes.sandbox.windows import box
 from corebytes.sandbox.windows.box import (
     SandboxieMissing,
+    _closed_path_blocks_sample,
     box_name,
     build_start_command,
     ensure_box,
@@ -199,6 +200,62 @@ class TestIni:
         assert f"ClosedFilePath={Path.home() / 'Documents'}" in text
         assert "OpenFilePath=" not in text
 
+    def test_detonate_sample_under_program_files_stays_executable(
+        self, monkeypatch, tmp_path
+    ):
+        """
+        A sample living under C:\\Program Files must stay runnable. The extra
+        hardening closes C:\\Program Files, but Sandboxie cannot execute a
+        binary under a ClosedFilePath, so an ancestor of the sample must be
+        left open (regression: the box used to close C:\\Program Files
+        unconditionally, so a browser there detonated nothing - only the
+        Sandboxie services ever appeared in the box).
+        """
+        # The guard is the unit under test; verify it directly with Windows
+        # paths (PureWindowsPath parses forward slashes identically on any OS,
+        # and compares case-insensitively like Windows itself).
+        pf = Path("C:/Program Files")
+        chrome_dir = Path("C:/Program Files/Google/Chrome/Application")
+        # An ancestor of the sample (and the exact folder) must NOT be closed.
+        assert _closed_path_blocks_sample(pf, chrome_dir) is True
+        assert _closed_path_blocks_sample(chrome_dir, chrome_dir) is True
+        # Case-insensitive, like Windows.
+        assert _closed_path_blocks_sample(Path("c:/program files"), chrome_dir) is True
+        # A sibling tree and a sample elsewhere are unaffected (still closed).
+        assert (
+            _closed_path_blocks_sample(Path("C:/Program Files (x86)"), chrome_dir)
+            is False
+        )
+        assert _closed_path_blocks_sample(pf, Path("C:/Windows/System32")) is False
+        # No sample path: nothing to protect, never blocks.
+        assert _closed_path_blocks_sample(pf, None) is False
+
+    def test_detonate_sample_in_a_closed_subfolder_stays_executable(
+        self, monkeypatch, tmp_path
+    ):
+        """
+        A sample in a SUBFOLDER of a closed profile path (e.g.
+        Downloads\\unpacked\\s.exe) must still launch: closing Downloads - an
+        ancestor - would deny its execution. The old exact-match guard only
+        skipped the sample's own folder, so a subfolder sample was wrongly
+        blocked.
+        """
+        sub = Path.home() / "Downloads" / "unpacked"
+        monkeypatch.setattr(box, "find_config_folder", lambda folder=None: tmp_path)
+        ini, _runs = self._fake_config(monkeypatch, tmp_path, "[DefaultBox]\n")
+        ensure_box(
+            "corebytes-det",
+            offline=True,
+            auto_delete=True,
+            intent="detonate",
+            sample_path=sub / "sample.exe",
+        )
+        text = ini.read_text(encoding="utf-8")
+        # Downloads is an ancestor of the sample: must not be closed.
+        assert f"ClosedFilePath={Path.home() / 'Downloads'}" not in text
+        # Unrelated user folders stay fully closed.
+        assert f"ClosedFilePath={Path.home() / 'Documents'}" in text
+
     def test_reuse_box_refreshes_stale_sample_grant(self, monkeypatch, tmp_path):
         """A reused box must re-open the CURRENT sample, not a previous file."""
         ini, runs = self._fake_config(
@@ -219,6 +276,33 @@ class TestIni:
         assert f"ReadFilePath={tmp_path}" in text
         assert "OpenFilePath=" not in text
         assert runs  # config was reloaded after the repair
+
+    def test_reuse_box_removes_a_closure_above_the_sample(self, monkeypatch, tmp_path):
+        """
+        A reused box may carry a ClosedFilePath ABOVE the new sample (e.g.
+        C:\\Program Files kept from the hardening set, now holding the sample).
+        Sandboxie cannot execute a binary under a ClosedFilePath, so the repair
+        must strip any closure at or above the sample's parent - not only one
+        that exactly equals it - or the detonation launches nothing.
+        """
+        sub = tmp_path / "app" / "bin"
+        ini, _runs = self._fake_config(
+            monkeypatch,
+            tmp_path,
+            "[DefaultBox]\n\n[corebytes-same]\nEnabled=y\n"
+            f"ClosedFilePath={tmp_path}\n",
+        )
+        ensure_box(
+            "corebytes-same",
+            offline=True,
+            auto_delete=True,
+            intent="detonate",
+            sample_path=sub / "sample.exe",
+        )
+        text = ini.read_text(encoding="utf-8")
+        # The ancestor closure is removed; the sample's own folder is read-only.
+        assert f"ClosedFilePath={tmp_path}" not in text
+        assert f"ReadFilePath={sub}" in text
 
     def test_app_box_keeps_the_normal_view(self, monkeypatch, tmp_path):
         ini, _runs = self._fake_config(monkeypatch, tmp_path, "[DefaultBox]\n")

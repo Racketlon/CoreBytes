@@ -155,13 +155,49 @@ def delete_profile(name: str) -> bool:
     return _delete_profile(name, Path(SANDBOX_CONFIG_FOLDER))
 
 
-def save_app_policy_values(command_key: str, values: dict) -> Path:
+def _trusted_marker_source(command_key: str, app_path: Path | None) -> Path:
+    """
+    Resolve the real file whose bytes the ``.trusted`` marker must bind to.
+
+    ``mark_policy_trusted`` hashes this file, and ``resolve_policy`` later
+    hashes the same resolved target, so the two MUST agree or the policy is
+    distrusted and clamped to detonate (§2.1/§2.8). The bug this guards against:
+    passing the bare stem (e.g. ``firefox``) made ``_file_sha256`` hash a
+    non-existent path, so the marker was written without a ``sha256=`` line and
+    every saved app policy fell back to detonate.
+
+    The caller passes the resolved ``Target.path`` when it has it (the Home
+    action), which is exactly what the run path hashes. The policy editors hold
+    only the stem, so a command stem is re-resolved on PATH the same way
+    ``Target`` builds it (``shutil.which``); a bare stem is the last resort
+    (a file target with no path and not on PATH - still unhashable, but no
+    worse than before).
+
+    Args:
+        command_key (str): The app/file stem the policy belongs to.
+        app_path (Path | None): The resolved target path, when the caller
+            has it.
+
+    Returns:
+        Path: The file to bind the trust marker to.
+    """
+    if app_path is not None:
+        return Path(app_path)
+    found = shutil.which(command_key)
+    return Path(found) if found else Path(command_key)
+
+
+def save_app_policy_values(
+    command_key: str, values: dict, app_path: Path | None = None
+) -> Path:
     """
     Save edited values for an existing per-app policy, keeping trust.
 
     Args:
         command_key (str): The app/file stem the policy belongs to.
         values (dict): Edited policy fields.
+        app_path (Path | None): The resolved target path to bind the trust
+            marker to; when None the command stem is re-resolved on PATH.
 
     Returns:
         Path: The saved companion policy file.
@@ -178,7 +214,10 @@ def save_app_policy_values(command_key: str, values: dict) -> Path:
     policy = module.Policy(**clean)
     folder = Path(SANDBOX_CONFIG_FOLDER)
     path = module.save_policy(policy, command_key, folder)
-    mark_policy_trusted(Path(command_key), folder)
+    # Bind the marker to the real file's bytes (not the bare stem), so the run
+    # path's is_policy_trusted() hash matches and the policy is not clamped to
+    # detonate.
+    mark_policy_trusted(_trusted_marker_source(command_key, app_path), folder)
     return path
 
 
@@ -1195,13 +1234,17 @@ def run_sandbox(
         ACTIVE_RUNS.pop(file_path.name, None)
 
 
-def save_app_policy(command_key: str, profile_name: str) -> Path:
+def save_app_policy(
+    command_key: str, profile_name: str, app_path: Path | None = None
+) -> Path:
     """
     Store a companion policy so an app command always uses it.
 
     Args:
         command_key (str): The command stem, e.g. ``wireshark``.
         profile_name (str): The profile to copy the values from.
+        app_path (Path | None): The resolved target path to bind the trust
+            marker to; when None the command stem is re-resolved on PATH.
 
     Returns:
         Path: The saved companion policy file.
@@ -1218,9 +1261,13 @@ def save_app_policy(command_key: str, profile_name: str) -> Path:
     path = module.save_policy(
         module.Policy(**values), command_key, Path(SANDBOX_CONFIG_FOLDER)
     )
-    # The user chose this policy for the app: mark it trusted so Linux does
-    # not sanitise it back to the detonate defaults on the next run.
-    mark_policy_trusted(Path(command_key), Path(SANDBOX_CONFIG_FOLDER))
+    # The user chose this policy for the app: mark it trusted so the resolver
+    # does not sanitise it back to the detonate defaults on the next run. Bind
+    # the marker to the real file's bytes (not the bare stem) so the run path's
+    # is_policy_trusted() hash matches (§2.1/§2.8).
+    mark_policy_trusted(
+        _trusted_marker_source(command_key, app_path), Path(SANDBOX_CONFIG_FOLDER)
+    )
     return path
 
 

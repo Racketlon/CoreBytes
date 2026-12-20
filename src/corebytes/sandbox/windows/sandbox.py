@@ -16,8 +16,10 @@ loop runs on a fixed cadence and the Sysmon stream arrives from a tail
 thread through a queue instead of an fd read.
 """
 
+import ctypes
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Callable
@@ -25,8 +27,10 @@ from pathlib import Path
 
 from corebytes.config.configs import (
     SANDBOX_CONFIG_FOLDER,
+    SANDBOXIE_EMPTY_BOX_READS,
     SANDBOXIE_LAUNCH_WINDOW_SECONDS,
     SANDBOXIE_POLL_SECONDS,
+    SANDBOXIE_REAP_TIMEOUT_SECONDS,
     SYSMON_SETTLE_GRACE_SECONDS,
     SYSMON_SETTLE_QUICK_SECONDS,
 )
@@ -38,6 +42,7 @@ from corebytes.monitoring import MonitorHandler, handler_for_platform
 from corebytes.sandbox.result import (
     SandboxLaunchError,
     SandboxResult,
+    inconclusive_marker,
     strip_control_codes,
     strip_kill_markers,
 )
@@ -50,6 +55,48 @@ from corebytes.sandbox.windows.spawn_env import (
     sandbox_spawn_env,
 )
 from corebytes.sandbox.windows.sysmon import SysmonTrace
+
+
+def _is_elevated() -> bool:
+    """
+    Tell whether this process can configure and drive a Sandboxie box.
+
+    A Windows detonation needs an administrator token: the Sandboxie box
+    is configured by writing the machine-wide ``Sandboxie.ini`` and
+    reloading the service, the offline box installs a global WFP network
+    filter, and the Sysmon runtime monitor reads an admin-guarded event
+    channel. Without the token the box is never configured, so the sample
+    would otherwise run in a half-built or absent box - a confinement
+    weakening (invariant 1). The gate exists to fail closed with a clear
+    reason instead (invariant 8).
+
+    The requirement is Windows-specific: on any other platform (including
+    the CI host that exercises this module through stubs) the question
+    does not apply, so the helper reports True and the gate never fires.
+    If the Windows API call itself cannot be made, the helper also
+    reports True rather than block a legitimate run: the box
+    configuration that follows still fails closed on its own if the token
+    is truly missing, and the launch-failure path now marks that run
+    inconclusive, never clean.
+
+    Returns:
+        bool: True when the run may proceed (elevated, or not Windows, or
+            the check could not run); False only when Windows reports a
+            non-elevated token.
+
+    """
+    if sys.platform != "win32":
+        return True
+    try:
+        # IsUserAnAdmin returns non-zero when the process runs with an
+        # elevated administrator token; it is the same check the shell
+        # uses to decide the UAC shield.
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        # The box configuration downstream fails closed on its own if the
+        # token is genuinely missing; an unanswerable check must not block
+        # a legitimate elevated run.
+        return True
 
 
 def _build_tail(sample_path: str, box_name: str) -> SysmonTrace:
@@ -195,7 +242,12 @@ class WindowsSandbox:
             )
         except (SandboxLaunchError, RuntimeError) as error:
             print(f"[sandbox] {error}")
-            self.last_output = ""
+            # A run that never started has observed no behaviour, so it must
+            # not read as clean (invariant 8). Emit the trusted inconclusive
+            # marker instead of an empty transcript: the verdict layer reads
+            # it and refuses to clear the file, and the reason (e.g. the
+            # elevation requirement above) rides along for the log.
+            self.last_output = inconclusive_marker(str(error))
             self.last_result = None
             return -1
 
@@ -262,6 +314,22 @@ class WindowsSandbox:
             # Linux: the detector chain is rebuilt here, once per run,
             # resolved from the same policy that confines the run.
             self.monitor = handler_for_platform("windows", intent=policy.intent)
+
+        # Fail closed before anything is configured if this process cannot
+        # own the box: writing the machine-wide Sandboxie.ini, installing the
+        # global WFP network wall and reading the Sysmon channel all need an
+        # administrator token. Without it the box would be half-built or
+        # absent and the sample would run less confined than its policy says
+        # (invariants 1 and 8). Raising here routes into the launch-failure
+        # path, which marks the run inconclusive - never clean - and prints
+        # this actionable reason.
+        if not _is_elevated():
+            raise SandboxLaunchError(
+                "Windows detonation needs administrator rights: the Sandboxie "
+                "box, its network wall and the Sysmon monitor all require an "
+                "elevated token. Relaunch CoreBytes as administrator and try "
+                "again."
+            )
 
         start_exe = box.find_start_exe()
         name = box.box_name(policy.name)
@@ -431,6 +499,12 @@ class WindowsSandbox:
             launch_failed = False
             saw_start = False
             sample_pid: int | None = None
+            # Consecutive empty /listpids reads after the sample was seen
+            # alive. The run ends only after SANDBOXIE_EMPTY_BOX_READS of them
+            # in a row, so a single transient empty read (a Sandboxie blip)
+            # cannot cut a live detonation short - /listpids is reliable but
+            # never the sole oracle for "run over".
+            empty_box_reads = 0
             deadline = start + policy.timeout if policy.timeout else None
 
             # The wrapper exits as soon as the spawn request left its
@@ -468,6 +542,10 @@ class WindowsSandbox:
                 pids = box.list_box_pids(box_name, start_exe, sample_only=True)
                 if pids:
                     saw_start = True
+                    # A live read clears the empty-run-over debounce: only a
+                    # run of empties in a row, never one interrupted by a live
+                    # read, ends the run.
+                    empty_box_reads = 0
                     if sample_pid is None:
                         # /listpids returns host PIDs of the boxed sample;
                         # report the first one immediately so the GUI can
@@ -476,14 +554,37 @@ class WindowsSandbox:
                         if pid_consumer is not None:
                             pid_consumer(sample_pid)
                 elif saw_start:
-                    # Had a process, has none: the sample fell over or
-                    # exited on its own - the run is over.
-                    break
-                elif time.monotonic() - start > SANDBOXIE_LAUNCH_WINDOW_SECONDS:
-                    # Nothing surfaced within the launch window: no
-                    # process, no trace event - Sandboxie refused the
-                    # launch. The first output line carries Start.exe's
-                    # own complaint for the log.
+                    # Had a process, has none. Do not end on a single empty
+                    # read: /listpids can momentarily read an empty box while
+                    # the sample still runs (a timing blip, a box service
+                    # cluster mid-restart). Require SANDBOXIE_EMPTY_BOX_READS
+                    # empties in a row so the run ends only once the box is
+                    # genuinely, repeatedly empty - the trace stream and the
+                    # policy deadline remain independent backstops.
+                    empty_box_reads += 1
+                    if empty_box_reads >= SANDBOXIE_EMPTY_BOX_READS:
+                        break
+                elif (
+                    process.poll() is not None
+                    and time.monotonic() - start > SANDBOXIE_LAUNCH_WINDOW_SECONDS
+                ):
+                    # Nothing surfaced within the launch window AND the box
+                    # launcher has itself exited: no process, no trace event,
+                    # and nothing is still blocked on a running sample -
+                    # Sandboxie refused the launch. The first output line
+                    # carries Start.exe's own complaint for the log.
+                    #
+                    # The launcher-exited guard matters: cb_box_launcher runs
+                    # the sample with Command::status() and stays alive for as
+                    # long as the sample runs, so a launcher that is STILL alive
+                    # proves the sample is running even when the sample_only pid
+                    # filter has not surfaced its pid yet (a heavy GUI app such
+                    # as a browser in a locked-down detonate box takes well over
+                    # the launch window to settle, and its pid can be filtered
+                    # as a box service meanwhile). Treating that as a refusal
+                    # crashed the whole run with SandboxLaunchError; instead keep
+                    # watching until the policy deadline, where it ends as an
+                    # inconclusive timeout like any other long-running sample.
                     launch_failed = True
                     break
                 # /listpids is itself a subprocess call with real cost;
@@ -521,7 +622,28 @@ class WindowsSandbox:
                 # one last terminate sweep is cheap and safe either way.
                 if box.list_box_pids(box_name, start_exe, sample_only=True):
                     box.terminate_box(box_name, start_exe)
-            process.wait(timeout=30)
+            try:
+                process.wait(timeout=SANDBOXIE_REAP_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                # Start.exe has not returned in the reap window. This is the
+                # GUI-app case: the box launcher runs the sample with
+                # Command::status() and so blocks until the sample exits, and a
+                # browser (or any app that stays open) never does. The box was
+                # already terminated above, but the host-side Start.exe can
+                # outlive that teardown by longer than the window. Force it down
+                # rather than let an uncaught TimeoutExpired crash the whole run
+                # with a raw subprocess error. Fail closed: the box is
+                # terminated, so the sample cannot still be running - one more
+                # terminate sweep, then kill Start.exe and reap it.
+                box.terminate_box(box_name, start_exe)
+                process.kill()
+                try:
+                    process.wait(timeout=SANDBOXIE_REAP_TIMEOUT_SECONDS)
+                except subprocess.TimeoutExpired:
+                    # The reap handle is wedged, but the box is terminated and
+                    # the process killed, so the run is over regardless; do not
+                    # block the analysis on a wait that will not complete.
+                    pass
 
             # The stream tail came in as complete lines; the loop over
             # the bytes list keeps the same tail-8000 evidence view as

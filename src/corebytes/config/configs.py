@@ -1166,6 +1166,16 @@ SANDBOXIE_LAUNCH_WINDOW_SECONDS = 3.0
 # Windows; 0.5 s keeps detection quick without spamming the shell.
 SANDBOXIE_POLL_SECONDS = 0.5
 
+# How many consecutive empty /listpids reads end a run once the sample has
+# been seen alive. /listpids is reliable but is not the sole liveness oracle:
+# a single probe can momentarily read an empty box (a Sandboxie timing blip,
+# a service cluster mid-restart) while the sample is still running, and ending
+# on one empty read could cut a detonation short before its behaviour surfaces.
+# Two consecutive empties - with the Sysmon trace stream and the policy
+# deadline as independent backstops - keeps the end determination robust while
+# costing at most one extra 0.5 s tick of latency. Must be >= 1.
+SANDBOXIE_EMPTY_BOX_READS = 2
+
 # How often the Sysmon tail asks the channel for new events, in
 # seconds. One poll stays far below the monitor's own 0.2 s scan
 # cadence; raising it trades detection latency for less wevtutil
@@ -1192,6 +1202,16 @@ SYSMON_SETTLE_GRACE_SECONDS = 6.0
 # is enough because they are not judged on a late phone-home the way a detonation
 # is, and responsiveness matters more there.
 SYSMON_SETTLE_QUICK_SECONDS = 2.0
+
+# How long to wait for the host-side Start.exe to return after the box has been
+# terminated, before force-killing it. Start.exe normally exits the instant its
+# boxed child tree is gone, but when the box launcher is still blocked on a
+# sample that stays alive (a GUI app such as a browser), Start.exe can outlive
+# the box teardown by longer than this. When it does, the sandbox force-kills it
+# and finalizes with the evidence it has, rather than letting an uncaught
+# TimeoutExpired crash the whole run (fail closed: the box is already terminated,
+# so the sample cannot still be running).
+SANDBOXIE_REAP_TIMEOUT_SECONDS = 30
 
 # Sysmon must be installed with installers/assets/sysmon-corebytes.xml.
 # A stock `sysmon -i` without config does not record DNS queries (22)

@@ -861,8 +861,15 @@ class Window(QMainWindow):
         """
         target = self.selected_target()
         app_key = target.key if target else None
+        # Pass the resolved path (not just the stem) so the saved policy's
+        # .trusted marker binds to the real file's bytes - otherwise a file
+        # picked by path but not on PATH (e.g. chrome.exe) cannot be hashed and
+        # the policy is clamped back to detonate at run time.
+        app_path = target.path if target else None
         audit.log_action("policy_dialog_open", app_key=app_key)
-        dialog = tabs.policy_dialog.PolicyDialog(self.home, app_name=app_key)
+        dialog = tabs.policy_dialog.PolicyDialog(
+            self.home, app_name=app_key, app_path=app_path
+        )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             audit.log_action("policy_dialog_cancelled")
             return
@@ -901,7 +908,7 @@ class Window(QMainWindow):
             return
         audit.log_action("app_policy_request", key=target.key, profile=name)
         try:
-            path = service.save_app_policy(target.key, name)
+            path = service.save_app_policy(target.key, name, app_path=target.path)
         except Exception as exc:
             QMessageBox.warning(self, "CoreBytes", f"Could not save app policy: {exc}")
             return

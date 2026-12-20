@@ -558,6 +558,67 @@ confinement one.
   binds an allowlist and never maps `~/.corebytes` into the box.
 - **Status**: **PATCHED** on branch `refactor/corebytes-2.0`
 
+### 6.9 A detonation that never ran was reported "clean" (verdict fail-open)
+
+- **Vulnerability (verdict fail-open, cross-platform; found while validating the
+  Windows elevation requirement in the lab)**: when the sandbox **could not
+  observe the run to completion**, the CLI cleared the file. Both backends
+  returned `last_output = ""` on a `SandboxLaunchError` (e.g. a Windows
+  detonation started without an administrator token, so the Sandboxie box was
+  never configured; or any backend exec failure), and the CLI pipeline
+  (`_sandbox_report`) only branched on *behaviour findings* — with none, it let
+  the **pre-detonation "clean" overview stand** and cached it as a clean,
+  not-blocked entry. The same gap swallowed the **timeout-inconclusive** case:
+  the backend did write the trusted `verdict is inconclusive` marker, but the CLI
+  never consulted `sandbox_inconclusive`, so a sample that outran the policy
+  timeout *also* read clean and was cached that way. Net effect, measured in the
+  lab: detonations that trivially failed to launch, and dormant network malware
+  that idled past the timeout, were presented as "you may run this file" and
+  served from cache on every later run — a direct violation of invariant 8 (fail
+  closed) and of invariant 1 in the elevation case (a half-built/absent box is
+  less confinement than the policy promises). The GUI already failed closed here
+  (`service.py` reads `sandbox_inconclusive`), so this was a CLI-vs-GUI parity
+  break too (invariant 6).
+- **Patch**: three coordinated changes, no §2 invariant weakened.
+  1. **Trusted marker on launch failure** — `inconclusive_marker()`
+     (`sandbox/result.py`) builds the one trusted `[sandbox] signal: verdict is
+     inconclusive (<reason>)` line, and both backends now emit it instead of an
+     empty transcript on a caught `SandboxLaunchError`
+     (`sandbox/windows/sandbox.py`, `sandbox/linux/sandbox.py`). The line is
+     written by the backend after sample-forged markers are stripped, so it is
+     trusted exactly like a stop marker (invariant 3); the reason is collapsed to
+     one line so a sample cannot smuggle a second marker.
+  2. **CLI fails closed on inconclusive** — `_sandbox_report` (`cli/pipeline.py`)
+     now reads `sandbox_inconclusive(sandbox_output)`: an inconclusive run
+     overrides the overview with an explicit, yellow "Analysis inconclusive"
+     note carrying the trusted reason (on Windows this surfaces the "relaunch as
+     administrator" guidance), is **never written to the cache**, and is phrased
+     by the pipeline, never the AI (invariant 4). The GUI path needed no change —
+     it already fails closed and now receives the same marker.
+  3. **Elevation gate (Windows)** — `_is_elevated()` checks the admin token and
+     `run()` raises a clear `SandboxLaunchError` *before any box is configured*
+     when it is missing (the box ini write, the global WFP network wall and the
+     Sysmon channel all need admin). The check is a no-op off Windows and
+     fail-safe when it cannot run. Via change 1 this refusal becomes an
+     inconclusive verdict with an actionable message — never a clean one.
+- **Also hardened (defense in depth, same bring-up)**: the Windows launch loop no
+  longer ends a run on a **single** empty `/listpids` read. `/listpids` is
+  reliable but not the sole liveness oracle — a lone empty probe can be a
+  Sandboxie timing blip while the sample still runs — so the run now ends only
+  after `SANDBOXIE_EMPTY_BOX_READS` (2) consecutive empties, with the Sysmon
+  trace stream and the policy deadline as independent backstops. (Note: an
+  earlier lab reading that `/listpids` returned "empty" non-elevated was a
+  PowerShell `&` GUI-subsystem stdout artifact; CoreBytes' own subprocess call
+  reads it correctly. The real non-elevated blocker is box configuration, now
+  gated above.)
+- **Regression tests**: `TestInconclusiveMarker` (`tests/sandbox/test_result.py`);
+  `test_run_sandbox_marks_a_launch_failure_inconclusive_not_clean`,
+  `test_non_elevated_detonation_fails_closed_with_admin_message`,
+  `test_a_single_empty_listpids_blip_does_not_end_the_run`
+  (`tests/sandbox/windows/test_windows_sandbox.py`);
+  `test_inconclusive_run_is_not_cleared_or_cached` (`tests/cli/test_pipeline.py`).
+- **Status**: **PATCHED** on branch `fix/windows-detonation-policy-and-linux-portability`
+
 ---
 
 **Verdict**: All findings are patched. Rebuild the standalone binary and re-run the PoCs before release.

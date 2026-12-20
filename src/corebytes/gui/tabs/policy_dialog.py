@@ -2,6 +2,8 @@
 Compact policy editor opened from the Home tab.
 """
 
+from pathlib import Path
+
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -28,16 +30,27 @@ class PolicyDialog(QDialog):
 
     """
 
-    def __init__(self, parent: QWidget, app_name: str | None = None):
+    def __init__(
+        self,
+        parent: QWidget,
+        app_name: str | None = None,
+        app_path: Path | None = None,
+    ):
         """
         Args:
             parent (QWidget): The tab that opened the dialog.
             app_name (str | None): App key when editing a companion policy.
+            app_path (Path | None): The resolved target path the policy is for.
+                Bound into the .trusted marker so the saved policy is actually
+                trusted at run time instead of being clamped to detonate. Needed
+                for a file selected by path (e.g. chrome.exe) that is not on
+                PATH, where the stem alone cannot be hashed.
         """
         super().__init__(parent)
         self.setWindowTitle("Configure sandbox policy")
         self.resize(420, 560)
         self.app_name = app_name
+        self.app_path = app_path
         if app_name:
             # Editing a companion policy for an app. Match by the app key
             # (file stem), not the friendly TOML name. When none exists yet,
@@ -200,7 +213,9 @@ class PolicyDialog(QDialog):
         )
         try:
             if self.app_name:
-                service.save_app_policy_values(self.app_name, values)
+                service.save_app_policy_values(
+                    self.app_name, values, app_path=self.app_path
+                )
             elif profile["builtin"] or new_name != profile["name"]:
                 service.rename_profile(profile["name"], new_name, values)
             else:

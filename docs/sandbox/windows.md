@@ -253,9 +253,29 @@ flowchart TD
   `SANDBOXIE_INFRA_EXACT`/`_PREFIXES`), so a run is detected early; the sample's
   own process-create then grows the trace.
 - **`launch_failed`** (no signal within the window) → `SandboxLaunchError`, so
-  "the box refused the launch" is never silently reported as a clean run.
-- **box empty** (`/listpids` returns no sample pids) means the run is over — the
-  Windows analogue of "the process exited".
+  "the box refused the launch" is never silently reported as a clean run. The
+  public entry point (`run_sandbox`) catches it and writes the trusted
+  `inconclusive_marker()` line into `last_output`, so the CLI/GUI verdict layer
+  reads the run as **inconclusive, never clean** (fail closed; see
+  `docs/cli/pipeline.md`).
+- **box empty** (`/listpids` returns no sample pids) ends the run — but only
+  after `SANDBOXIE_EMPTY_BOX_READS` (2) **consecutive** empty reads. `/listpids`
+  is reliable yet not the sole liveness oracle: a lone empty probe can be a
+  Sandboxie timing blip while the sample still runs, and ending on one read
+  could cut a detonation short. The Sysmon trace stream and the policy deadline
+  remain independent backstops.
+
+### Elevation is required — and checked
+
+`run()` calls `_is_elevated()` and raises a clear `SandboxLaunchError` **before
+any box is configured** when the process lacks an administrator token: writing
+the machine-wide `Sandboxie.ini`, installing the offline box's global WFP
+network wall and reading the Sysmon channel all need admin, and a half-built or
+absent box would confine the sample less than its policy promises (invariants 1
+and 8). Through `run_sandbox` this refusal becomes an inconclusive verdict whose
+reason tells the user to relaunch CoreBytes as administrator — never a clean
+one. The check is a no-op off Windows and fail-safe when it cannot run (the box
+configuration then still fails closed on its own).
 
 ---
 

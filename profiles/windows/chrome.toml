@@ -1,0 +1,45 @@
+# CoreBytes app-box profile — Google Chrome (Windows).
+#
+# Runs Chrome inside a persistent Sandboxie box: its whole profile (history,
+# cookies, logins, extensions) is virtualised into the box's copy folder instead
+# of the real user profile, and every write is redirected there, so a site or an
+# extension never touches the rest of the account. The app runs with a scrubbed
+# environment so CoreBytes' own secrets never enter the box. A browser is online
+# by definition, so the network is on.
+#
+# Note: on Windows the box ISOLATION is enforced by Sandboxie; the resource
+# limits below are a separate layer that needs the (not-yet-built) Windows helper
+# to enforce via a Job Object, so they are declared but not applied yet.
+
+schema_version = 1
+name = "chrome"
+display_name = "Google Chrome"
+binary = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+source = "official"
+
+[filesystem]
+# Nothing extra: Sandboxie lets a boxed process read the real system (so Chrome's
+# install dir loads) and virtualises every write into the box. A Downloads folder
+# to save into is added per install, never hard-coded here.
+read_only = []
+read_write = []
+
+[network]
+mode = "on"
+
+[devices]
+gpu = true
+audio = true
+input = true
+
+[dbus]
+names = []
+
+[limits]
+memory_mb = 4096
+pids = 1024
+cpu_percent = 100
+
+[display]
+prefer_wayland = true
+allow_x11 = false

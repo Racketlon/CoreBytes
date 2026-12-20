@@ -40,6 +40,39 @@ class FakeProcess:
         return self.returncode
 
 
+class FakeBlockingProcess:
+    """
+    A Start.exe that never returns on its own (the GUI-app case).
+
+    wait() raises TimeoutExpired until kill() is called, so the test drives
+    exactly the path where the box launcher is blocked on a sample that stays
+    alive and the sandbox must force Start.exe down instead of crashing.
+    """
+
+    def __init__(self, code: int = 0):
+        self.returncode = None
+        self.code = code
+        self._polls = 0
+        self.killed = False
+
+    def poll(self):
+        # Appear once, then read empty so the pid oracle ends the loop.
+        self._polls += 1
+        if self._polls > 1:
+            self.returncode = self.code
+            return self.returncode
+        return None
+
+    def wait(self, timeout=None):
+        if not self.killed:
+            raise std_subprocess.TimeoutExpired(cmd="start.exe", timeout=timeout)
+        self.returncode = self.code
+        return self.returncode
+
+    def kill(self):
+        self.killed = True
+
+
 class FakeTail:
     """
     The parts of SysmonTrace the watch loop touches.
@@ -276,6 +309,27 @@ class TestRunLoop:
         assert sandbox_inconclusive(result.output)
         assert sandbox_evidence(result.output) == []
 
+    def test_blocked_start_exe_is_force_killed_not_crashed(self, wiring, tmp_path):
+        """
+        When Start.exe never returns (its box launcher is blocked on a sample
+        that stays alive, e.g. a GUI browser), the reap wait times out. The run
+        must force Start.exe down and finalize, never let the TimeoutExpired
+        crash the whole analysis (the Chrome-detonation bug).
+        """
+        proc = FakeBlockingProcess(code=0)
+        wiring["set_process"](proc)
+        # The sample appears then the box empties, so the loop ends on the pid
+        # oracle and reaches the reap wait that times out.
+        wiring["calls"]["pids_results"] = [[4242], []]
+        sandbox = WindowsSandbox(monitor=FakeMonitor())
+        # No exception escapes: the run returns a normal result.
+        result = sandbox.run(_sample(tmp_path), policy=Policy(name="blk", trace=False))
+        assert result.backend == "sandboxie"
+        # Start.exe was force-killed to break the wedged reap.
+        assert proc.killed is True
+        # The box was terminated again on the timeout path (fail closed).
+        assert box.box_name("blk") in wiring["calls"]["terminate"]
+
     def test_launch_failure_when_the_box_stayed_empty(
         self, wiring, tmp_path, monkeypatch
     ):
@@ -300,7 +354,106 @@ class TestRunLoop:
         # The wrapper's exit code rides along on the clean end path;
         # the sandbox never turns a program exit into an error.
         assert result.exit_code == 2
+
+    def test_run_sandbox_marks_a_launch_failure_inconclusive_not_clean(
+        self, wiring, tmp_path, monkeypatch
+    ):
+        """
+        A detonation that never started must not read as a clean run: the
+        public entry point leaves the trusted inconclusive marker in its
+        output, so the verdict layer refuses to clear the file (invariant 8).
+        """
+        from corebytes.cli.verdict import sandbox_evidence, sandbox_inconclusive
+
+        monkeypatch.setattr(sandbox_module, "SANDBOXIE_LAUNCH_WINDOW_SECONDS", 0.2)
+        monkeypatch.setattr(sandbox_module, "SANDBOXIE_POLL_SECONDS", 0.0)
+        monkeypatch.setattr(
+            sandbox_module, "_build_tail", lambda _path, _box: FakeTail()
+        )
+        sandbox = WindowsSandbox(monitor=FakeMonitor())
+        wiring["set_process"](FakeProcess(exit_after=1, code=2))
+        wiring["calls"]["pids_result"] = []
+        # run_sandbox swallows the SandboxLaunchError and returns -1, but the
+        # captured output must carry the inconclusive marker (never empty).
+        code = sandbox.run_sandbox(
+            _sample(tmp_path), policy=Policy(name="z", trace=False)
+        )
+        assert code == -1
+        assert sandbox_inconclusive(sandbox.last_output)
+        # Inconclusive is not a behaviour finding, so it never flags the file.
+        assert sandbox_evidence(sandbox.last_output) == []
+
+    def test_non_elevated_detonation_fails_closed_with_admin_message(
+        self, wiring, tmp_path, monkeypatch
+    ):
+        """
+        Without an administrator token the box cannot be configured, so the
+        run must refuse before anything launches and name the fix, rather than
+        silently run a half-built or absent box (invariants 1 and 8).
+        """
+        from corebytes.cli.verdict import sandbox_inconclusive
+
+        monkeypatch.setattr(sandbox_module, "_is_elevated", lambda: False)
+        sandbox = WindowsSandbox(monitor=FakeMonitor())
+        wiring["set_process"](FakeProcess(exit_after=1, code=0))
+        with pytest.raises(SandboxLaunchError) as excinfo:
+            sandbox.run(_sample(tmp_path), policy=Policy(name="e", trace=False))
+        assert "administrator" in str(excinfo.value).lower()
+        # Through the public entry point the refusal becomes an inconclusive
+        # result, never a clean one.
+        code = sandbox.run_sandbox(
+            _sample(tmp_path), policy=Policy(name="e", trace=False)
+        )
+        assert code == -1
+        assert sandbox_inconclusive(sandbox.last_output)
+        assert "administrator" in sandbox.last_output.lower()
+
+    def test_a_single_empty_listpids_blip_does_not_end_the_run(
+        self, wiring, tmp_path, monkeypatch
+    ):
+        """
+        /listpids is reliable but not the sole "run over" oracle: a single
+        empty read while the sample still runs must not cut the detonation
+        short. The run ends only after consecutive empties.
+        """
+        monkeypatch.setattr(sandbox_module, "SANDBOXIE_POLL_SECONDS", 0.0)
+        sandbox = WindowsSandbox(monitor=FakeMonitor())
+        wiring["set_process"](FakeProcess(exit_after=10**9, code=0))
+        # Alive, a one-tick blip, alive again, then genuinely empty. Without
+        # the debounce the run would end at the first empty read (two pid
+        # calls); with it, the blip is tolerated and the sample is re-read.
+        wiring["calls"]["pids_results"] = [[4242], [], [4242]]
+        result = sandbox.run(_sample(tmp_path), policy=Policy(name="d", trace=False))
+        assert result.backend == "sandboxie"
+        # The run survived the blip: it read the box again after the empty
+        # tick (far more than the two reads an end-on-first-empty would make).
+        assert len(wiring["calls"]["pid_calls"]) >= 4
         assert result.stopped is False
+
+    def test_live_launcher_without_a_surfaced_pid_is_not_a_launch_failure(
+        self, wiring, tmp_path, monkeypatch
+    ):
+        # A heavy GUI app (e.g. a browser) runs and the box launcher stays
+        # blocked on it, but its pid never surfaces through the sample_only
+        # filter and no trace line appears. The launcher still being alive
+        # proves the sample is running, so the run must NOT crash with
+        # SandboxLaunchError (the chrome-in-detonate regression); it ends as an
+        # inconclusive timeout at the policy deadline like any other live
+        # sample. Fail-closed: the result is inconclusive, never clean.
+        monkeypatch.setattr(sandbox_module, "SANDBOXIE_LAUNCH_WINDOW_SECONDS", 0.05)
+        monkeypatch.setattr(sandbox_module, "SANDBOXIE_POLL_SECONDS", 0.01)
+        monkeypatch.setattr(sandbox_module, "_build_tail", lambda _p, _b: FakeTail())
+        sandbox = WindowsSandbox(monitor=FakeMonitor())
+        # exit_after huge: poll() keeps reading None, i.e. the launcher stays
+        # alive for the whole run (never reaped early).
+        wiring["set_process"](FakeProcess(exit_after=10_000))
+        wiring["calls"]["pids_result"] = []  # pid never surfaces
+        result = sandbox.run(
+            _sample(tmp_path), policy=Policy(name="live", trace=False, timeout=1)
+        )
+        assert result.timed_out is True
+        assert result.stopped is False
+        assert "inconclusive" in result.output
 
     def test_disposable_box_contents_are_deleted_after_the_run(self, wiring, tmp_path):
         sandbox = WindowsSandbox(monitor=FakeMonitor())

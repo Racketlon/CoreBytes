@@ -212,9 +212,169 @@ def test_allowlist_profile_fails_before_touching_helper(tmp_path: Path) -> None:
 
 
 def test_resolve_profile_path_finds_official_and_rejects_unknown() -> None:
-    assert resolve_profile_path("spotify").name == "spotify.toml"
+    assert resolve_profile_path("spotify", platform="linux").name == "spotify.toml"
     with pytest.raises(LaunchError):
-        resolve_profile_path("does-not-exist")
+        resolve_profile_path("does-not-exist", platform="linux")
+
+
+def test_resolve_profile_path_windows_finds_official_chrome() -> None:
+    """The shipped Windows Chrome profile resolves and validates on 'windows'."""
+    path = resolve_profile_path("chrome", platform="windows")
+    assert path.parent.name == "windows"
+    assert path.name == "chrome.toml"
+    # It loads through the fail-closed loader and points at chrome.exe.
+    profile = load_profile(path)
+    assert profile.name == "chrome"
+    assert profile.binary.lower().endswith("chrome.exe")
+    assert profile.network.mode == "on"
+
+
+def _patch_windows_box(monkeypatch, *, start_exe=r"C:\Sbie\Start.exe"):
+    """Stub the Sandboxie primitives _launch_windows reaches into.
+
+    Returns a dict the test reads: the ensure_box call, the Popen command and
+    env, so the orchestration can be checked without Sandboxie or a real app.
+    """
+    from corebytes.appbox import launcher
+    from corebytes.sandbox.windows import box as winbox
+    from corebytes.sandbox.windows import hidden as hidden_mod
+    from corebytes.sandbox.windows import spawn_env as spawn_env_mod
+
+    seen: dict = {"ensure": None, "command": None, "env": None}
+
+    monkeypatch.setattr(winbox, "find_start_exe", lambda: Path(start_exe))
+
+    def _ensure(name, **kw):
+        seen["ensure"] = (name, kw)
+        return True
+
+    monkeypatch.setattr(winbox, "ensure_box", _ensure)
+    # A recognisable scrubbed env, so the test can prove os.environ was not used.
+    monkeypatch.setattr(
+        spawn_env_mod, "sandbox_spawn_env", lambda: {"SystemRoot": r"C:\Windows"}
+    )
+    monkeypatch.setattr(hidden_mod, "hidden_kwargs", lambda: {})
+
+    class _P:
+        pid = 99
+
+        def wait(self) -> int:
+            return 0
+
+    def _popen(command, env=None, **kw):
+        seen["command"] = command
+        seen["env"] = env
+        return _P()
+
+    monkeypatch.setattr(launcher.subprocess, "Popen", _popen)
+    return seen
+
+
+def _win_profile(tmp_path: Path, *, net: str = "on", allowlist: str = ""):
+    """A profile whose binary is a real file on disk, so the Windows
+    binary-exists preflight passes. Returns (profile, binary_path)."""
+    exe = tmp_path / "demo.exe"
+    exe.write_bytes(b"MZ")  # a real file at an absolute path
+    body = _TEMPLATE.format(net=net, allowlist=allowlist).replace(
+        'binary = "/usr/bin/demo"', f'binary = "{exe.as_posix()}"'
+    )
+    file = tmp_path / "winp.toml"
+    file.write_text(body)
+    return load_profile(file), exe
+
+
+def test_launch_windows_ensures_persistent_box_and_scrubbed_spawn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Windows path makes a persistent app box, then spawns Start.exe."""
+    from corebytes.appbox import launcher
+
+    seen = _patch_windows_box(monkeypatch)
+    registry = BoxRegistry(root=tmp_path / "boxes")
+    profile, exe = _win_profile(tmp_path, net="on")
+
+    proc = launcher._launch_windows(profile, ["--headless"], registry=registry)
+
+    assert proc.pid == 99
+    name, kw = seen["ensure"]
+    # app_box_name prefixes the profile name; a persistent app box that does not
+    # drop admin (DropAdminRights=y bricks the spawn on the running build) and is
+    # online (network 'on' -> no offline wall).
+    assert name.endswith("demo")
+    assert kw["auto_delete"] is False
+    assert kw["intent"] == "app"
+    assert kw["drop_admin"] is False
+    assert kw["offline"] is False
+    # Start.exe launched the app in that box, with the extra args appended.
+    cmd = seen["command"]
+    assert cmd[0].endswith("Start.exe")
+    assert any(c == f"/box:{name}" for c in cmd)
+    assert exe.as_posix() in cmd
+    assert cmd[-1] == "--headless"
+    # The box ran with the scrubbed env, never CoreBytes' own (invariant 10).
+    assert seen["env"] == {"SystemRoot": r"C:\Windows"}
+    # The launch is recorded, never the isolation state.
+    assert registry.status("demo").launched is True
+    assert registry.status("demo").isolation_tested is False
+
+
+def test_launch_windows_offline_raises_wall_when_network_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from corebytes.appbox import launcher
+
+    seen = _patch_windows_box(monkeypatch)
+    profile, _ = _win_profile(tmp_path, net="off")
+    launcher._launch_windows(profile, [], registry=BoxRegistry(root=tmp_path / "b"))
+    _name, kw = seen["ensure"]
+    assert kw["offline"] is True  # the box gets the outbound wall
+
+
+def test_launch_windows_allowlist_fails_before_touching_sandboxie(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A network allowlist is not enforceable on Windows: refuse, box untouched."""
+    from corebytes.appbox import launcher
+
+    seen = _patch_windows_box(monkeypatch)
+    profile = _profile(tmp_path, net="allowlist", allowlist='allowlist = ["x.com"]')
+    with pytest.raises(LaunchError):
+        launcher._launch_windows(profile, [], registry=BoxRegistry(root=tmp_path / "b"))
+    # Fail closed: no box was prepared and nothing was spawned.
+    assert seen["ensure"] is None
+    assert seen["command"] is None
+
+
+def test_launch_windows_sandboxie_missing_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from corebytes.appbox import launcher
+    from corebytes.sandbox.windows import box as winbox
+
+    def _missing() -> Path:
+        raise winbox.SandboxieMissing("no Start.exe")
+
+    monkeypatch.setattr(winbox, "find_start_exe", _missing)
+    profile, _ = _win_profile(tmp_path, net="on")
+    with pytest.raises(LaunchError):
+        launcher._launch_windows(profile, [], registry=BoxRegistry(root=tmp_path / "b"))
+
+
+def test_launch_windows_missing_binary_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A profile whose absolute binary does not exist fails with a clear error
+    *before* Sandboxie is touched - not the cryptic 'Could not invoke program'."""
+    from corebytes.appbox import launcher
+
+    seen = _patch_windows_box(monkeypatch)
+    # binary = /usr/bin/demo (absolute, does not exist on the test machine).
+    profile = _profile(tmp_path, net="on")
+    with pytest.raises(LaunchError, match="not found"):
+        launcher._launch_windows(profile, [], registry=BoxRegistry(root=tmp_path / "b"))
+    # Fail closed: no box prepared, nothing spawned.
+    assert seen["ensure"] is None
+    assert seen["command"] is None
 
 
 def test_gated_spawn_does_not_leak_host_secrets_to_the_box(

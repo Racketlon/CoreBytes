@@ -160,6 +160,31 @@ class TestCacheHit:
         _, stored = cache.puts[0]
         assert stored["blocked"] is True
 
+    def test_inconclusive_run_is_not_cleared_or_cached(self, capture, wire, tmp_path):
+        """
+        A detonation that did not conclude (box never started, tracer lost,
+        or a timeout) must not read as clean: the pre-detonation overview is
+        overridden with an inconclusive note carrying the trusted reason, and
+        no clean entry is cached, so a rerun truly re-detonates (invariant 8,
+        fail closed).
+        """
+        cache, rec = wire(entry={"stages": ["static"], "file": "old"})
+        rec["sandbox_stage"].value = (
+            "[sandbox] signal: verdict is inconclusive "
+            "(Windows detonation needs administrator rights)"
+        )
+        buf = capture(pipeline)
+        pipeline.run_pipeline(_args(), _path(tmp_path))
+
+        out = buf.getvalue().lower()
+        assert "inconclusive" in out
+        # The actionable reason rides along from the trusted marker.
+        assert "administrator" in out
+        # A run that observed nothing is never stored as a (clean) result.
+        assert cache.puts == []
+        # Inconclusive is not a behaviour finding: no "stopped" report fires.
+        assert rec["run_ai_assessment"].calls == []
+
     def test_no_cache_flag_reruns_scanners_but_still_checks_block(
         self, capture, wire, tmp_path
     ):

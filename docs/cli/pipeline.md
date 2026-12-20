@@ -46,7 +46,9 @@ flowchart TD
   SR --> EV["sandbox_evidence(output) → findings"]
   EV --> F2{"findings?"}
   F2 -->|yes| REC["recompute required_verdict(+findings)<br/>+ 2nd AI 'Sandbox stopped this file'"]
-  F2 -->|no| KEEP["keep the overview (fallback_ai)"]
+  F2 -->|no| INC{"sandbox_inconclusive?<br/>(trusted marker)"}
+  INC -->|yes| INCR["'Analysis inconclusive' note<br/>(trusted reason, fail closed) → NO cache.put"]
+  INC -->|no| KEEP["keep the overview (fallback_ai)"]
   REC --> PUT["cache.put(blocked=bool(findings))"]
   KEEP --> PUT
 ```
@@ -83,6 +85,24 @@ After the (monitored) detonation:
 
 A run whose monitor caught nothing stores `fallback_ai` (the overview) and
 `blocked=False`.
+
+### Inconclusive runs fail closed (never "clean")
+
+A detonation that could not be **observed to completion** — the sandbox box
+never started (e.g. a Windows run launched without administrator rights, so
+Sandboxie was never configured), the tracer was lost, or the sample outran the
+policy timeout — must never clear a file: an un-observed run has seen no
+behaviour. The backends mark such a run by appending the trusted
+`inconclusive_marker()` line (`sandbox/result.py`,
+`[sandbox] signal: verdict is inconclusive (<reason>)`), read only from the
+backend's own marker, never from a sample-printed line. When there are no
+behaviour findings, `_sandbox_report` consults `sandbox_inconclusive(output)`:
+if set, it **overrides** the pre-detonation overview with a yellow
+"Analysis inconclusive" note carrying the trusted reason (on Windows this
+surfaces the "relaunch as administrator" guidance), phrased by the pipeline and
+never the model (invariant 4), and it **does not cache** the run — so a rerun
+truly re-detonates instead of being served a stale "clean" answer. This keeps
+the CLI in step with the GUI, which already fails closed on the same marker.
 
 ## What the pipeline deliberately does not do
 

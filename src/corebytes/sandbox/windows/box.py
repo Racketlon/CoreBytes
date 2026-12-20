@@ -255,6 +255,46 @@ def find_config_folder(install_folder: Path | None = None) -> Path:
     )
 
 
+def _closed_path_blocks_sample(closed: Path, sample_parent: Path | None) -> bool:
+    """
+    True when closing ``closed`` would stop the sample from running.
+
+    Summary:
+        Sandboxie refuses to EXECUTE a binary whose path lies at or under a
+        ``ClosedFilePath``, even when a ``ReadFilePath`` grant re-opens a
+        subfolder (observed as access-denied / code 5 on the lab guest). So a
+        ``ClosedFilePath`` that equals the sample's own folder, or any ancestor
+        of it, would also block the box launcher (which is staged beside the
+        sample) and the sample itself from ever starting - the detonation then
+        never launches. Such a folder must therefore be left open; the sample's
+        parent is instead re-opened read-only with ``ReadFilePath``, which still
+        blocks writes there. This is the guard that keeps a sample located under
+        a protected tree (e.g. ``C:\\Program Files\\...`` or a subfolder of the
+        user's Downloads) runnable.
+
+    Args:
+        closed (Path): A folder about to be added as a ``ClosedFilePath``.
+        sample_parent (Path | None): The sample's own parent folder, or None
+            when no sample path is known (nothing to protect against).
+
+    Returns:
+        bool: True when ``sample_parent`` is ``closed`` or lives under it, so
+        ``closed`` must NOT be closed; False otherwise.
+
+    """
+    if sample_parent is None:
+        return False
+    # PureWindowsPath comparison is case-insensitive and never touches the
+    # filesystem, so it is correct for the Windows paths this box config holds
+    # (and testable off Windows). is_relative_to is True for the equal case too.
+    try:
+        closed_pure = PureWindowsPath(str(closed))
+        parent_pure = PureWindowsPath(str(sample_parent))
+    except (TypeError, ValueError):
+        return False
+    return parent_pure.is_relative_to(closed_pure)
+
+
 def ensure_box(
     name: str,
     offline: bool,
@@ -365,14 +405,24 @@ def ensure_box(
                         body = body.replace(line + "\n", "")
                     body = body.rstrip("\n") + "\n" + wanted + "\n"
                     patched = True
-                # A stale ClosedFilePath equal to the current sample's parent
+                # A stale ClosedFilePath at OR ABOVE the current sample's parent
                 # collides with ReadFilePath and makes Sandboxie refuse the
-                # launch ("Access is denied", code 5). Remove it on repair.
+                # launch ("Access is denied", code 5) - it cannot execute a
+                # binary under a ClosedFilePath even with the read grant. Strip
+                # every such line on repair, not only one that exactly equals the
+                # parent: a box created for a sample elsewhere - or before this
+                # guard existed - must still launch a sample that lives under a
+                # closed tree (e.g. a browser in C:\Program Files, whose box kept
+                # ClosedFilePath=C:\Program Files from the hardening set). A
+                # closure that does not sit above this sample is left intact.
                 parent = Path(sample_path).resolve().parent
-                stale = f"ClosedFilePath={parent}"
-                if stale in body.splitlines():
-                    body = body.replace(stale + "\n", "")
-                    patched = True
+                for line in list(body.splitlines()):
+                    if not line.startswith("ClosedFilePath="):
+                        continue
+                    closed = Path(line.split("=", 1)[1])
+                    if _closed_path_blocks_sample(closed, parent):
+                        body = body.replace(line + "\n", "")
+                        patched = True
                 if patched:
                     text = text[:start] + body + text[end:]
         if offline:
@@ -407,19 +457,33 @@ def ensure_box(
             )
             for relative in SANDBOXIE_CLOSED_PROFILE_PATHS:
                 folder = home / relative
-                # Never close the sample's own parent: Sandboxie refuses to
-                # execute a binary under a ClosedFilePath even with a read
-                # grant. ReadFilePath on that folder already makes it
-                # read-only, so writes there are still blocked.
-                if parent is not None and folder.resolve() == parent.resolve():
+                # Never close the sample's own folder or an ancestor of it:
+                # Sandboxie refuses to execute a binary at or under a
+                # ClosedFilePath even with a read grant, so closing one would
+                # stop the sample (and the box launcher beside it) from ever
+                # running. ReadFilePath on the parent (added below) still makes
+                # that folder read-only. The ancestor test matters for a sample
+                # in a SUBFOLDER of a closed path (e.g. Downloads\x\s.exe): an
+                # exact-match-only guard would wrongly close Downloads and the
+                # detonation would never launch.
+                if _closed_path_blocks_sample(folder, parent):
                     continue
                 lines.append(f"ClosedFilePath={folder}")
-            # Extra hardening: non-profile system locations.
+            # Extra hardening: non-profile system locations. Same guard - a
+            # sample legitimately living under one of these (e.g. a browser in
+            # C:\Program Files) must stay executable, so an ancestor of the
+            # sample is left open and its parent is re-opened read-only below.
+            # Without this guard the box closed C:\Program Files, Sandboxie
+            # denied executing the launcher staged beside such a sample, and the
+            # detonation launched nothing at all (only the Sandboxie services
+            # ever appeared in the box).
             for extra in (
                 "C:\\ProgramData",
                 "C:\\Program Files",
                 "C:\\Program Files (x86)",
             ):
+                if _closed_path_blocks_sample(Path(extra), parent):
+                    continue
                 lines.append(f"ClosedFilePath={extra}")
             if sample_path is not None:
                 lines.append(f"ReadFilePath={parent}")

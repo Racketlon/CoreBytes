@@ -314,6 +314,11 @@ def create_exe_file() -> bool:
                 "src/corebytes/analysis/static/yara"
                 + os.pathsep
                 + "corebytes/analysis/static/yara",
+                # Ship the official app-box profiles where OFFICIAL_PROFILES_DIR
+                # resolves them in the frozen app (sys._MEIPASS/profiles), so
+                # `corebytes run --profile <name>` finds them.
+                "--add-data",
+                "profiles" + os.pathsep + "profiles",
                 # The Windows box launcher: bundle it where box_launcher_source()
                 # resolves it inside the frozen app, so a detonation never falls
                 # back to an un-scrubbed launch (it fails closed without it).
@@ -338,6 +343,7 @@ def create_exe_file() -> bool:
                 # resolve the version inside the frozen app (--version).
                 "--copy-metadata=corebytes",
                 "--collect-submodules=corebytes.analysis",
+                "--collect-submodules=corebytes.appbox",
                 "--collect-submodules=corebytes.ai",
                 "--collect-submodules=corebytes.cli",
                 "--collect-submodules=corebytes.config",
@@ -417,6 +423,11 @@ def create_cli_exe_file() -> bool:
                 "src/corebytes/analysis/static/yara"
                 + os.pathsep
                 + "corebytes/analysis/static/yara",
+                # Ship the official app-box profiles where OFFICIAL_PROFILES_DIR
+                # resolves them in the frozen app (sys._MEIPASS/profiles), so
+                # `corebytes run --profile <name>` finds them.
+                "--add-data",
+                "profiles" + os.pathsep + "profiles",
                 # The Windows box launcher: bundle it where box_launcher_source()
                 # resolves it inside the frozen app, so a detonation never falls
                 # back to an un-scrubbed launch (it fails closed without it).
@@ -441,6 +452,9 @@ def create_cli_exe_file() -> bool:
                 # resolve the version inside the frozen app (--version).
                 "--copy-metadata=corebytes",
                 "--collect-submodules=corebytes.analysis",
+                # app boxes: entry.py's `run` mode lazily imports this; collect
+                # it so `corebytes run --profile ...` resolves in the frozen CLI.
+                "--collect-submodules=corebytes.appbox",
                 "--collect-submodules=corebytes.ai",
                 "--collect-submodules=corebytes.cli",
                 "--collect-submodules=corebytes.config",
@@ -451,7 +465,13 @@ def create_cli_exe_file() -> bool:
                 "--collect-data=corebytes",
                 "--paths",
                 "src",
-                "src/corebytes/cli/main.py",
+                # Enter through cli/entry.py (the console-script entry point),
+                # NOT cli/main.py: entry.py runs _force_utf8_stdio() (so a cp1252
+                # console cannot crash the banner) and the executable-mode
+                # dispatch (run/daemon/helper/settings). Freezing main.py directly
+                # bypassed both, so `corebytes run --profile ...` crashed in
+                # welcome() on a legacy console instead of launching an app box.
+                "src/corebytes/cli/entry.py",
                 "--distpath",
                 str(Path(PATH) / WIX_PACKAGES_FOLDER),
             ],

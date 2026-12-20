@@ -202,6 +202,44 @@ def test_resolve_auto_policy_clamps_untrusted_companion(tmp_path, monkeypatch):
     assert default_policy.intent == "detonate"
 
 
+def test_save_app_policy_binds_trust_to_the_real_file(tmp_path, monkeypatch):
+    # Regression: "Save app policy" must bind the .trusted marker to the
+    # resolved binary's bytes, not the bare stem. Passing the stem wrote a
+    # hashless marker, so every saved app policy was distrusted and clamped
+    # back to detonate - the "saved policy runs as detonate" bug.
+    from corebytes.sandbox import policy as base_policy
+
+    monkeypatch.setattr(service, "SANDBOX_CONFIG_FOLDER", tmp_path)
+    monkeypatch.setattr(base_policy, "SANDBOX_CONFIG_FOLDER", tmp_path)
+    binary = tmp_path / "firefox"
+    binary.write_text("firefox binary bytes")
+
+    service.save_app_policy("firefox", "browser", app_path=binary)
+
+    # The marker binds to the file's bytes (carries a sha256 line) ...
+    assert "sha256=" in (tmp_path / "firefox.trusted").read_text()
+    # ... so resolving the app keeps the saved (browser) intent, not detonate.
+    assert service.resolve_auto_policy(binary, "app").intent == "browser"
+
+
+def test_save_app_policy_resolves_command_on_path(tmp_path, monkeypatch):
+    # The policy editors hold only the stem; a command stem is re-resolved on
+    # PATH exactly like Target builds it, so the marker still binds to the real
+    # binary without the caller threading the path through.
+    from corebytes.sandbox import policy as base_policy
+
+    monkeypatch.setattr(service, "SANDBOX_CONFIG_FOLDER", tmp_path)
+    monkeypatch.setattr(base_policy, "SANDBOX_CONFIG_FOLDER", tmp_path)
+    binary = tmp_path / "wireshark"
+    binary.write_text("wireshark binary bytes")
+    monkeypatch.setattr(service.shutil, "which", lambda name: str(binary))
+
+    service.save_app_policy_values("wireshark", {"intent": "app"})
+
+    assert "sha256=" in (tmp_path / "wireshark.trusted").read_text()
+    assert service.resolve_auto_policy(binary, "app").intent == "app"
+
+
 def test_analyze_returns_structured_report(tmp_path, monkeypatch, isolated_settings):
     sample = tmp_path / "sample.exe"
     sample.write_bytes(b"MZ")

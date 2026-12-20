@@ -28,6 +28,7 @@ One doc per package; this map links them and says how they fit.
 | AI | [verdict writer](ai/ai.md) · [investigation](ai/investigation.md) |
 | Interfaces | [GUI](gui/gui.md) · [human gate](security/human-gate.md) |
 | Config | [configs (tunable) + constants (ABI)](config/configs.md) · [user settings](config/settings.md) |
+| Examples / recipes | [overview](examples/README.md) · [app-box profiles](examples/app-box-profiles.md) · [detonation policies](examples/detonation-policies.md) · [settings](examples/settings.md) · [custom monitors](examples/custom-monitors.md) · [daemon & jobs](examples/daemon-and-jobs.md) |
 | Cross-cutting | [utils](utils/utils.md) · [security audit log](security/audit.md) · [testing](testing.md) |
 
 ---

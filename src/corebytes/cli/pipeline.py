@@ -33,6 +33,9 @@ Already analysed file (cache hit):
 
 from pathlib import Path
 
+from rich.panel import Panel
+from rich.text import Text
+
 from corebytes.cli.arguments import sample_arguments
 from corebytes.cli.cache_view import show_cache_hit
 from corebytes.cli.context import collected_data, console
@@ -48,11 +51,13 @@ from corebytes.cli.verdict import (
     osint_statement,
     required_verdict,
     sandbox_evidence,
+    sandbox_inconclusive,
     static_summary,
     summary_line,
     wanted_stages,
 )
 from corebytes.core.analysis_cache import AnalysisCache, hash_file
+from corebytes.sandbox.result import KILL_MARKER
 
 
 def run_pipeline(args, path: Path, can_detonate: bool = True) -> None:
@@ -294,6 +299,31 @@ def run_pipeline(args, path: Path, can_detonate: bool = True) -> None:
     )
 
 
+def _inconclusive_reason(sandbox_output: str | None) -> str:
+    """
+    Pull the human reason out of the trusted inconclusive marker.
+
+    The reason is read only from the sandbox's own trusted kill-marker
+    line (``[sandbox] signal: ...``), never from a sample-printed line: a
+    sample must not be able to write the text shown beside an inconclusive
+    verdict (invariant 3). The marker is single-line by construction, so
+    the whole reason is the text after the marker prefix.
+
+    Args:
+        sandbox_output (str | None): The captured sandbox output.
+
+    Returns:
+        str: The reason text (capped), or "" when no marker is present.
+
+    """
+    for line in str(sandbox_output or "").splitlines():
+        if line.startswith(KILL_MARKER):
+            # Everything after the "signal:" prefix is the trusted reason;
+            # cap it so a long launch-failure message stays a one-line note.
+            return line.split(":", 1)[1].strip()[:300]
+    return ""
+
+
 def _sandbox_report(
     args,
     path: Path,
@@ -329,6 +359,10 @@ def _sandbox_report(
 
     """
     sandbox_findings = sandbox_evidence(sandbox_output)
+    # An un-observed run (box never started, tracer lost, or the sample
+    # outran the policy timeout) is read from the trusted marker only, never
+    # from a sample-printed line (invariant 3). It must not read as clean.
+    inconclusive = sandbox_inconclusive(sandbox_output)
     if sandbox_findings:
         collected_data.append(f"Sandbox behaviour: {sandbox_findings}")
         required = required_verdict(
@@ -351,10 +385,34 @@ def _sandbox_report(
             title="Sandbox stopped this file",
             with_disclaimer=False,
         )
+    elif inconclusive:
+        # The detonation never produced a behavioural verdict, so the
+        # pre-detonation "clean" overview must not stand as a clearance
+        # (invariant 8, fail closed). Override it with an explicit
+        # inconclusive note that carries the trusted reason - on Windows
+        # this surfaces the "relaunch as administrator" guidance - and
+        # phrase it here, never through the AI (invariant 4).
+        reason = _inconclusive_reason(sandbox_output)
+        ai_text = (
+            "The sandbox run did not complete"
+            + (f" ({reason})" if reason else "")
+            + ", so there is no behavioural verdict and this file is not "
+            "cleared on behaviour. Rerun the analysis for a complete result."
+        )
+        console.print(
+            Panel(
+                Text(ai_text, style="yellow"),
+                title="Analysis inconclusive",
+                border_style="yellow",
+            )
+        )
     else:
         ai_text = fallback_ai
 
-    if digest:
+    # Never cache an un-observed run: a clean-looking entry would serve the
+    # same "clean" answer on every later run of these bytes without ever
+    # detonating them again. Leaving it uncached forces a real rerun.
+    if digest and not inconclusive:
         static_count, static_titles = static_summary(static_result)
         # The entry may only claim stages it truly answered. "wanted"
         # stays flag-driven for the cache lookup; the claim holds only

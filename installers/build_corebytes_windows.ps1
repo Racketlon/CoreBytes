@@ -150,8 +150,11 @@ if ((Test-Path $venvPy) -and (Test-Path $marker) -and -not $Force) {
         # --seed puts pip into the venv: Build-Engine installs the engine wheel
         # (and, if needed, maturin) with "$venvPy -m pip", which a bare uv venv
         # lacks. Without it the uv path fails where the python -m venv fallback
-        # (which seeds pip via ensurepip) would not.
-        & $uv venv --seed --python $BuildPy $BuildVenv
+        # (which seeds pip via ensurepip) would not. --clear recreates an
+        # existing venv in place, so a -Force rebuild actually re-seeds pip
+        # instead of failing "virtual environment already exists" and leaving a
+        # pip-less venv behind.
+        & $uv venv --seed --clear --python $BuildPy $BuildVenv
         if (-not (Test-Path $venvPy)) { Die("build venv python missing") }
     } else {
         Note("uv not available - falling back to python -m venv + pip")

@@ -480,11 +480,27 @@ class WindowsSandbox:
                     # Had a process, has none: the sample fell over or
                     # exited on its own - the run is over.
                     break
-                elif time.monotonic() - start > SANDBOXIE_LAUNCH_WINDOW_SECONDS:
-                    # Nothing surfaced within the launch window: no
-                    # process, no trace event - Sandboxie refused the
-                    # launch. The first output line carries Start.exe's
-                    # own complaint for the log.
+                elif (
+                    process.poll() is not None
+                    and time.monotonic() - start > SANDBOXIE_LAUNCH_WINDOW_SECONDS
+                ):
+                    # Nothing surfaced within the launch window AND the box
+                    # launcher has itself exited: no process, no trace event,
+                    # and nothing is still blocked on a running sample -
+                    # Sandboxie refused the launch. The first output line
+                    # carries Start.exe's own complaint for the log.
+                    #
+                    # The launcher-exited guard matters: cb_box_launcher runs
+                    # the sample with Command::status() and stays alive for as
+                    # long as the sample runs, so a launcher that is STILL alive
+                    # proves the sample is running even when the sample_only pid
+                    # filter has not surfaced its pid yet (a heavy GUI app such
+                    # as a browser in a locked-down detonate box takes well over
+                    # the launch window to settle, and its pid can be filtered
+                    # as a box service meanwhile). Treating that as a refusal
+                    # crashed the whole run with SandboxLaunchError; instead keep
+                    # watching until the policy deadline, where it ends as an
+                    # inconclusive timeout like any other long-running sample.
                     launch_failed = True
                     break
                 # /listpids is itself a subprocess call with real cost;

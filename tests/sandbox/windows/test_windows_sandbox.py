@@ -356,6 +356,31 @@ class TestRunLoop:
         assert result.exit_code == 2
         assert result.stopped is False
 
+    def test_live_launcher_without_a_surfaced_pid_is_not_a_launch_failure(
+        self, wiring, tmp_path, monkeypatch
+    ):
+        # A heavy GUI app (e.g. a browser) runs and the box launcher stays
+        # blocked on it, but its pid never surfaces through the sample_only
+        # filter and no trace line appears. The launcher still being alive
+        # proves the sample is running, so the run must NOT crash with
+        # SandboxLaunchError (the chrome-in-detonate regression); it ends as an
+        # inconclusive timeout at the policy deadline like any other live
+        # sample. Fail-closed: the result is inconclusive, never clean.
+        monkeypatch.setattr(sandbox_module, "SANDBOXIE_LAUNCH_WINDOW_SECONDS", 0.05)
+        monkeypatch.setattr(sandbox_module, "SANDBOXIE_POLL_SECONDS", 0.01)
+        monkeypatch.setattr(sandbox_module, "_build_tail", lambda _p, _b: FakeTail())
+        sandbox = WindowsSandbox(monitor=FakeMonitor())
+        # exit_after huge: poll() keeps reading None, i.e. the launcher stays
+        # alive for the whole run (never reaped early).
+        wiring["set_process"](FakeProcess(exit_after=10_000))
+        wiring["calls"]["pids_result"] = []  # pid never surfaces
+        result = sandbox.run(
+            _sample(tmp_path), policy=Policy(name="live", trace=False, timeout=1)
+        )
+        assert result.timed_out is True
+        assert result.stopped is False
+        assert "inconclusive" in result.output
+
     def test_disposable_box_contents_are_deleted_after_the_run(self, wiring, tmp_path):
         sandbox = WindowsSandbox(monitor=FakeMonitor())
         wiring["set_process"](FakeProcess(exit_after=1, code=0))

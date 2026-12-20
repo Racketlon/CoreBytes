@@ -147,7 +147,11 @@ if ((Test-Path $venvPy) -and (Test-Path $marker) -and -not $Force) {
     Note("build venv already populated - reusing (-Force to redo)")
 } else {
     if ($uv) {
-        & $uv venv --python $BuildPy $BuildVenv
+        # --seed puts pip into the venv: Build-Engine installs the engine wheel
+        # (and, if needed, maturin) with "$venvPy -m pip", which a bare uv venv
+        # lacks. Without it the uv path fails where the python -m venv fallback
+        # (which seeds pip via ensurepip) would not.
+        & $uv venv --seed --python $BuildPy $BuildVenv
         if (-not (Test-Path $venvPy)) { Die("build venv python missing") }
     } else {
         Note("uv not available - falling back to python -m venv + pip")
@@ -168,6 +172,14 @@ if ((Test-Path $venvPy) -and (Test-Path $marker) -and -not $Force) {
     if ($LASTEXITCODE -ne 0) { Die("wheel install failed (rc=$LASTEXITCODE)") }
     & $venvPy -c "import PyInstaller, lief, pefile, unicorn, yara, oletools.olevba, ollama, rich, requests"
     if ($LASTEXITCODE -ne 0) { Die("bundle dependencies not all importable in the build venv") }
+    # Install corebytes itself, metadata only (no deps): PyInstaller's
+    # --copy-metadata=corebytes needs a discoverable corebytes dist-info, exactly
+    # as the Linux build gets from its `uv sync`. The engine and third-party
+    # deps are installed separately; this is offline (--no-index) and builds the
+    # metadata with the setuptools backend already in the kit (--no-build-
+    # isolation). Editable keeps imports resolving to src\, like --paths src.
+    & $venvPy -m pip install --no-index --no-build-isolation --no-deps -e $Root
+    if ($LASTEXITCODE -ne 0) { Die("corebytes metadata install failed (rc=$LASTEXITCODE)") }
     Set-Content -Path $marker -Value "ok"
 }
 Good("build venv ready with pyinstaller + analysis deps")

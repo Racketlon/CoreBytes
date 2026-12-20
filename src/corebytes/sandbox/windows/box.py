@@ -405,14 +405,24 @@ def ensure_box(
                         body = body.replace(line + "\n", "")
                     body = body.rstrip("\n") + "\n" + wanted + "\n"
                     patched = True
-                # A stale ClosedFilePath equal to the current sample's parent
+                # A stale ClosedFilePath at OR ABOVE the current sample's parent
                 # collides with ReadFilePath and makes Sandboxie refuse the
-                # launch ("Access is denied", code 5). Remove it on repair.
+                # launch ("Access is denied", code 5) - it cannot execute a
+                # binary under a ClosedFilePath even with the read grant. Strip
+                # every such line on repair, not only one that exactly equals the
+                # parent: a box created for a sample elsewhere - or before this
+                # guard existed - must still launch a sample that lives under a
+                # closed tree (e.g. a browser in C:\Program Files, whose box kept
+                # ClosedFilePath=C:\Program Files from the hardening set). A
+                # closure that does not sit above this sample is left intact.
                 parent = Path(sample_path).resolve().parent
-                stale = f"ClosedFilePath={parent}"
-                if stale in body.splitlines():
-                    body = body.replace(stale + "\n", "")
-                    patched = True
+                for line in list(body.splitlines()):
+                    if not line.startswith("ClosedFilePath="):
+                        continue
+                    closed = Path(line.split("=", 1)[1])
+                    if _closed_path_blocks_sample(closed, parent):
+                        body = body.replace(line + "\n", "")
+                        patched = True
                 if patched:
                     text = text[:start] + body + text[end:]
         if offline:

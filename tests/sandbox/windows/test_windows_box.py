@@ -277,6 +277,33 @@ class TestIni:
         assert "OpenFilePath=" not in text
         assert runs  # config was reloaded after the repair
 
+    def test_reuse_box_removes_a_closure_above_the_sample(self, monkeypatch, tmp_path):
+        """
+        A reused box may carry a ClosedFilePath ABOVE the new sample (e.g.
+        C:\\Program Files kept from the hardening set, now holding the sample).
+        Sandboxie cannot execute a binary under a ClosedFilePath, so the repair
+        must strip any closure at or above the sample's parent - not only one
+        that exactly equals it - or the detonation launches nothing.
+        """
+        sub = tmp_path / "app" / "bin"
+        ini, _runs = self._fake_config(
+            monkeypatch,
+            tmp_path,
+            "[DefaultBox]\n\n[corebytes-same]\nEnabled=y\n"
+            f"ClosedFilePath={tmp_path}\n",
+        )
+        ensure_box(
+            "corebytes-same",
+            offline=True,
+            auto_delete=True,
+            intent="detonate",
+            sample_path=sub / "sample.exe",
+        )
+        text = ini.read_text(encoding="utf-8")
+        # The ancestor closure is removed; the sample's own folder is read-only.
+        assert f"ClosedFilePath={tmp_path}" not in text
+        assert f"ReadFilePath={sub}" in text
+
     def test_app_box_keeps_the_normal_view(self, monkeypatch, tmp_path):
         ini, _runs = self._fake_config(monkeypatch, tmp_path, "[DefaultBox]\n")
         ensure_box("corebytes-app", offline=False, auto_delete=False, intent="app")

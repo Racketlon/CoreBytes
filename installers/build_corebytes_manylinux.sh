@@ -4,26 +4,30 @@
 #
 # The dev host can run a bleeding-edge glibc (e.g. 2.44); a PyInstaller bundle
 # built there only runs on equally new systems. This script runs the normal
-# installers/build_corebytes.sh inside the manylinux_2_28 image (glibc 2.28, so
-# the result runs on virtually every distribution from ~2019 on). It builds in
-# an isolated copy of the tracked tree, so the host checkout, its .venv and
-# rust/target are never touched. The artifact lands in dist-manylinux/.
+# installers/build_corebytes.sh inside a manylinux image so the result runs on
+# virtually every distribution from a few years back. It builds in an isolated
+# copy of the tracked tree, so the host checkout, its .venv and rust/target are
+# never touched. The artifact lands in dist-manylinux/.
 #
 # Usage:
 #   installers/build_corebytes_manylinux.sh          # CLI installer only
 #   installers/build_corebytes_manylinux.sh --gui     # CLI + GUI + combined
 #
-# The GUI is built portably too: PySide6 (>= 6.3) ships a manylinux_2_28 wheel,
-# so the Qt libraries it bundles target glibc 2.28 like everything else. A GUI
-# built on the dev host instead pulls in the host's glibc (e.g. GLIBC_2.43),
-# which is exactly why the released desktop app failed to start on older
-# distributions such as REMnux (glibc 2.39). Build it here, never on the host.
+# Image baseline, picked automatically below:
+#   CLI only -> manylinux_2_28 (glibc 2.28, widest reach, ~2019 on).
+#   --gui    -> manylinux_2_34 (glibc 2.34): PySide6's Linux wheels floor at
+#               manylinux_2_34, so an older image cannot install it. glibc 2.34
+#               still covers every distribution from ~2021 on (e.g. REMnux's
+#               2.39, Ubuntu 22.04's 2.35).
+#
+# The GUI must be built here, never on the dev host: a host build bakes in the
+# host's glibc (e.g. GLIBC_2.43), which is exactly why the released desktop app
+# failed to start on older distributions such as REMnux (glibc 2.39).
 #
 # Requires a running Docker daemon the caller can reach (membership in the
 # docker group, or rootless Docker). It is a build only - no sample runs here.
 set -euo pipefail
 
-IMAGE="${COREBYTES_MANYLINUX_IMAGE:-quay.io/pypa/manylinux_2_28_x86_64}"
 OUT="$(pwd)/dist-manylinux"
 mkdir -p "${OUT}"
 
@@ -35,6 +39,20 @@ for arg in "$@"; do
     *) echo "unknown argument: ${arg} (only --gui is accepted)" >&2; exit 2 ;;
   esac
 done
+
+# Pick the build image by baseline. A CLI-only build uses manylinux_2_28
+# (glibc 2.28) for the widest reach. A --gui build must use manylinux_2_34
+# (glibc 2.34): PySide6's Linux wheels floor at manylinux_2_34, so an older
+# image cannot install it. glibc 2.34 still covers every distribution from
+# ~2021 on (e.g. REMnux's 2.39, Ubuntu 22.04's 2.35). An explicit
+# COREBYTES_MANYLINUX_IMAGE overrides either default.
+if [ -n "${COREBYTES_MANYLINUX_IMAGE:-}" ]; then
+  IMAGE="${COREBYTES_MANYLINUX_IMAGE}"
+elif [ "${BUILD_GUI}" = "1" ]; then
+  IMAGE="quay.io/pypa/manylinux_2_34_x86_64"
+else
+  IMAGE="quay.io/pypa/manylinux_2_28_x86_64"
+fi
 
 echo "Building the portable Linux installer in ${IMAGE} (gui=${BUILD_GUI}) ..."
 # The inner script: clean tracked-only copy (no host .venv/target/.git), install

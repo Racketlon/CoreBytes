@@ -27,6 +27,7 @@ from corebytes.config.configs import (
     SANDBOX_CONFIG_FOLDER,
     SANDBOXIE_LAUNCH_WINDOW_SECONDS,
     SANDBOXIE_POLL_SECONDS,
+    SANDBOXIE_REAP_TIMEOUT_SECONDS,
     SYSMON_SETTLE_GRACE_SECONDS,
     SYSMON_SETTLE_QUICK_SECONDS,
 )
@@ -521,7 +522,28 @@ class WindowsSandbox:
                 # one last terminate sweep is cheap and safe either way.
                 if box.list_box_pids(box_name, start_exe, sample_only=True):
                     box.terminate_box(box_name, start_exe)
-            process.wait(timeout=30)
+            try:
+                process.wait(timeout=SANDBOXIE_REAP_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                # Start.exe has not returned in the reap window. This is the
+                # GUI-app case: the box launcher runs the sample with
+                # Command::status() and so blocks until the sample exits, and a
+                # browser (or any app that stays open) never does. The box was
+                # already terminated above, but the host-side Start.exe can
+                # outlive that teardown by longer than the window. Force it down
+                # rather than let an uncaught TimeoutExpired crash the whole run
+                # with a raw subprocess error. Fail closed: the box is
+                # terminated, so the sample cannot still be running - one more
+                # terminate sweep, then kill Start.exe and reap it.
+                box.terminate_box(box_name, start_exe)
+                process.kill()
+                try:
+                    process.wait(timeout=SANDBOXIE_REAP_TIMEOUT_SECONDS)
+                except subprocess.TimeoutExpired:
+                    # The reap handle is wedged, but the box is terminated and
+                    # the process killed, so the run is over regardless; do not
+                    # block the analysis on a wait that will not complete.
+                    pass
 
             # The stream tail came in as complete lines; the loop over
             # the bytes list keeps the same tail-8000 evidence view as

@@ -62,6 +62,7 @@ build_and_install_engine
 }
 "${PYINSTALLER}" --noconfirm --onedir --name corebytes \
   --add-data "src/corebytes/analysis/static/yara:corebytes/analysis/static/yara" \
+  --add-data "profiles:profiles" \
   --hidden-import=corebytes.config.constants \
   --hidden-import=corebytes.config.env \
   --hidden-import=corebytes.analysis.static.decoders.unicorn_decoder \
@@ -73,6 +74,7 @@ build_and_install_engine
   --collect-all=oletools \
   --collect-all=corebytes_engine \
   --collect-submodules=corebytes.analysis \
+  --collect-submodules=corebytes.appbox \
   --collect-submodules=corebytes.ai \
   --collect-submodules=corebytes.cli \
   --collect-submodules=corebytes.config \
@@ -100,8 +102,13 @@ echo "Installer archive: dist/corebytes-installer.tar.gz"
 # stays CLI-only; this produces a separate dev archive.
 if [[ "${1:-}" == "--gui" ]]; then
   echo "Building standalone CoreBytes GUI executable..."
-  # The GUI needs PySide6, which pins a newer glibc; a --gui build is therefore
-  # not attempted on the old-glibc baseline. SKIP_SYNC still honoured for parity.
+  # The GUI needs PySide6. PySide6 (>= 6.3) ships a manylinux_2_28 wheel, so this
+  # DOES build portably inside the manylinux_2_28 image (glibc 2.28) - see
+  # build_corebytes_manylinux.sh --gui. Building it on the dev host instead bakes
+  # in the host's glibc (e.g. GLIBC_2.43) and the bundle then refuses to start on
+  # older distributions; always build a release GUI in the container. SKIP_SYNC
+  # is honoured so the manylinux wrapper, which pre-populates the venv with the
+  # gui+installer extras, can reuse this code path.
   if [ "${COREBYTES_SKIP_SYNC:-}" != "1" ]; then
     uv sync --extra cli --extra analysis --extra gui --extra dev
   fi

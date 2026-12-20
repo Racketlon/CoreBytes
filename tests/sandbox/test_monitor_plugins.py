@@ -51,6 +51,17 @@ def _write_plugin(root: Path, name: str, body: str) -> None:
     (folder / "monitor.py").write_text(body)
 
 
+def _write_files(root: Path, name: str, files: dict[str, str]) -> Path:
+    """Create a plugin folder from a {relative_path: body} map."""
+    folder = root / name
+    folder.mkdir()
+    for rel, body in files.items():
+        target = folder / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(body)
+    return folder
+
+
 def test_annotate_plugin_loads_without_stop_authority(plugins_root: Path) -> None:
     _write_plugin(plugins_root, "watcher", _ANNOTATE_PLUGIN)
     loaded = plugins.load_plugins()
@@ -65,6 +76,46 @@ def test_stop_plugin_declares_stop_authority(plugins_root: Path) -> None:
     loaded = plugins.load_plugins()
     assert len(loaded) == 1
     assert loaded[0].stops is True
+
+
+def test_main_py_is_the_entry_point(plugins_root: Path) -> None:
+    """A folder with main.py in its root loads from main.py."""
+    _write_files(plugins_root, "Snort", {"main.py": _ANNOTATE_PLUGIN})
+    loaded = plugins.load_plugins()
+    assert [m.name for m in loaded] == ["Snort"]
+    assert loaded[0].monitor.scan("a beacon here") is not None
+
+
+def test_main_py_can_import_sibling_modules(plugins_root: Path) -> None:
+    """main.py is imported as a package, so a split monitor can import its own
+    sibling modules with a relative import (``from . import ...``)."""
+    main = (
+        "from corebytes.monitoring.base import Monitor, MonitorFinding\n"
+        "from . import rules\n\n\n"
+        "class Big(Monitor):\n"
+        "    def scan(self, tail):\n"
+        "        for needle in rules.NEEDLES:\n"
+        "            if needle in tail:\n"
+        "                return MonitorFinding(reason='rule hit', matched=needle)\n"
+        "        return None\n"
+    )
+    rules = "NEEDLES = ('stratum+tcp://', 'xmrig')\n"
+    _write_files(plugins_root, "Snort", {"main.py": main, "rules.py": rules})
+    loaded = plugins.load_plugins()
+    assert [m.name for m in loaded] == ["Snort"]
+    # The sibling module was reachable, so the rule fires.
+    assert loaded[0].monitor.scan("pool xmrig here") is not None
+    assert loaded[0].monitor.scan("nothing") is None
+
+
+def test_main_py_preferred_over_legacy_entry(plugins_root: Path) -> None:
+    """When both exist, main.py (the convention) wins over monitor.py."""
+    main = _ANNOTATE_PLUGIN.replace("class Watcher", "class FromMain")
+    legacy = _ANNOTATE_PLUGIN.replace("class Watcher", "class FromLegacy")
+    _write_files(plugins_root, "dup", {"main.py": main, "monitor.py": legacy})
+    loaded = plugins.load_plugins()
+    assert len(loaded) == 1
+    assert type(loaded[0].monitor).__name__ == "FromMain"
 
 
 def test_broken_plugin_is_skipped_and_reported(plugins_root: Path) -> None:

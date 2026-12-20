@@ -901,7 +901,7 @@ class Window(QMainWindow):
             return
         audit.log_action("app_policy_request", key=target.key, profile=name)
         try:
-            path = service.save_app_policy(target.key, name)
+            path = service.save_app_policy(target.key, name, app_path=target.path)
         except Exception as exc:
             QMessageBox.warning(self, "CoreBytes", f"Could not save app policy: {exc}")
             return

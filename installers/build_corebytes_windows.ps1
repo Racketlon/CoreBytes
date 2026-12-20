@@ -198,6 +198,7 @@ Step "Building the corebytes onedir bundle"
 Push-Location $Root
 & $venvPy -m PyInstaller --noconfirm --clean --onedir --name corebytes `
     --add-data "src\corebytes\analysis\static\yara;corebytes\analysis\static\yara" `
+    --add-data "profiles;profiles" `
     --add-binary "src\corebytes\sandbox\windows\bin\cb_box_launcher.exe;corebytes\sandbox\windows\bin" `
     --hidden-import=corebytes.config.constants `
     --hidden-import=corebytes.config.env `
@@ -210,6 +211,7 @@ Push-Location $Root
     --collect-all=oletools `
     --collect-all=corebytes_engine `
     --collect-submodules=corebytes.analysis `
+    --collect-submodules=corebytes.appbox `
     --collect-submodules=corebytes.ai `
     --collect-submodules=corebytes.cli `
     --collect-submodules=corebytes.config `
@@ -221,7 +223,7 @@ Push-Location $Root
     --collect-submodules=corebytes.utils `
     --collect-data=corebytes `
     --paths src `
-    src\corebytes\cli\main.py
+    src\corebytes\cli\entry.py
 $rc = $LASTEXITCODE
 Pop-Location
 if ($rc -ne 0 -or -not (Test-Path (Join-Path $PyInstallerDir 'corebytes.exe'))) {
@@ -299,6 +301,7 @@ if ($WithGui) {
         --icon "Logo\Logo.ico" `
         --add-data "Logo;Logo" `
         --add-data "src\corebytes\analysis\static\yara;corebytes\analysis\static\yara" `
+        --add-data "profiles;profiles" `
         --add-binary "src\corebytes\sandbox\windows\bin\cb_box_launcher.exe;corebytes\sandbox\windows\bin" `
         --hidden-import=corebytes.config.constants `
         --hidden-import=corebytes.config.env `

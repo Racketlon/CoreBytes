@@ -11,6 +11,7 @@ import os
 import signal
 import string
 import subprocess
+import sys
 from pathlib import Path
 
 # libseccomp / seccomp action encoding.
@@ -106,11 +107,17 @@ USER_PROFILES_DIR = Path(
         Path.home() / ".corebytes" / "profiles",
     )
 )
+# In a PyInstaller build the package lives inside the bundle, so the repo-root
+# fallback (parents[3]) does not exist; the official profiles ship as bundled
+# data under sys._MEIPASS/profiles instead (the build adds profiles/ there). The
+# env var still wins, so an installer can point OFFICIAL_PROFILES_DIR at a system
+# path. _MEIPASS is set in both onefile (temp extraction) and onedir (_internal).
+if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+    _OFFICIAL_PROFILES_FALLBACK = Path(sys._MEIPASS) / "profiles"
+else:
+    _OFFICIAL_PROFILES_FALLBACK = Path(__file__).resolve().parents[3] / "profiles"
 OFFICIAL_PROFILES_DIR = Path(
-    os.environ.get(
-        "CORE_BYTES_PROFILES_DIR",
-        Path(__file__).resolve().parents[3] / "profiles",
-    )
+    os.environ.get("CORE_BYTES_PROFILES_DIR", _OFFICIAL_PROFILES_FALLBACK)
 )
 
 # User settings (Phase 4). A single JSON file under ~/.corebytes holds the

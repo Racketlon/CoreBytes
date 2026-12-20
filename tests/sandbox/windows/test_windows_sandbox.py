@@ -40,6 +40,39 @@ class FakeProcess:
         return self.returncode
 
 
+class FakeBlockingProcess:
+    """
+    A Start.exe that never returns on its own (the GUI-app case).
+
+    wait() raises TimeoutExpired until kill() is called, so the test drives
+    exactly the path where the box launcher is blocked on a sample that stays
+    alive and the sandbox must force Start.exe down instead of crashing.
+    """
+
+    def __init__(self, code: int = 0):
+        self.returncode = None
+        self.code = code
+        self._polls = 0
+        self.killed = False
+
+    def poll(self):
+        # Appear once, then read empty so the pid oracle ends the loop.
+        self._polls += 1
+        if self._polls > 1:
+            self.returncode = self.code
+            return self.returncode
+        return None
+
+    def wait(self, timeout=None):
+        if not self.killed:
+            raise std_subprocess.TimeoutExpired(cmd="start.exe", timeout=timeout)
+        self.returncode = self.code
+        return self.returncode
+
+    def kill(self):
+        self.killed = True
+
+
 class FakeTail:
     """
     The parts of SysmonTrace the watch loop touches.
@@ -275,6 +308,27 @@ class TestRunLoop:
         # The verdict layer reads it as inconclusive, never as a finding.
         assert sandbox_inconclusive(result.output)
         assert sandbox_evidence(result.output) == []
+
+    def test_blocked_start_exe_is_force_killed_not_crashed(self, wiring, tmp_path):
+        """
+        When Start.exe never returns (its box launcher is blocked on a sample
+        that stays alive, e.g. a GUI browser), the reap wait times out. The run
+        must force Start.exe down and finalize, never let the TimeoutExpired
+        crash the whole analysis (the Chrome-detonation bug).
+        """
+        proc = FakeBlockingProcess(code=0)
+        wiring["set_process"](proc)
+        # The sample appears then the box empties, so the loop ends on the pid
+        # oracle and reaches the reap wait that times out.
+        wiring["calls"]["pids_results"] = [[4242], []]
+        sandbox = WindowsSandbox(monitor=FakeMonitor())
+        # No exception escapes: the run returns a normal result.
+        result = sandbox.run(_sample(tmp_path), policy=Policy(name="blk", trace=False))
+        assert result.backend == "sandboxie"
+        # Start.exe was force-killed to break the wedged reap.
+        assert proc.killed is True
+        # The box was terminated again on the timeout path (fail closed).
+        assert box.box_name("blk") in wiring["calls"]["terminate"]
 
     def test_launch_failure_when_the_box_stayed_empty(
         self, wiring, tmp_path, monkeypatch

@@ -1193,6 +1193,16 @@ SYSMON_SETTLE_GRACE_SECONDS = 6.0
 # is, and responsiveness matters more there.
 SYSMON_SETTLE_QUICK_SECONDS = 2.0
 
+# How long to wait for the host-side Start.exe to return after the box has been
+# terminated, before force-killing it. Start.exe normally exits the instant its
+# boxed child tree is gone, but when the box launcher is still blocked on a
+# sample that stays alive (a GUI app such as a browser), Start.exe can outlive
+# the box teardown by longer than this. When it does, the sandbox force-kills it
+# and finalizes with the evidence it has, rather than letting an uncaught
+# TimeoutExpired crash the whole run (fail closed: the box is already terminated,
+# so the sample cannot still be running).
+SANDBOXIE_REAP_TIMEOUT_SECONDS = 30
+
 # Sysmon must be installed with installers/assets/sysmon-corebytes.xml.
 # A stock `sysmon -i` without config does not record DNS queries (22)
 # or file deletes (23/26), which the signal tables judge on. The

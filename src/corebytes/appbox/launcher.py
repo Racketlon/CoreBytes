@@ -52,12 +52,14 @@ class LaunchError(Exception):
     """An app box could not be launched. Always fatal; the app does not run."""
 
 
-def resolve_profile_path(name: str, platform: str = "linux") -> Path:
+def resolve_profile_path(name: str, platform: str | None = None) -> Path:
     """Find a profile file by name, user profiles taking precedence.
 
     Args:
         name (str): The profile (box) name.
-        platform (str): The OS subfolder to search (``"linux"``).
+        platform (str | None): The OS subfolder to search (``"linux"`` or
+            ``"windows"``). ``None`` picks the running OS, so Windows resolves
+            ``profiles/windows/`` and everything else ``profiles/linux/``.
 
     Returns:
         Path: The first matching ``<name>.toml``.
@@ -65,6 +67,8 @@ def resolve_profile_path(name: str, platform: str = "linux") -> Path:
     Raises:
         LaunchError: No profile of that name exists in the search path.
     """
+    if platform is None:
+        platform = "windows" if os.name == "nt" else "linux"
     for base in (USER_PROFILES_DIR, OFFICIAL_PROFILES_DIR):
         candidate = base / platform / f"{name}.toml"
         if candidate.is_file():
@@ -98,8 +102,16 @@ def launch(
             or refused, or the process could not be started/placed in its
             cgroup. The app is never run unconfined.
     """
-    client = client or HelperClient()
     registry = registry or BoxRegistry()
+
+    # Windows is a different confinement stack (a persistent Sandboxie box, not
+    # bubblewrap + a cgroup placed by the helper), so it dispatches here before
+    # any Linux-only helper/bwrap setup. Same contract: fail closed, never run
+    # the app outside its box.
+    if os.name == "nt":
+        return _launch_windows(profile, list(extra_argv or []), registry=registry)
+
+    client = client or HelperClient()
     spawn = spawn or _gated_bwrap_spawn
 
     # 1. Build the argv first: this fails closed on a profile that needs a layer
@@ -145,6 +157,112 @@ def launch(
     return process
 
 
+def _launch_windows(
+    profile: Profile,
+    extra_argv: list[str],
+    *,
+    registry: BoxRegistry,
+) -> "subprocess.Popen[bytes]":
+    """Launch a profile as a persistent Sandboxie app box on Windows.
+
+    The Windows twin of the bubblewrap/cgroup path in :func:`launch`. It reuses
+    the detonation stack's Sandboxie primitives
+    (:mod:`corebytes.sandbox.windows.box`): make sure a persistent box section
+    exists, then spawn the app in it with Start.exe and a **scrubbed** spawn
+    environment, so CoreBytes' own secrets (the VirusTotal / Hybrid Analysis API
+    keys) never reach the box process tree (invariant 10). Sandboxie rebuilds the
+    boxed app's own environment from the registry, which for a trusted app the
+    user runs is exactly what they want.
+
+    Isolation is enforced by Sandboxie. The profile's resource limits
+    (memory/pids/cpu) are a separate layer that needs the Windows helper's Job
+    Object, which is not built yet; the box still launches and the registry
+    records a *launch* (never an isolation-tested state - see the registry).
+
+    Args:
+        profile (Profile): The validated app-box profile.
+        extra_argv (list[str]): Extra arguments passed to the app.
+        registry (BoxRegistry): The status registry.
+
+    Returns:
+        subprocess.Popen[bytes]: The started Start.exe process.
+
+    Raises:
+        LaunchError: Sandboxie is missing, the profile needs a layer we cannot
+            enforce on Windows yet (a network allowlist), or the spawn failed.
+            The app is never launched outside its box (fail closed).
+    """
+    # Lazy, Windows-only imports: a Linux run never pays for them, and they are
+    # not all importable on every platform.
+    from corebytes.appbox.backend_windows import app_box_name
+    from corebytes.sandbox.windows import box as winbox
+    from corebytes.sandbox.windows.hidden import hidden_kwargs
+    from corebytes.sandbox.windows.spawn_env import sandbox_spawn_env
+
+    # Fail closed on a confinement layer we cannot honour on Windows yet: an
+    # allowlist needs a filtering layer that does not exist, and granting full
+    # network instead would exceed the profile's intent (matches the Linux
+    # backend and backend_windows).
+    if profile.network.mode == "allowlist":
+        raise LaunchError(
+            f"box '{profile.name}': network mode 'allowlist' is not enforceable on "
+            "Windows yet; refusing to launch rather than grant full network"
+        )
+
+    # Fail closed with a clear cause when the app itself is missing. Sandboxie's
+    # Start.exe answers a non-existent target with a cryptic "Could not invoke
+    # program", so an absolute binary is checked on disk here first - Sandboxie
+    # reads the real filesystem, so this is exactly the path it would resolve. A
+    # bare name (no drive/separator) is left for Start.exe to resolve on PATH.
+    binary_path = Path(profile.binary)
+    if binary_path.is_absolute() and not binary_path.is_file():
+        raise LaunchError(
+            f"box '{profile.name}': program not found at {profile.binary}. "
+            "Install the app there, or set the profile's 'binary' to its real path."
+        )
+
+    try:
+        start_exe = winbox.find_start_exe()
+    except winbox.SandboxieMissing as exc:
+        raise LaunchError(f"cannot launch box '{profile.name}': {exc}") from exc
+
+    name = app_box_name(profile)
+    # A persistent app box: no AutoDelete (its state survives across launches);
+    # intent 'app' keeps the normal box view (none of the detonation
+    # profile-folder closes or honeypots). The outbound wall is raised only when
+    # the profile asks for no network (WFP kernel enforcement is ensured by
+    # ensure_box). drop_admin stays False (the DROP_ADMIN_RIGHTS default):
+    # DropAdminRights=y bricks the boxed-process spawn on the running Windows
+    # build (box.ensure_box even strips it on repair), so forcing it here would
+    # stop the app launching - the Windows helper will own least-privilege later.
+    try:
+        winbox.ensure_box(
+            name,
+            offline=profile.network.mode == "off",
+            auto_delete=False,
+            start_exe=start_exe,
+            intent="app",
+            drop_admin=False,
+        )
+    except winbox.SandboxieMissing as exc:
+        raise LaunchError(f"cannot prepare box '{profile.name}': {exc}") from exc
+
+    command = [
+        str(start_exe),
+        f"/box:{name}",
+        "/silent",
+        profile.binary,
+        *extra_argv,
+    ]
+    try:
+        process = subprocess.Popen(command, env=sandbox_spawn_env(), **hidden_kwargs())
+    except OSError as exc:
+        raise LaunchError(f"could not start box '{profile.name}': {exc}") from exc
+
+    registry.record_launch(profile.name)
+    return process
+
+
 def run_cli(argv: list[str]) -> int:
     """Handle ``corebytes run --profile <name> [-- <args>]``.
 
@@ -164,12 +282,14 @@ def run_cli(argv: list[str]) -> int:
     )
     parsed = parser.parse_args(argv)
 
-    # Advisory only: if the host restricts unprivileged user namespaces, the box
-    # will fail closed with a cryptic bwrap error. Surface the real cause up
-    # front; never block the launch (a setup we cannot detect may still work).
-    hint = userns_restriction_hint()
-    if hint is not None:
-        print(f"corebytes run: warning: {hint}", file=sys.stderr)
+    # Advisory only, Linux: if the host restricts unprivileged user namespaces,
+    # the bwrap box fails closed with a cryptic error - surface the real cause up
+    # front; never block the launch. Windows uses Sandboxie, which has no such
+    # dependency, so the probe (which reads /proc) is skipped there.
+    if os.name != "nt":
+        hint = userns_restriction_hint()
+        if hint is not None:
+            print(f"corebytes run: warning: {hint}", file=sys.stderr)
 
     try:
         profile = load_profile(resolve_profile_path(parsed.profile))
@@ -180,11 +300,24 @@ def run_cli(argv: list[str]) -> int:
     # Wayland confines a window to itself; X11 lets any client in the box read
     # every other window's pixels and keystrokes, so an X11 grant weakens the
     # box. Warn (never block - some apps are X11-only); the profile opted in.
-    if profile.display.allow_x11:
+    # X11/Wayland are Linux display stacks, so this advisory is Linux-only.
+    if os.name != "nt" and profile.display.allow_x11:
         print(
             f"corebytes run: warning: profile '{profile.name}' allows X11; an app "
             "on X11 can read other windows and keystrokes. Prefer a Wayland "
             "build where possible.",
+            file=sys.stderr,
+        )
+
+    # Windows is honest about the gap: Sandboxie enforces the box ISOLATION, but
+    # the profile's resource limits need the (not-yet-built) Windows helper's Job
+    # Object, so they are not applied yet. Say so (never block - isolation is the
+    # security boundary; a cap is not), so the cap is never silently assumed.
+    if os.name == "nt":
+        print(
+            f"corebytes run: note: box '{profile.name}' is isolated by Sandboxie; "
+            "its resource limits (memory/pids/cpu) are not enforced on Windows "
+            "yet.",
             file=sys.stderr,
         )
 
@@ -194,11 +327,14 @@ def run_cli(argv: list[str]) -> int:
         print(f"corebytes run: {exc}", file=sys.stderr)
         return 1
 
-    # Foreground: wait for the app, then tear down its cgroup (best effort).
+    # Foreground: wait for the app, then (Linux) tear down its cgroup, best
+    # effort. A Windows app box is persistent and has no cgroup to stop, so the
+    # Linux helper is not contacted there.
     try:
         return process.wait()
     finally:
-        _safe_stop(HelperClient(), profile.name)
+        if os.name != "nt":
+            _safe_stop(HelperClient(), profile.name)
 
 
 # The gate shell: exec /bin/sh, block reading a one-byte FIFO, then replace the

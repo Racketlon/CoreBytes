@@ -3,10 +3,12 @@
 Phase 4. The runtime monitoring system is a set of :class:`~corebytes.monitoring.base.Monitor`
 scanners (see ``base.py``: a monitor "takes an output tail and reports a finding
 or None", and new detectors "snort output, ETW output, ..." are meant to "join
-without touching the sandbox"). This module is how a user adds their own: drop a
-Python module that defines a ``Monitor`` subclass into
-``~/.corebytes/monitors/<Name>/`` and CoreBytes loads it at analysis start and
-runs it alongside the built-in Signal and Honeypot monitors.
+without touching the sandbox"). This module is how a user adds their own: create
+a folder ``~/.corebytes/monitors/<Name>/`` with a ``main.py`` in its root that
+defines a ``Monitor`` subclass (the monitor may span as many further files and
+subpackages in that folder as it likes); CoreBytes imports ``main.py`` at
+analysis start and runs the monitor alongside the built-in Signal and Honeypot
+monitors.
 
 Trust model (read before changing anything here):
 
@@ -118,9 +120,14 @@ def _has_stop_authority(obj: object) -> bool:
 def _entry_module(folder: Path) -> Path | None:
     """Pick the Python module to import for a plugin folder.
 
-    A plugin may be a package (``<Name>/__init__.py``), a conventional
-    ``<Name>/monitor.py``, or a single ``<Name>/<anything>.py``. A package is
-    preferred so multi-file plugins and intra-package imports work.
+    The entry point is ``<Name>/main.py``: a monitor can be as large as it
+    likes - split across its own modules and subpackages - but ``main.py`` in
+    the folder root is the one file the loader imports, and it is imported as a
+    package (its folder is the package root), so ``from . import ...`` and
+    ``from .sub import ...`` resolve against the plugin's own files. For
+    backward compatibility an older ``__init__.py`` or ``monitor.py`` layout, or
+    a folder holding a single ``.py`` file, is still accepted when there is no
+    ``main.py``.
 
     Args:
         folder (Path): The plugin folder.
@@ -129,6 +136,9 @@ def _entry_module(folder: Path) -> Path | None:
         Path | None: The module file to load, or None if the folder holds no
         importable Python entry point.
     """
+    main = folder / "main.py"
+    if main.is_file():
+        return main
     init = folder / "__init__.py"
     if init.is_file():
         return init
@@ -161,7 +171,13 @@ def _import_module(name: str, entry: Path) -> object:
     """
     module_name = f"{_MODULE_PREFIX}{name}"
     try:
-        if entry.name == "__init__.py":
+        # main.py (and a legacy __init__.py) is imported AS A PACKAGE rooted at
+        # the plugin folder, so the monitor can split itself across sibling
+        # modules/subpackages and reach them with relative imports
+        # (``from . import ...``). A lone monitor.py / single .py is a plain
+        # module. We never add the folder to global sys.path, so a plugin can
+        # never shadow a stdlib or CoreBytes module for the rest of the process.
+        if entry.name in ("main.py", "__init__.py"):
             spec = importlib.util.spec_from_file_location(
                 module_name,
                 entry,
@@ -234,8 +250,8 @@ def _load_one(folder: Path) -> list[LoadedMonitor]:
     entry = _entry_module(folder)
     if entry is None:
         raise MonitorPluginError(
-            "no Python entry module (expected __init__.py, monitor.py, "
-            "or a single .py file)"
+            "no Python entry module (expected main.py in the folder root, "
+            "or a legacy __init__.py / monitor.py / single .py file)"
         )
     module = _import_module(name, entry)
     module_name = f"{_MODULE_PREFIX}{name}"

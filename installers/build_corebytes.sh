@@ -16,6 +16,22 @@ MATURIN="${TARGET_VENV}/bin/maturin"
 PYINSTALLER="${TARGET_VENV}/bin/pyinstaller"
 ENGINE_WHEELS="${ROOT}/rust/target/wheels"
 
+# A build interrupted while `uv` was installing the engine can leave a
+# half-written corebytes_engine-*.dist-info (zero-byte direct_url.json /
+# uv_cache.json) and a truncated wheel cache entry. Every later `uv` command
+# then dies with "EOF while parsing a value" or "Failed to deserialize cache
+# entry" before it can repair the environment. Drop those stubs up front; the
+# engine is rebuilt and reinstalled below in any case.
+repair_engine_install_state() {
+  find "${TARGET_VENV}/lib" -path '*/corebytes_engine-*.dist-info' -type d -print0 \
+    | while IFS= read -r -d '' info; do
+        if [ ! -s "${info}/direct_url.json" ] || [ ! -s "${info}/uv_cache.json" ]; then
+          rm -rf "${info}"
+        fi
+      done
+  uv cache clean corebytes-engine >/dev/null 2>&1 || true
+}
+
 # Build the native engine (CoreBytes 2.0) and install it into the build venv so
 # PyInstaller bundles the compiled extension. The refactor build requires a Rust
 # toolchain + maturin; fail loudly rather than silently shipping without it. A
@@ -52,6 +68,7 @@ if [ "${TARGET_VENV}" != "${ROOT}/.venv" ] && [ "${COREBYTES_SKIP_SYNC:-}" != "1
   echo "Re-run with COREBYTES_SKIP_SYNC=1 (ensure cli+analysis deps, maturin and pyinstaller are installed there first)." >&2
   exit 1
 fi
+repair_engine_install_state
 if [ "${COREBYTES_SKIP_SYNC:-}" != "1" ]; then
   uv sync --extra cli --extra analysis
 fi

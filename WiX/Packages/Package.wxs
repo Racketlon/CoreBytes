@@ -1,7 +1,7 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
 
-  <?define AppVersion = "2.0.0" ?>
+  <?define AppVersion = "2.0.1" ?>
 
   <Package Name="CoreBytes"
            Manufacturer="Slanp"
@@ -79,7 +79,7 @@
          never fails the install: a missing dependency is reported there. -->
     <CustomAction Id="InstallDependencies"
                   Directory="INSTALLFOLDER"
-                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0.0\powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]setup-dependencies.ps1&quot;"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]setup-dependencies.ps1&quot;"
                   Execute="deferred"
                   Impersonate="yes"
                   Return="ignore" />

@@ -268,13 +268,13 @@ if (-not $NoOllama) {
         } catch { Note("no interactive input available - skipping Ollama") }
         if ($answer -match '^[Yy]') {
             try {
-                # winget installs Ollama with its publisher signature and
-                # puts ollama.exe on PATH - no downloaded setup file to
-                # verify, no LOCALAPPDATA guess. --accept flags keep it
-                # unattended; --silent skips the setup GUI.
-                winget install --id Ollama.Ollama --silent --accept-package-agreements --accept-source-agreements --disable-interactivity
-                if ($LASTEXITCODE -ne 0) { throw "winget exited with $LASTEXITCODE" }
-                # winget may need a fresh PATH in this session.
+                # The official Ollama Windows installer: it downloads and
+                # installs Ollama unattended and puts ollama.exe on PATH. It
+                # replaces the old winget route (winget is not present on every
+                # Windows, and failed silently on the machines that lacked it).
+                Note("installing Ollama via the official script (irm https://ollama.com/install.ps1 | iex)")
+                Invoke-RestMethod -UseBasicParsing https://ollama.com/install.ps1 | Invoke-Expression
+                # The installer extends the user PATH; refresh this session.
                 $env:Path = [System.Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path','User')
                 $ollamaCmd = Get-Command ollama -ErrorAction SilentlyContinue
                 if ($ollamaCmd -or (Test-Path $ollamaExe)) {
@@ -282,10 +282,10 @@ if (-not $NoOllama) {
                     Note("pulling the verdict model gemma3:1b in the background (first AI verdict may take a minute)")
                     $pullExe = if ($ollamaCmd) { $ollamaCmd.Source } else { $ollamaExe }
                     Start-Process -FilePath $pullExe -ArgumentList @('pull','gemma3:1b') -WindowStyle Hidden
-                } else { Bad("winget ran but ollama is not on PATH yet - open a new terminal and run: ollama pull gemma3:1b") }
-            } catch { Bad("Ollama install via winget failed: $($_.Exception.Message)") }
+                } else { Bad("Ollama installed but not on PATH yet - open a new terminal and run: ollama pull gemma3:1b") }
+            } catch { Bad("Ollama install failed: $($_.Exception.Message)") }
         } else {
-            Note("skipping Ollama - install later with: winget install Ollama.Ollama")
+            Note("skipping Ollama - install later with: irm https://ollama.com/install.ps1 | iex")
         }
     }
 } else {

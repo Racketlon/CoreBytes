@@ -178,48 +178,32 @@ if ($svc) {
 # 3. Ollama + gemma3:1b (local AI verdict model)
 # ---------------------------------------------------------------------------
 Step "Ollama + gemma3:1b (local AI verdicts)"
-# A deferred MSI custom action starts with the MACHINE PATH only; winget is
-# a per-user App Installer alias under %LOCALAPPDATA%\Microsoft\WindowsApps.
-# Refresh PATH from Machine+User BEFORE probing for winget, otherwise the
-# check silently fails and the script always falls back to Invoke-WebRequest.
+# A deferred MSI custom action starts with the MACHINE PATH only; Ollama's
+# per-user launcher lives under %LOCALAPPDATA%. Refresh PATH from Machine+User
+# BEFORE probing, so an already-installed Ollama is detected and not reinstalled.
 $env:Path = [System.Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path','User')
-$ollamaCmd = Get-Command ollama -ErrorAction SilentlyContinue
 $ollamaExe = Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama.exe'
-if (-not $ollamaCmd -and -not (Test-Path $ollamaExe)) {
-    # winget is by far the fastest route - it pulls a signed package with
-    # its own download manager instead of us fetching the ~200 MB setup
-    # over PowerShell. Fall back to the direct download only when winget
-    # is unavailable or fails.
-    $winget = Get-Command winget -ErrorAction SilentlyContinue
-    if ($winget) {
-        try {
-            & $winget.Source install --id Ollama.Ollama --silent `
-                --accept-package-agreements --accept-source-agreements `
-                --disable-interactivity 2>&1 | ForEach-Object { Note("$_") }
-            if ($LASTEXITCODE -eq 0) { Good("Ollama installed via winget") }
-            else { throw "winget exited with $LASTEXITCODE" }
-        } catch {
-            Bad("winget install of Ollama failed: $($_.Exception.Message)")
-            Note("falling back to the direct setup download")
-        }
-    }
-}
 if (-not (Get-Command ollama -ErrorAction SilentlyContinue) -and -not (Test-Path $ollamaExe)) {
+    # The official Ollama Windows installer (irm https://ollama.com/install.ps1
+    # | iex). By design it fetches and runs OllamaSetup.exe /VERYSILENT and
+    # waits only on the setup process, NOT the tray app, so it cannot hang this
+    # deferred action the way a bare OllamaSetup.exe -Wait would. We still run
+    # it in a bounded child PowerShell so a stalled download can never block the
+    # MSI forever.
     try {
-        $setup = Join-Path $Tools 'OllamaSetup.exe'
-        Invoke-WebRequest -UseBasicParsing -Uri 'https://ollama.com/download/OllamaSetup.exe' -OutFile $setup -TimeoutSec 600
-        Good("downloaded OllamaSetup.exe")
-        # Never use -Wait here: the Ollama installer launches the tray app,
-        # and -Wait blocks on the whole process tree. With the tray app alive
-        # the MSI custom action hangs forever. Wait on the installer process
-        # itself with a hard timeout and carry on either way.
-        $proc = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT','/NORESTART' -PassThru
-        if ($proc.WaitForExit(600000)) { Note("Ollama installer rc=$($proc.ExitCode)") }
-        else { Bad("Ollama installer still running after 10 min - continuing") }
+        Note("installing Ollama via the official script (irm https://ollama.com/install.ps1 | iex)")
+        $proc = Start-Process -FilePath 'powershell.exe' `
+            -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-Command', `
+                          'irm https://ollama.com/install.ps1 | iex' `
+            -WindowStyle Hidden -PassThru
+        if ($proc.WaitForExit(900000)) { Note("Ollama installer rc=$($proc.ExitCode)") }
+        else { Bad("Ollama installer still running after 15 min - continuing") }
     } catch {
         Bad("Ollama install failed: $($_.Exception.Message)")
-        Note("manual install: https://ollama.com/download")
+        Note("manual install: irm https://ollama.com/install.ps1 | iex")
     }
+    # The installer extends the user PATH; refresh ours so the pull below finds it.
+    $env:Path = [System.Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [System.Environment]::GetEnvironmentVariable('Path','User')
 }
 $ollamaCmd = Get-Command ollama -ErrorAction SilentlyContinue
 $ollamaBin = if ($ollamaCmd) { $ollamaCmd.Source } elseif (Test-Path $ollamaExe) { $ollamaExe } else { $null }

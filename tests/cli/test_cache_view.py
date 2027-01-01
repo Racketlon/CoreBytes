@@ -78,3 +78,30 @@ class TestShowCacheHit:
         out = buffer.getvalue()
         assert "analysed earlier" in out
         assert "File: ?" in out
+
+    def test_unblocked_entry_advises_no_cache(self, capture):
+        """
+        A normal (non-blocked) cache hit may be re-run with --no-cache, so it
+        points the user at that flag.
+        """
+        buffer = capture(cache_view)
+        show_cache_hit(_entry(), "d", 1)
+        out = buffer.getvalue()
+        assert "Use --no-cache to analyse again" in out
+
+    def test_blocked_entry_does_not_advise_no_cache(self, capture):
+        """
+        A blocked entry is a standing safety refusal that --no-cache does NOT
+        override, so it must never tell the user to "use --no-cache" (the
+        contradiction a user who just passed --no-cache saw); it names removing
+        the cache entry as the only way to re-analyse.
+
+        Regression: service_sync was blocked in the cache and a `--no-cache`
+        run still printed "Use --no-cache to analyse again".
+        """
+        buffer = capture(cache_view)
+        show_cache_hit(_entry(blocked=True), "d", 1)
+        out = buffer.getvalue()
+        assert "Use --no-cache to analyse again" not in out
+        assert "--no-cache does not override it" in out
+        assert "remove this file" in out

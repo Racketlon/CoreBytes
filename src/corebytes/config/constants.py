@@ -216,6 +216,15 @@ SANDBOX_LAUNCH_FAILURE_PATTERNS = (
 # rather than in the tunable config.
 SANDBOX_SAMPLE_NOEXEC_CODES = (126, 127)
 
+# The sentinel the Linux backend returns in place of an exit code when the
+# sandbox could not be launched at all (run() raised SandboxLaunchError /
+# RuntimeError, so there is no SandboxResult and no process exit code to
+# report). It is distinct from a real negative signal code (a SIGTERM kill is
+# -15, a SIGKILL -9): those mean the sample ran and was killed, this means it
+# never started. The result renderer keys on exactly this value to print
+# "run did not start" instead of a signal summary.
+SANDBOX_NO_START_SENTINEL = -1
+
 # The Sysmon event channel is a provider path, not a setting: the name
 # follows from how sysmon64.exe registers its manifest, exactly like the
 # seccomp action encodings follow from the kernel ABI. It exists only

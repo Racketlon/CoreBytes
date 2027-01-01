@@ -314,7 +314,27 @@ class TestSandboxStage:
             )
             == "1073807364 (run ended by the policy timeout or monitor stop)"
         )
-        assert stages._sandbox_result_text(-1) == "-1 (run did not start)"
+        # The did-not-start sentinel (the sandbox could not launch at all)
+        # reads as plain text, with NO number at all - never a bare "-1".
+        assert stages._sandbox_result_text(-1) == "run did not start"
+        # A Linux monitor stop kills the running sample with SIGTERM, so the raw
+        # code is -15 WITH stopped=True - a contained run, not a launch failure.
+        # It must keep the stop note AND never print the negative: the signal is
+        # shown in its named, non-negative form (regression: service_sync was
+        # caught opening a raw socket and the line read "-15 (run did not
+        # start)" - wrong on both counts).
+        stopped = stages._sandbox_result_text(-15, stopped=True)
+        assert stopped == "killed by signal 15 (TERM) (monitor stopped the run)"
+        assert "-15" not in stopped and "-" not in stopped.split("(")[0]
+        # A policy timeout kills with SIGKILL (-9); same rule, timeout wording.
+        assert (
+            stages._sandbox_result_text(-9, timed_out=True)
+            == "killed by signal 9 (KILL) (policy timeout ended the run)"
+        )
+        # A sample that crashes on its own signal (SIGSEGV, no monitor stop and
+        # no timeout) is a run that happened, not a sentinel: name the signal,
+        # still no minus sign.
+        assert stages._sandbox_result_text(-11) == "killed by signal 11 (SEGV)"
         assert stages._sandbox_result_text(2) == "2"
         assert stages._sandbox_result_text(None) == "n/a"
 

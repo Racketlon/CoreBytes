@@ -635,13 +635,16 @@ sandbox turned a hidden intent (connect to C2) into an observable fact
 
 ```
 [sandbox] backend=bwrap limits=cgroup2 seccomp=denylist stopped=True timed_out=False duration=0.03s
-Sandbox result: -15
+Sandbox result: killed by signal 15 (TERM) (monitor stopped the run)
 ╭─────────────────────────────────────────── Sandbox stopped this file ──────────────────────────────────────────╮
 │ The file service_sync tried to open a connection to the internet. I suggest not to run this file.               │
 ╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
-`-15` is SIGTERM(15) — the group's own kill, not the sample's exit code.
+The line names the signal instead of a bare `-15`: the monitor's SIGTERM(15)
+group kill, not the sample's own exit code. The stored result keeps the raw
+`-15` signal semantics for the ps table; only this line is translated so a
+contained run never reads as a negative number or "run did not start".
 `sandbox_evidence` reduces the raw output to the finding list:
 
 ```python

@@ -349,7 +349,7 @@ def ensure_box(
 
     """
     ini = _locate_config()
-    text = ini.read_text(encoding="utf-8", errors="replace")
+    text = _read_config_text(ini)
     _had_section = _has_section(text, name)
     patched = False
     if _had_section:
@@ -801,6 +801,41 @@ def _locate_config() -> Path:
         if candidate.is_file():
             return candidate
     raise SandboxieMissing(f"Sandboxie.ini not found in {folder}")
+
+
+def _read_config_text(ini: Path) -> str:
+    """
+    Read Sandboxie.ini as text, honouring its byte-order mark.
+
+    Sandboxie-Plus writes Sandboxie.ini as UTF-16 (with a BOM) on a fresh
+    install, while CoreBytes normalises it to UTF-8 on write. Reading a
+    UTF-16 file as UTF-8 silently corrupts every character - the NUL high
+    bytes survive as embedded NULs - and writing that back produced a file
+    the driver rejects at the next /reload with
+    "SBIE1405 Configuration file error ... syntax error" (reported by a user
+    who installed Sandboxie-Plus fresh and ran CoreBytes before the MSI's
+    dependency normaliser had touched the ini). Detect the BOM and decode
+    accordingly so an existing config of any common encoding round-trips into
+    a clean UTF-8 file; the UTF-8 (no BOM) write that follows normalises the
+    whole file, exactly as the installer's setup-dependencies.ps1 does.
+
+    Args:
+        ini (Path): The Sandboxie.ini to read.
+
+    Returns:
+        str: The decoded configuration text, byte-order mark stripped.
+
+    """
+    raw = ini.read_bytes()
+    # A UTF-16 BOM (LE FF FE or BE FE FF): let Python pick the endianness from
+    # the BOM and strip it. errors="replace" keeps a damaged byte from ever
+    # raising here - a box must still be repairable on a slightly corrupt ini.
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return raw.decode("utf-16", errors="replace")
+    # A UTF-8 BOM: drop it so it cannot land mid-document on rewrite.
+    if raw[:3] == b"\xef\xbb\xbf":
+        return raw.decode("utf-8-sig", errors="replace")
+    return raw.decode("utf-8", errors="replace")
 
 
 def _has_section(text: str, name: str) -> bool:

@@ -621,4 +621,47 @@ confinement one.
 
 ---
 
+### 6.10 Windows sandbox broke on a fresh machine (`SBIE1405` + dead MSI bootstrap)
+
+- **Class**: sandbox availability / packaging (not a confinement weakening).
+- **Reported**: installing CoreBytes 2.0.0 on a clean Windows machine, then
+  running a box, failed with **`SBIE1405 Configuration file error in line 12:
+  syntax error (2)`**, and the MSI never installed Sandboxie-Plus, Sysmon or
+  Ollama.
+- **Two root causes**:
+  1. **MSI bootstrap silently never ran.** The WiX deferred custom action in
+     `WiX/Packages/Package.wxs` pointed at
+     `[System64Folder]WindowsPowerShell\v1.0.0\powershell.exe` — no such path
+     exists (it is `v1.0`). A `"fixed version number"` find-replace back at
+     commit `31ad48b` had rewritten `v1.0` to `v1.0.0`. With `Return="ignore"`
+     the action failed open and quietly, so `setup-dependencies.ps1` (which
+     installs Sandboxie/Sysmon/Ollama **and** normalises the ini encoding) was
+     never executed on any MSI install since.
+  2. **The engine corrupted a UTF-16 `Sandboxie.ini`.** Sandboxie-Plus writes
+     its config as UTF-16 on a fresh install. `box.ensure_box` read it with
+     `read_text(encoding="utf-8", errors="replace")`, which turns every UTF-16
+     character into an ASCII byte plus an embedded NUL (and the BOM into two
+     `U+FFFD`), then wrote that back as UTF-8. The driver rejected the mixed
+     garbage at `/reload` → `SBIE1405`. The installer's normaliser would have
+     hidden this, but (1) meant it never ran — and the engine must not corrupt a
+     valid ini regardless of the installer.
+- **Fix**:
+  - `Package.wxs`: `v1.0.0` → `v1.0` so the bootstrap actually launches.
+  - `box.py`: new `_read_config_text()` decodes by BOM (UTF-16 LE/BE, UTF-8
+    BOM, else UTF-8); the existing UTF-8 (no-BOM) write then normalises the
+    whole file, exactly as `setup-dependencies.ps1` does. A corrupt ini can no
+    longer be produced by the engine.
+  - Ollama now installs via the official `irm https://ollama.com/install.ps1 |
+    iex` (run in a bounded child process in the MSI path so it cannot hang the
+    deferred action) in both `setup-dependencies.ps1` and
+    `install_corebytes_windows.ps1`, replacing the winget route that failed
+    silently where winget was absent.
+- **Regression test**: `test_utf16_config_is_not_corrupted_on_append`
+  (`tests/sandbox/windows/test_windows_box.py`) feeds a UTF-16 `Sandboxie.ini`
+  and asserts the rewritten file is clean UTF-8 (no `U+FFFD`, no NUL) with both
+  the user's sections and the CoreBytes box section intact.
+- **Status**: **PATCHED** (CoreBytes 2.0.1).
+
+---
+
 **Verdict**: All findings are patched. Rebuild the standalone binary and re-run the PoCs before release.

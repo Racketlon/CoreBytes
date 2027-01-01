@@ -363,7 +363,7 @@ wheels = [
 
 [[package]]
 name = "corebytes"
-version = "2.0.0"
+version = "2.0.1"
 source = { editable = "." }
 default-groups = ["dev", "runtime"]
 dependencies = [

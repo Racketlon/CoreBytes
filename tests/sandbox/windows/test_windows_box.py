@@ -137,6 +137,51 @@ class TestIni:
         # triggered through the resolved Start.exe only.
         assert runs and runs[0][0].endswith("Start.exe") and runs[0][1:] == ["/reload"]
 
+    def test_utf16_config_is_not_corrupted_on_append(self, monkeypatch, tmp_path):
+        # Sandboxie-Plus writes Sandboxie.ini as UTF-16 on a fresh install.
+        # Reading it as UTF-8 and writing the box section back as UTF-8 used
+        # to interleave the UTF-16 NUL high bytes into the file, which the
+        # driver rejected at /reload with "SBIE1405 ... syntax error". The
+        # BOM-aware reader must decode it cleanly and the write normalises the
+        # whole file to UTF-8 (no replacement chars, no embedded NULs).
+        existing = (
+            "[GlobalSettings]\r\n"
+            "DefaultBox=DefaultBox\r\n"
+            "EditAdminOnly=n\r\n"
+            "\r\n"
+            "[UserSettings_0A1B]\r\n"
+            "SbieCtrl_AutoStartAgent=SandMan.exe\r\n"
+            "\r\n"
+            "[DefaultBox]\r\n"
+            "Enabled=y\r\n"
+            "ConfigLevel=9\r\n"
+            "AutoRecover=y\r\n"
+            "BlockNetworkFiles=y\r\n"
+        )
+        ini = tmp_path / "Sandboxie.ini"
+        # UTF-16 LE with a BOM, exactly how Sandboxie-Plus writes it.
+        ini.write_bytes(existing.encode("utf-16"))
+        monkeypatch.setattr(box, "find_config_folder", lambda folder=None: tmp_path)
+        monkeypatch.setattr(box.subprocess, "run", lambda *a, **k: None)
+        monkeypatch.setattr(
+            box, "find_start_exe", lambda candidates=None: tmp_path / "Start.exe"
+        )
+
+        ensure_box("corebytes-sample-x", offline=True, auto_delete=True)
+
+        # The file must now decode strictly as UTF-8 - a corrupt mixed-encoding
+        # write would raise here or carry replacement chars / NULs.
+        text = ini.read_text(encoding="utf-8")
+        assert "\ufffd" not in text  # no decode-replacement damage
+        assert "\x00" not in text  # no interleaved UTF-16 high bytes
+        # The user's own config survived the round-trip intact.
+        assert "[GlobalSettings]" in text
+        assert "ConfigLevel=9" in text
+        # The CoreBytes box section was appended cleanly.
+        assert "[corebytes-sample-x]" in text
+        assert "Enabled=y" in text
+        assert box.BOX_OFFLINE_LINE in text
+
     def test_new_section_has_no_policy_comment(self, monkeypatch, tmp_path):
         # Sandboxie on the FLARE-VM rejected even a ";" line above the
         # header with SBIE1405. Ownership now lives in the hashed box

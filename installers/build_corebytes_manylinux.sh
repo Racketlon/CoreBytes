@@ -54,6 +54,12 @@ else
   IMAGE="quay.io/pypa/manylinux_2_28_x86_64"
 fi
 
+if ! docker info >/dev/null 2>&1; then
+  echo "Docker daemon is not reachable; the manylinux build needs a running Docker daemon." >&2
+  echo "Start it (e.g. 'sudo systemctl start docker', or add your user to the 'docker' group) and re-run." >&2
+  exit 1
+fi
+
 echo "Building the portable Linux installer in ${IMAGE} (gui=${BUILD_GUI}) ..."
 # The inner script: clean tracked-only copy (no host .venv/target/.git), install
 # uv + rustup, run the standard build, then copy the artifact(s) out and record

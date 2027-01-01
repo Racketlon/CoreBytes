@@ -51,7 +51,23 @@ def show_cache_hit(entry: dict, digest: str, size: int) -> None:
             border_style="blue",
         )
     )
-    console.print(
-        "[dim]Identical bytes give an identical verdict; scanning skipped. "
-        "Use --no-cache to analyse again.[/]"
-    )
+    if entry.get("blocked"):
+        # A blocked entry is a standing safety refusal, not a cached
+        # convenience: --no-cache deliberately does NOT override it (that would
+        # let --no-cache --no-vt re-run a known-malicious file and overwrite the
+        # block with a fresh "clean"; see pipeline.py). So never advise
+        # --no-cache here - it is a no-op for a block, and telling a user who
+        # just passed it to "use --no-cache" is the exact contradiction that
+        # made this look like a bug. Name the only real way to re-analyse:
+        # drop the entry from the cache.
+        console.print(
+            "[dim]This is a standing safety block, not a cache convenience; "
+            "--no-cache does not override it. To re-analyse, remove this file "
+            "from the cache (GUI Cache tab, or delete its entry in "
+            "~/.corebytes/analysis-cache.json).[/]"
+        )
+    else:
+        console.print(
+            "[dim]Identical bytes give an identical verdict; scanning skipped. "
+            "Use --no-cache to analyse again.[/]"
+        )

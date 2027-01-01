@@ -35,12 +35,13 @@ from corebytes.config.configs import (
     SANDBOX_RUN_LOG_NAME,
 )
 from corebytes.config.constants import (
+    SANDBOX_NO_START_SENTINEL,
     SANDBOXIE_KILL_EXIT_CODE,
     TRACE_PREFIX,
     TRACE_TOOL,
     WORKER_ENV,
 )
-from corebytes.sandbox.background import meta_path
+from corebytes.sandbox.background import exit_summary, meta_path
 from corebytes.sandbox.linux.filesystem import sandbox_home
 from corebytes.sandbox.handler import policy_for_host
 from corebytes.sandbox.policy import PolicyError
@@ -552,14 +553,22 @@ def _sandbox_result_text(
     """
     Render the sandbox result code with its human meaning.
 
-    A bare 1073807364 means nothing to a reader; it is the Sandboxie
-    terminator's exit code after the policy hard-killed the run, so
-    the number gets its translation right next to it. When the full
-    result of the run was propagated up the chain, the note names the
-    ending exactly (monitor stop vs policy timeout); without it the
-    wording stays honest about both. Negative codes mean the launch
-    itself failed, anything else is the sample's own console exit
-    code.
+    A monitor stop or a policy timeout KILLS the running sample, so the
+    code it leaves is the Sandboxie terminator code on Windows or a
+    NEGATIVE signal code on Linux (subprocess reports a signal kill as
+    -signal: SIGTERM = -15, SIGKILL = -9). The run DID start in both
+    cases, so the line is never allowed to show a bare minus sign: a
+    signal code is translated to its named, non-negative form with
+    ``exit_summary`` ("killed by signal 15 (TERM)") - the same wording the
+    ps table and the background runner already use - and the ending is
+    named from the trusted ``stopped``/``timed_out`` flags both backends
+    set, not from the number. The stored exit code keeps its signal
+    semantics for the ps/background views; only this display is softened.
+
+    Only a negative code with neither flag set is the did-not-start
+    sentinel (the sandbox could not launch at all); it reads as plain
+    "run did not start" with no number. Anything else is the sample's own
+    console exit code, shown as-is.
 
     Args:
         result (int | None): The exit code the sandbox reports.
@@ -572,14 +581,38 @@ def _sandbox_result_text(
     """
     if result is None:
         return "n/a"
+    # Translate any signal kill to its named, NON-NEGATIVE form so the line
+    # never shows a bare minus sign. exit_summary names the common signals
+    # ("killed by signal 15 (TERM)"); an unnamed negative still drops the minus
+    # ("killed by signal N"), and a plain exit code (or the large Windows
+    # terminator code) keeps its own number.
+    code_text = exit_summary(result)
+    if code_text is None:
+        code_text = f"killed by signal {-result}" if result < 0 else str(result)
+    # A kill leaves either the Sandboxie terminator code or a negative signal
+    # code; the trusted flags, not the number, say how the run ended. These
+    # must be checked BEFORE the did-not-start fallback, or a Linux monitor
+    # stop (SIGTERM -> -15) is mislabelled as a launch failure even though it
+    # ran and was contained.
+    if stopped and not timed_out:
+        return f"{code_text} (monitor stopped the run)"
+    if timed_out and not stopped:
+        return f"{code_text} (policy timeout ended the run)"
+    if stopped and timed_out:
+        return f"{code_text} (run ended by the policy timeout or monitor stop)"
     if result == SANDBOXIE_KILL_EXIT_CODE:
-        if stopped and not timed_out:
-            return f"{result} (monitor stopped the run)"
-        if timed_out and not stopped:
-            return f"{result} (policy timeout ended the run)"
+        # The terminator ran but neither flag reached us (older caller or a
+        # stand-in engine): it was still a kill, not a clean exit.
         return f"{result} (run ended by the policy timeout or monitor stop)"
+    if result == SANDBOX_NO_START_SENTINEL:
+        # The exact sentinel the backend returns when run() raised and no
+        # SandboxResult exists (sandbox.py): the sandbox could not launch at
+        # all. Show the meaning without a confusing negative number.
+        return "run did not start"
     if result < 0:
-        return f"{result} (run did not start)"
+        # Any other negative is a signal death the monitor did not cause (e.g.
+        # the sample crashed on SIGSEGV): name the signal, never the minus.
+        return code_text
     return str(result)
 
 

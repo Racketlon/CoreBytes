@@ -364,7 +364,7 @@ Do you want to run the sandbox (y/n)?: y
 Running sandbox for /home/corebytes/service_sync
 connect faq-sync.corebytes-lab.internal:8443: Temporary failure in name resolution
 [sandbox] backend=bwrap limits=cgroup2 seccomp=denylist stopped=True timed_out=False duration=0.03s
-Sandbox result: -15
+Sandbox result: killed by signal 15 (TERM) (monitor stopped the run)
 ╭─────────────────────────────────────────── Sandbox stopped this file ───────────────────────────────────────────╮
 │ The file 'service_sync' tried to open an internet connection from a raw socket call. I suggest not to run       │
 │ this file.                                                                                                      │
@@ -417,8 +417,9 @@ designed sample (same bytes, so the run stops at stage [0]):
 │   - High entropy section: .comment:                                          │
 │   - High entropy section: .strtab:                                           │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-Identical bytes give an identical verdict; scanning skipped. Use --no-cache to
-analyse again.
+This is a standing safety block, not a cache convenience; --no-cache does not
+override it. To re-analyse, remove this file from the cache (GUI Cache tab, or
+delete its entry in ~/.corebytes/analysis-cache.json).
 Blocked: this file was already identified as malicious and is not executed.
 ```
 

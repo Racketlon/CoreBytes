@@ -664,4 +664,47 @@ confinement one.
 
 ---
 
+### 6.11 A contained run was displayed as a negative code and "run did not start"
+
+- **Class**: reporting clarity (not a confinement or verdict gap — the verdict
+  and the containment were already correct).
+- **Reported**: detonating the designed `service_sync` sample on Linux, the
+  monitor caught its raw-socket phone-home and stopped it correctly
+  (`stopped=True`, "Sandbox stopped this file"), but the result line read
+  **`Sandbox result: -15 (run did not start)`** — a negative number *and* a
+  claim that contradicted the stop right below it.
+- **Root causes (display only)**: a monitor stop sends SIGTERM, so
+  `subprocess` reports the group kill as `-15` (a policy-timeout SIGKILL as
+  `-9`). `_sandbox_result_text` (`cli/stages.py`) (1) only consulted the
+  trusted `stopped`/`timed_out` flags for the Windows terminator code, so a
+  negative Linux code fell through to a blanket `"(run did not start)"`, and
+  (2) printed the raw negative number. An analyst could misread "run did not
+  start" as *containment never happened*. The stored exit code was never
+  wrong — the ps table and the background runner already translate it via
+  `exit_summary` — only the foreground line was.
+- **Fix** (no §2 invariant touched; the stored `exit_code` keeps its signal
+  semantics for the ps/background views, so their tests are unchanged):
+  - `_sandbox_result_text` now checks the `stopped`/`timed_out` flags first
+    (for every backend) and routes any signal code through `exit_summary`, so
+    a contained run reads `killed by signal 15 (TERM) (monitor stopped the
+    run)` — named, **non-negative**, and consistent with the ps table.
+  - The genuine launch-failure sentinel is named (`SANDBOX_NO_START_SENTINEL`,
+    `constants.py`) and shown as plain `run did not start` with no number; a
+    sample that self-crashes (e.g. SIGSEGV) reads `killed by signal 11 (SEGV)`
+    instead of being mislabelled a launch failure.
+- **Also fixed (same run, cache messaging)**: a `blocked` (known-malicious)
+  cache entry is a standing safety refusal that `--no-cache` deliberately does
+  **not** override (that sticky block stops `--no-cache --no-vt` re-running a
+  known-malicious file and overwriting its verdict — invariant 8).
+  `show_cache_hit` (`cli/cache_view.py`) no longer advises "use `--no-cache`"
+  for a blocked entry (the exact flag the user had just passed); it names
+  removing the cache entry as the only way to re-analyse.
+- **Regression tests**: `test_result_code_gets_translated` (`tests/cli/
+  test_stages.py`, extended to assert no `-` leaks and the named-signal forms);
+  `test_unblocked_entry_advises_no_cache` /
+  `test_blocked_entry_does_not_advise_no_cache` (`tests/cli/test_cache_view.py`).
+- **Status**: **PATCHED** (CoreBytes 2.0.1).
+
+---
+
 **Verdict**: All findings are patched. Rebuild the standalone binary and re-run the PoCs before release.

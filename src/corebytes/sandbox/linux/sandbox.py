@@ -31,6 +31,7 @@ from pathlib import Path
 
 from corebytes.config.constants import (
     SANDBOX_LAUNCH_FAILURE_PATTERNS,
+    SANDBOX_NO_START_SENTINEL,
     SANDBOX_SAMPLE_NOEXEC_CODES,
 )
 
@@ -149,7 +150,7 @@ class LinuxSandbox:
             # inconclusive endings this backend already marks.
             self.last_output = inconclusive_marker(str(error))
             self.last_result = None
-            return -1
+            return SANDBOX_NO_START_SENTINEL
 
         self.backend = result.backend
         # Strip terminal control codes before the sample's output is shown or
@@ -166,7 +167,11 @@ class LinuxSandbox:
             f"seccomp={result.seccomp} stopped={result.stopped} "
             f"timed_out={result.timed_out} duration={result.duration_seconds}s"
         )
-        return result.exit_code if result.exit_code is not None else -1
+        return (
+            result.exit_code
+            if result.exit_code is not None
+            else SANDBOX_NO_START_SENTINEL
+        )
 
     def run(
         self,
